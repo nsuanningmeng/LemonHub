@@ -88,4 +88,6 @@ const (
 	// fallback in authHelper (finishAdminAudit) skips its record to avoid
 	// duplicate entries.
 	ContextKeyAuditLogged ContextKey = "audit_logged"
+	// Set only after an internal dashboard delegation passes route and account authorization.
+	ContextKeyMCPAdminCredentialID ContextKey = "mcp_admin_credential_id"
 )

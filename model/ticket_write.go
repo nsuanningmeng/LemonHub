@@ -36,41 +36,46 @@ func ReplyToTicket(ticket *Ticket, message *TicketMessage, attachmentIDs []int) 
 		if err := lockForUpdate(tx).Where("id = ?", ticket.Id).First(&current).Error; err != nil {
 			return err
 		}
-		if !message.IsAdmin {
-			if current.UserId != message.UserId {
-				return gorm.ErrRecordNotFound
-			}
-			if current.Status == TicketStatusClosed {
-				return ErrTicketClosed
-			}
-		}
-		message.TicketId = current.Id
-		message.CreatedAt = common.GetTimestamp()
-		if err := tx.Create(message).Error; err != nil {
-			return err
-		}
-		if err := bindTicketAttachments(tx, attachmentIDs, &current, message); err != nil {
-			return err
-		}
-		current.LastReplyAt, current.UpdatedAt = message.CreatedAt, message.CreatedAt
-		current.ClosedAt = 0
-		current.LastReplyBy, current.Status = TicketReplyByUser, TicketStatusOpen
-		if message.IsAdmin {
-			current.LastReplyBy, current.Status = TicketReplyByAdmin, TicketStatusAwaitingUser
-		}
-		return tx.Model(&Ticket{}).Where("id = ?", current.Id).Updates(map[string]interface{}{
-			"last_reply_at": current.LastReplyAt,
-			"last_reply_by": current.LastReplyBy,
-			"status":        current.Status,
-			"updated_at":    current.UpdatedAt,
-			"closed_at":     current.ClosedAt,
-		}).Error
+		return appendTicketReply(tx, &current, message, attachmentIDs)
 	})
 	if err != nil {
 		return err
 	}
 	*ticket = current
 	return nil
+}
+
+// appendTicketReply saves a reply to an already locked ticket.
+func appendTicketReply(tx *gorm.DB, current *Ticket, message *TicketMessage, attachmentIDs []int) error {
+	if !message.IsAdmin {
+		if current.UserId != message.UserId {
+			return gorm.ErrRecordNotFound
+		}
+		if current.Status == TicketStatusClosed {
+			return ErrTicketClosed
+		}
+	}
+	message.TicketId = current.Id
+	message.CreatedAt = common.GetTimestamp()
+	if err := tx.Create(message).Error; err != nil {
+		return err
+	}
+	if err := bindTicketAttachments(tx, attachmentIDs, current, message); err != nil {
+		return err
+	}
+	current.LastReplyAt, current.UpdatedAt = message.CreatedAt, message.CreatedAt
+	current.ClosedAt = 0
+	current.LastReplyBy, current.Status = TicketReplyByUser, TicketStatusOpen
+	if message.IsAdmin {
+		current.LastReplyBy, current.Status = TicketReplyByAdmin, TicketStatusAwaitingUser
+	}
+	return tx.Model(&Ticket{}).Where("id = ?", current.Id).Updates(map[string]interface{}{
+		"last_reply_at": current.LastReplyAt,
+		"last_reply_by": current.LastReplyBy,
+		"status":        current.Status,
+		"updated_at":    current.UpdatedAt,
+		"closed_at":     current.ClosedAt,
+	}).Error
 }
 
 // UpdateDetails holds the same ticket lock as retention cleanup. A stale

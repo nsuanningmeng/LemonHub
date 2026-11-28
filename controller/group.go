@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"github.com/QuantumNous/new-api/common"
 	"net/http"
 
 	"github.com/QuantumNous/new-api/model"
@@ -12,9 +13,24 @@ import (
 )
 
 func GetGroups(c *gin.Context) {
-	groupNames := make([]string, 0)
-	for groupName := range ratio_setting.GetGroupRatioCopy() {
-		groupNames = append(groupNames, groupName)
+	limit := 0
+	if isMCPAdminOperation(c) {
+		limit = MCPAdminMaxListRows
+	}
+	groupNames, ok := ratio_setting.GroupNames(limit)
+	if !ok {
+		common.ApiErrorMsg(c, "too many routing groups")
+		return
+	}
+	if limit > 0 {
+		budget := MCPAdminMaxResponseBytes
+		for _, name := range groupNames {
+			budget -= len(name) + 1
+			if budget < 0 {
+				common.ApiErrorMsg(c, "routing group response exceeds budget")
+				return
+			}
+		}
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

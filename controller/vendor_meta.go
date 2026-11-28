@@ -12,13 +12,11 @@ import (
 // GetAllVendors 获取供应商列表（分页）
 func GetAllVendors(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	vendors, err := model.GetAllVendors(pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	vendors, total, err := model.ListVendors(model.DB.WithContext(c.Request.Context()), nil, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	var total int64
-	model.DB.Model(&model.Vendor{}).Count(&total)
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(vendors)
 	common.ApiSuccess(c, pageInfo)
@@ -28,7 +26,7 @@ func GetAllVendors(c *gin.Context) {
 func SearchVendors(c *gin.Context) {
 	keyword := c.Query("keyword")
 	pageInfo := common.GetPageQuery(c)
-	vendors, total, err := model.SearchVendors(keyword, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	vendors, total, err := model.ListVendors(model.DB.WithContext(c.Request.Context()), &keyword, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -46,10 +44,20 @@ func GetVendorMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	v, err := model.GetVendorByID(id)
+	db := model.DB.WithContext(c.Request.Context())
+	if isMCPAdminOperation(c) {
+		db = db.Scopes(model.VendorCatalogFields)
+	}
+	v, err := model.ReadVendor(db, id)
 	if err != nil {
 		common.ApiError(c, err)
 		return
+	}
+	if isMCPAdminOperation(c) {
+		if err := model.ValidateMCPAdminCatalogRow(v); err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
 	common.ApiSuccess(c, v)
 }
@@ -101,8 +109,8 @@ func UpdateVendorMeta(c *gin.Context) {
 		return
 	}
 
-	if err := v.Update(); err != nil {
-		common.ApiError(c, err)
+	if err := v.UpdateContext(c.Request.Context()); err != nil {
+		adminMutationError(c, err)
 		return
 	}
 	common.ApiSuccess(c, &v)
@@ -116,8 +124,8 @@ func DeleteVendorMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.DB.Delete(&model.Vendor{}, id).Error; err != nil {
-		common.ApiError(c, err)
+	if err := (&model.Vendor{Id: id}).DeleteContext(c.Request.Context()); err != nil {
+		adminMutationError(c, err)
 		return
 	}
 	common.ApiSuccess(c, nil)

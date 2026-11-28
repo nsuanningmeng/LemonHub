@@ -59,6 +59,8 @@ export interface UserProfile {
   display_name: string
   /** User role (1=普通用户, 10=管理员, 100=超级管理员) */
   role: number
+  /** MCP credentials are managed from a main-site administrator session. */
+  can_manage_mcp_credentials?: boolean
   /** Email address */
   email?: string
   /** User group */

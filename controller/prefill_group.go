@@ -12,7 +12,7 @@ import (
 // GetPrefillGroups 获取预填组列表，可通过 ?type=xxx 过滤
 func GetPrefillGroups(c *gin.Context) {
 	groupType := c.Query("type")
-	groups, err := model.GetAllPrefillGroups(groupType)
+	groups, err := model.ListPrefillGroups(dashboardListQuery(c), groupType, isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -67,8 +67,8 @@ func UpdatePrefillGroup(c *gin.Context) {
 		return
 	}
 
-	if err := g.Update(); err != nil {
-		common.ApiError(c, err)
+	if err := g.UpdateContext(c.Request.Context()); err != nil {
+		adminMutationError(c, err)
 		return
 	}
 	common.ApiSuccess(c, &g)
@@ -82,8 +82,8 @@ func DeletePrefillGroup(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.DeletePrefillGroupByID(id); err != nil {
-		common.ApiError(c, err)
+	if err := model.DeletePrefillGroupContext(c.Request.Context(), id); err != nil {
+		adminMutationError(c, err)
 		return
 	}
 	common.ApiSuccess(c, nil)

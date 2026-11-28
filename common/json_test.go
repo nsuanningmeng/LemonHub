@@ -7,6 +7,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestUniqueObjectRejectsUnicodeAliasesOfStructFields(t *testing.T) {
+	var input struct {
+		Submission string
+		Key        string
+	}
+	require.Error(t, UnmarshalUniqueObject([]byte(`{"Submission":"one","ſubmission":"two"}`), &input))
+	require.Error(t, UnmarshalUniqueObject([]byte(`{"Key":"one","Key":"two"}`), &input))
+	require.NoError(t, UnmarshalUniqueObject([]byte(`{"Submission":"one","Key":"two"}`), &input))
+}
+
 func TestJsonRawMessageToString(t *testing.T) {
 	tests := []struct {
 		name string

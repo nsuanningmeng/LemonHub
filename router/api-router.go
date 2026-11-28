@@ -12,12 +12,15 @@ import (
 )
 
 func SetApiRouter(router *gin.Engine) {
+	mcpAdmin := newMCPAdminBridge(router)
+	defer mcpAdmin.freeze(mcpAdminCatalog)
 	apiRouter := router.Group("/api")
 	apiRouter.Use(middleware.RouteTag("api"))
 	apiRouter.Use(gzip.Gzip(gzip.DefaultCompression))
 	apiRouter.Use(middleware.BodyStorageCleanup()) // 清理请求体存储
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	anonymousRequestBodyLimit := middleware.AnonymousRequestBodyLimit()
+	registerMCPRoutes(router)
 
 	// Page navigation has its own IP budget so counting visits cannot exhaust
 	// the user's dashboard API allowance. The collector returns no report data.

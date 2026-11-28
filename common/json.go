@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 func Unmarshal(data []byte, v any) error {
@@ -84,4 +87,75 @@ func JsonRawMessageToString(data json.RawMessage) string {
 		return string(trimmed)
 	}
 	return value
+}
+
+// UnmarshalUniqueObject rejects ambiguous JSON before a request crosses between
+// independent protocol/authorization decoders. The caller must bound body size.
+func UnmarshalUniqueObject(data []byte, dest any) error {
+	if !utf8.Valid(data) {
+		return errors.New("expected UTF-8 JSON")
+	}
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	first, err := dec.Token()
+	if err != nil || first != json.Delim('{') {
+		return errors.New("expected JSON object")
+	}
+	if err := checkJSONContainer(dec, '{', 1); err != nil {
+		return err
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return errors.New("expected exactly one JSON object")
+	}
+	strict := json.NewDecoder(bytes.NewReader(data))
+	strict.DisallowUnknownFields()
+	return strict.Decode(dest)
+}
+
+func checkJSONContainer(dec *json.Decoder, kind json.Delim, depth int) error {
+	if depth > 64 {
+		return errors.New("JSON exceeds maximum depth")
+	}
+	var keys map[string]struct{}
+	if kind == '{' {
+		keys = make(map[string]struct{})
+	}
+	for dec.More() {
+		if keys != nil {
+			key, err := dec.Token()
+			if err != nil {
+				return err
+			}
+			name, ok := key.(string)
+			if !ok {
+				return errors.New("invalid JSON key")
+			}
+			// encoding/json also matches Unicode simple-fold aliases of struct
+			// fields, including long s and the Kelvin sign.
+			name = strings.Map(func(r rune) rune {
+				for {
+					next := unicode.SimpleFold(r)
+					if next <= r {
+						return next
+					}
+					r = next
+				}
+			}, name)
+			if _, duplicate := keys[name]; duplicate {
+				return errors.New("duplicate JSON key")
+			}
+			keys[name] = struct{}{}
+		}
+		value, err := dec.Token()
+		if err != nil {
+			return err
+		}
+		if d, ok := value.(json.Delim); ok {
+			if err := checkJSONContainer(dec, d, depth+1); err != nil {
+				return err
+			}
+		}
+	}
+	_, err := dec.Token()
+	return err
 }

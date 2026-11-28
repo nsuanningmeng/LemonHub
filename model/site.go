@@ -180,7 +180,7 @@ func reloadSiteCacheSoft() {
 // fillSiteAux fills transient fields (Domains, OwnerUsername) for the given sites.
 // It returns an error so callers never present an admin a "successful" response
 // built on a silently-failed read.
-func fillSiteAux(sites []*Site) error {
+func fillSiteAux(db *gorm.DB, sites []*Site) error {
 	if len(sites) == 0 {
 		return nil
 	}
@@ -195,7 +195,7 @@ func fillSiteAux(sites []*Site) error {
 	}
 
 	var domains []SiteDomain
-	if err := DB.Where("site_id IN ?", siteIds).Find(&domains).Error; err != nil {
+	if err := db.Where("site_id IN ?", siteIds).Find(&domains).Error; err != nil {
 		return err
 	}
 	for _, d := range domains {
@@ -209,7 +209,7 @@ func fillSiteAux(sites []*Site) error {
 		Username string
 	}
 	var owners []ownerRow
-	if err := DB.Model(&User{}).Select("id, username").Where("id IN ?", ownerIds).Find(&owners).Error; err != nil {
+	if err := db.Model(&User{}).Select("id, username").Where("id IN ?", ownerIds).Find(&owners).Error; err != nil {
 		return err
 	}
 	ownerMap := make(map[int]string, len(owners))
@@ -224,61 +224,64 @@ func fillSiteAux(sites []*Site) error {
 
 // GetAllSites returns a page of sites ordered by id desc, with total count.
 func GetAllSites(startIdx int, num int) ([]*Site, int64, error) {
-	var sites []*Site
-	var total int64
-	if err := DB.Model(&Site{}).Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	err := DB.Order("id desc").Limit(num).Offset(startIdx).Find(&sites).Error
-	if err != nil {
-		return nil, 0, err
-	}
-	if err := fillSiteAux(sites); err != nil {
-		return nil, 0, err
-	}
-	return sites, total, nil
+	return ListSites(DB, nil, startIdx, num, false)
 }
 
-// SearchSites searches sites by name or domain.
 func SearchSites(keyword string, startIdx int, num int) ([]*Site, int64, error) {
+	return ListSites(DB, &keyword, startIdx, num, false)
+}
+
+const siteSummaryColumns = "id, name, owner_user_id, status, wallet_balance, wallet_warn_threshold, discount_rate, model_price_rate, model_price_rate_max, created_time, updated_time"
+
+func ListSites(db *gorm.DB, keyword *string, startIdx, num int, summaryOnly bool) ([]*Site, int64, error) {
 	var sites []*Site
 	var total int64
-	keyword = strings.TrimSpace(keyword)
-	// Escape LIKE wildcards/specials in the user keyword (consistent with the rest of the
-	// repo), then wrap as a substring pattern with an explicit ESCAPE char.
-	escaped, err := sanitizeLikePattern(keyword)
-	if err != nil {
-		return nil, 0, err
+	query := db.Model(&Site{})
+	if keyword != nil {
+		escaped, err := sanitizeLikePattern(strings.TrimSpace(*keyword))
+		if err != nil {
+			return nil, 0, err
+		}
+		like := "%" + escaped + "%"
+		sub := db.Model(&SiteDomain{}).Select("site_id").Where("domain LIKE ? ESCAPE '!'", like)
+		query = query.Where("name LIKE ? ESCAPE '!' OR id IN (?)", like, sub)
 	}
-	like := "%" + escaped + "%"
-
-	// Match by site name, or by any bound domain.
-	sub := DB.Model(&SiteDomain{}).Select("site_id").Where("domain LIKE ? ESCAPE '!'", like)
-	query := DB.Model(&Site{}).Where("name LIKE ? ESCAPE '!' OR id IN (?)", like, sub)
-
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
+	}
+	if summaryOnly {
+		query = query.Select(siteSummaryColumns)
 	}
 	if err := query.Order("id desc").Limit(num).Offset(startIdx).Find(&sites).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := fillSiteAux(sites); err != nil {
-		return nil, 0, err
+	if !summaryOnly {
+		if err := fillSiteAux(db, sites); err != nil {
+			return nil, 0, err
+		}
 	}
 	return sites, total, nil
 }
 
 // GetSiteById returns a single site with transient fields populated.
-func GetSiteById(id int) (*Site, error) {
+func GetSiteById(id int) (*Site, error) { return ReadSite(DB, id, false) }
+
+func ReadSite(db *gorm.DB, id int, summaryOnly bool) (*Site, error) {
 	if id == 0 {
 		return nil, errors.New("invalid site id")
 	}
 	var site Site
-	if err := DB.First(&site, "id = ?", id).Error; err != nil {
+	query := db
+	if summaryOnly {
+		query = query.Select(siteSummaryColumns)
+	}
+	if err := query.First(&site, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
-	if err := fillSiteAux([]*Site{&site}); err != nil {
-		return nil, err
+	if !summaryOnly {
+		if err := fillSiteAux(db, []*Site{&site}); err != nil {
+			return nil, err
+		}
 	}
 	return &site, nil
 }

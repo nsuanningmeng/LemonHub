@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"strconv"
 	"strings"
 
@@ -53,16 +54,17 @@ func (mi *Model) Insert() error {
 	originalStatus := mi.Status
 	originalSyncOfficial := mi.SyncOfficial
 
-	// 先创建记录（GORM 会对零值字段应用默认值）
-	if err := DB.Create(mi).Error; err != nil {
-		return err
-	}
-
-	// 使用保存的原始值进行更新，确保零值能正确保存
-	return DB.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]interface{}{
-		"status":        originalStatus,
-		"sync_official": originalSyncOfficial,
-	}).Error
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(mi).Error; err != nil {
+			return err
+		}
+		// GORM applies database defaults to zero-valued fields during Create.
+		// Keep the insert, the requested flags, and the returned model consistent.
+		mi.Status, mi.SyncOfficial = originalStatus, originalSyncOfficial
+		return tx.Model(&Model{}).Where("id = ?", mi.Id).Updates(map[string]interface{}{
+			"status": originalStatus, "sync_official": originalSyncOfficial,
+		}).Error
+	})
 }
 
 func IsModelNameDuplicated(id int, name string) (bool, error) {
@@ -75,15 +77,38 @@ func IsModelNameDuplicated(id int, name string) (bool, error) {
 }
 
 func (mi *Model) Update() error {
+	return mi.UpdateContext(context.Background(), false)
+}
+
+func (mi *Model) UpdateContext(ctx context.Context, statusOnly bool) error {
+	if statusOnly {
+		return mi.updateCatalogFields(ctx, "status")
+	}
 	mi.UpdatedTime = common.GetTimestamp()
-	// 使用 Select 强制更新所有字段，包括零值
-	return DB.Model(&Model{}).Where("id = ?", mi.Id).
-		Select("model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time").
-		Updates(mi).Error
+	return mi.updateCatalogFields(ctx, "model_name", "description", "icon", "tags", "vendor_id", "endpoints", "status", "sync_official", "name_rule", "updated_time")
+}
+
+func (mi *Model) UpdateStatus() error {
+	return mi.UpdateContext(context.Background(), true)
+}
+
+func (mi *Model) updateCatalogFields(ctx context.Context, fields ...string) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		stored, err := lockCatalogRecord[Model](tx, mi.Id, ModelCatalogFields)
+		if err != nil {
+			return err
+		}
+		mi.CreatedTime = stored.CreatedTime
+		return tx.Model(stored).Select(fields).Updates(mi).Error
+	})
 }
 
 func (mi *Model) Delete() error {
-	return DB.Delete(mi).Error
+	return mi.DeleteContext(context.Background())
+}
+
+func (mi *Model) DeleteContext(ctx context.Context) error {
+	return deleteCatalogRecord[Model](ctx, mi.Id, ModelCatalogFields)
 }
 
 func GetVendorModelCounts() (map[int64]int64, error) {
@@ -192,8 +217,12 @@ func GetPreferredModelOwnerChannelTypes(modelNames []string, groups []string) (m
 }
 
 func SearchModels(keyword string, vendor string, status string, syncOfficial string, offset int, limit int) ([]*Model, int64, error) {
+	return SearchModelsPage(DB, keyword, vendor, status, syncOfficial, offset, limit, false)
+}
+
+func SearchModelsPage(db *gorm.DB, keyword, vendor, status, syncOfficial string, offset, limit int, metadataOnly bool) ([]*Model, int64, error) {
 	var models []*Model
-	db := DB.Model(&Model{})
+	db = db.Model(&Model{})
 	if keyword != "" {
 		like := "%" + keyword + "%"
 		db = db.Where("model_name LIKE ? OR description LIKE ? OR tags LIKE ?", like, like, like)
@@ -215,10 +244,23 @@ func SearchModels(keyword string, vendor string, status string, syncOfficial str
 	if err := db.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
-	if err := db.Order("models.id DESC").Offset(offset).Limit(limit).Find(&models).Error; err != nil {
+	db = db.Order("models.id DESC").Offset(offset).Limit(limit)
+	if metadataOnly {
+		models, err := readMCPAdminRows[Model](db.Scopes(ModelCatalogFields))
+		return models, total, err
+	}
+	if err := db.Find(&models).Error; err != nil {
 		return nil, 0, err
 	}
 	return models, total, nil
+}
+
+// SQLite does not enforce declared varchar sizes. Bound every catalog scalar.
+func ModelCatalogFields(db *gorm.DB) *gorm.DB {
+	return db.Select(strings.Join([]string{"models.id", boundedCatalogText("models.model_name", MCPAdminMaxResponseBytes),
+		boundedCatalogText("models.description", MCPAdminMaxResponseBytes), boundedCatalogText("models.icon", MCPAdminMaxResponseBytes),
+		boundedCatalogText("models.tags", MCPAdminMaxResponseBytes), "models.vendor_id", boundedCatalogText("models.endpoints", 1024),
+		"models.status", "models.sync_official", "models.name_rule", "models.created_time", "models.updated_time"}, ", "))
 }
 
 // parseModelStatusFilter maps UI/API status values to the models.status column.

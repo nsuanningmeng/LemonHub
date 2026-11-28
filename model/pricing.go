@@ -49,8 +49,8 @@ var (
 	pricingMap           []Pricing
 	vendorsList          []PricingVendor
 	supportedEndpointMap map[string]common.EndpointInfo
-	lastGetPricingTime   time.Time
-	updatePricingLock    sync.Mutex
+	nextPricingRefresh   time.Time
+	updatePricingLock    sync.RWMutex
 
 	// 缓存映射：模型名 -> 启用分组 / 计费类型
 	modelEnableGroups     = make(map[string][]string)
@@ -63,18 +63,30 @@ var (
 	modelSupportEndpointsLock = sync.RWMutex{}
 )
 
-func GetPricing() []Pricing {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		updatePricingLock.Lock()
-		defer updatePricingLock.Unlock()
-		// Double check after acquiring the lock
-		if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-			modelSupportEndpointsLock.Lock()
-			defer modelSupportEndpointsLock.Unlock()
-			updatePricing()
-		}
+// Pricing and vendor slices are built afresh under the writer lock. A reader
+// keeps its completed snapshot after a concurrent refresh or invalidation.
+func pricingSnapshot() ([]Pricing, []PricingVendor) {
+	updatePricingLock.RLock()
+	if time.Now().Before(nextPricingRefresh) {
+		pricing, vendors := pricingMap, vendorsList
+		updatePricingLock.RUnlock()
+		return pricing, vendors
 	}
-	return pricingMap
+	updatePricingLock.RUnlock()
+
+	updatePricingLock.Lock()
+	defer updatePricingLock.Unlock()
+	if !time.Now().Before(nextPricingRefresh) {
+		modelSupportEndpointsLock.Lock()
+		defer modelSupportEndpointsLock.Unlock()
+		updatePricing()
+	}
+	return pricingMap, vendorsList
+}
+
+func GetPricing() []Pricing {
+	pricing, _ := pricingSnapshot()
+	return pricing
 }
 
 func InvalidatePricingCache() {
@@ -83,16 +95,13 @@ func InvalidatePricingCache() {
 
 	pricingMap = nil
 	vendorsList = nil
-	lastGetPricingTime = time.Time{}
+	nextPricingRefresh = time.Time{}
 }
 
 // GetVendors 返回当前定价接口使用到的供应商信息
 func GetVendors() []PricingVendor {
-	if time.Since(lastGetPricingTime) > time.Minute*1 || len(pricingMap) == 0 {
-		// 保证先刷新一次
-		GetPricing()
-	}
-	return vendorsList
+	_, vendors := pricingSnapshot()
+	return vendors
 }
 
 func GetModelSupportEndpointTypes(model string) []constant.EndpointType {
@@ -178,6 +187,10 @@ func appendPricingEndpoint(endpoints []string, endpoint string) []string {
 }
 
 func updatePricing() {
+	// While the database is unavailable, queued readers should reuse the last
+	// result instead of each starting a full refresh when it acquires the lock.
+	retryAfter := time.Second
+	defer func() { nextPricingRefresh = time.Now().Add(retryAfter) }()
 	//modelRatios := common.GetModelRatios()
 	enableAbilities, err := GetAllEnableAbilityWithChannels()
 	if err != nil {
@@ -186,7 +199,10 @@ func updatePricing() {
 	}
 	// 预加载模型元数据与供应商一次，避免循环查询
 	var allMeta []Model
-	_ = DB.Find(&allMeta).Error
+	if err := DB.Find(&allMeta).Error; err != nil {
+		common.SysError("pricing metadata refresh failed")
+		return
+	}
 	metaMap := make(map[string]*Model)
 	prefixList := make([]*Model, 0)
 	suffixList := make([]*Model, 0)
@@ -238,7 +254,10 @@ func updatePricing() {
 
 	// 预加载供应商
 	var vendors []Vendor
-	_ = DB.Find(&vendors).Error
+	if err := DB.Find(&vendors).Error; err != nil {
+		common.SysError("pricing vendor refresh failed")
+		return
+	}
 	vendorMap := make(map[int]*Vendor)
 	for i := range vendors {
 		vendorMap[vendors[i].Id] = &vendors[i]
@@ -424,10 +443,12 @@ func updatePricing() {
 	}
 	modelEnableGroupsLock.Unlock()
 
-	lastGetPricingTime = time.Now()
+	retryAfter = time.Minute
 }
 
 // GetSupportedEndpointMap 返回全局端点到路径的映射
 func GetSupportedEndpointMap() map[string]common.EndpointInfo {
+	updatePricingLock.RLock()
+	defer updatePricingLock.RUnlock()
 	return supportedEndpointMap
 }

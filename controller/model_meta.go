@@ -1,7 +1,6 @@
 package controller
 
 import (
-	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,16 +18,17 @@ func GetAllModelsMeta(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	status := c.Query("status")
 	syncOfficial := c.Query("sync_official")
-	modelsMeta, total, err := model.SearchModels("", "", status, syncOfficial, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	modelsMeta, total, err := model.SearchModelsPage(model.DB.WithContext(c.Request.Context()), "", "", status, syncOfficial, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	// 批量填充附加字段，提升列表接口性能
-	enrichModels(modelsMeta)
-
-	// 统计供应商计数（全部数据，不受分页影响）
-	vendorCounts, _ := model.GetVendorModelCounts()
+	var vendorCounts map[int64]int64
+	if !isMCPAdminOperation(c) {
+		enrichModels(modelsMeta)
+		vendorCounts, _ = model.GetVendorModelCounts()
+	}
 
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(modelsMeta)
@@ -50,14 +50,17 @@ func SearchModelsMeta(c *gin.Context) {
 	syncOfficial := c.Query("sync_official")
 	pageInfo := common.GetPageQuery(c)
 
-	modelsMeta, total, err := model.SearchModels(keyword, vendor, status, syncOfficial, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	modelsMeta, total, err := model.SearchModelsPage(model.DB.WithContext(c.Request.Context()), keyword, vendor, status, syncOfficial, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
 	// 批量填充附加字段，提升列表接口性能
-	enrichModels(modelsMeta)
-	vendorCounts, _ := model.GetVendorModelCounts()
+	var vendorCounts map[int64]int64
+	if !isMCPAdminOperation(c) {
+		enrichModels(modelsMeta)
+		vendorCounts, _ = model.GetVendorModelCounts()
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(modelsMeta)
 	common.ApiSuccess(c, gin.H{
@@ -78,11 +81,22 @@ func GetModelMeta(c *gin.Context) {
 		return
 	}
 	var m model.Model
-	if err := model.DB.First(&m, id).Error; err != nil {
+	db := model.DB.WithContext(c.Request.Context())
+	if isMCPAdminOperation(c) {
+		db = db.Scopes(model.ModelCatalogFields)
+	}
+	if err := db.First(&m, id).Error; err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	enrichModels([]*model.Model{&m})
+	if isMCPAdminOperation(c) {
+		if err := model.ValidateMCPAdminCatalogRow(&m); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+	} else {
+		enrichModels([]*model.Model{&m})
+	}
 	common.ApiSuccess(c, &m)
 }
 
@@ -130,8 +144,8 @@ func UpdateModelMeta(c *gin.Context) {
 
 	if statusOnly {
 		// 只更新状态，防止误清空其他字段
-		if err := model.DB.Model(&model.Model{}).Where("id = ?", m.Id).Update("status", m.Status).Error; err != nil {
-			common.ApiError(c, err)
+		if err := m.UpdateContext(c.Request.Context(), true); err != nil {
+			adminMutationError(c, err)
 			return
 		}
 	} else {
@@ -144,8 +158,8 @@ func UpdateModelMeta(c *gin.Context) {
 			return
 		}
 
-		if err := m.Update(); err != nil {
-			common.ApiError(c, err)
+		if err := m.UpdateContext(c.Request.Context(), false); err != nil {
+			adminMutationError(c, err)
 			return
 		}
 	}
@@ -161,8 +175,8 @@ func DeleteModelMeta(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if err := model.DB.Delete(&model.Model{}, id).Error; err != nil {
-		common.ApiError(c, err)
+	if err := (&model.Model{Id: id}).DeleteContext(c.Request.Context()); err != nil {
+		adminMutationError(c, err)
 		return
 	}
 	model.RefreshPricing()
@@ -201,7 +215,7 @@ func enrichModels(models []*model.Model) {
 			mm := models[idx]
 			if mm.Endpoints == "" {
 				eps := model.GetModelSupportEndpointTypes(mm.ModelName)
-				if b, err := json.Marshal(eps); err == nil {
+				if b, err := common.Marshal(eps); err == nil {
 					mm.Endpoints = string(b)
 				}
 			}
@@ -291,7 +305,7 @@ func enrichModels(models []*model.Model) {
 			for et := range es {
 				eps = append(eps, et)
 			}
-			if b, err := json.Marshal(eps); err == nil {
+			if b, err := common.Marshal(eps); err == nil {
 				mm.Endpoints = string(b)
 			}
 		}

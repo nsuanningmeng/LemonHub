@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 var (
 	ErrPasskeyNotFound         = errors.New("passkey credential not found")
+	ErrPasskeyResetForbidden   = errors.New("no permission")
 	ErrFriendlyPasskeyNotFound = errors.New("Passkey 验证失败，请重试或联系管理员")
 )
 
@@ -215,31 +217,84 @@ func UpsertPasskeyCredentialWithAuthVersion(credential *PasskeyCredential) error
 	return PublishUserAuthCache(credential.UserID)
 }
 
+// deletePasskeyWithAuthVersionTx expects its caller to have locked the account
+// first, matching enrollment's user -> credential lock order.
+func deletePasskeyWithAuthVersionTx(tx *gorm.DB, userID int) error {
+	var credential PasskeyCredential
+	if err := lockForUpdate(tx).Where("user_id = ?", userID).First(&credential).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrPasskeyNotFound
+		}
+		return err
+	}
+	if _, err := IncrementUserAuthVersionWithTx(tx, userID); err != nil {
+		return err
+	}
+	result := tx.Unscoped().Delete(&credential)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrPasskeyNotFound
+	}
+	return nil
+}
+
 func DeletePasskeyByUserIDWithAuthVersion(userID int) error {
-	if userID == 0 {
+	if userID <= 0 {
 		return fmt.Errorf("删除失败，请重试")
 	}
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		var credential PasskeyCredential
-		if err := lockForUpdate(tx).Where("user_id = ?", userID).First(&credential).Error; err != nil {
+		if err := lockForUpdate(tx).Select("id").First(&User{}, userID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrPasskeyNotFound
 			}
 			return err
 		}
-		if _, err := IncrementUserAuthVersionWithTx(tx, userID); err != nil {
-			return err
-		}
-		result := tx.Unscoped().Delete(&credential)
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected != 1 {
-			return ErrPasskeyNotFound
-		}
-		return nil
+		return deletePasskeyWithAuthVersionTx(tx, userID)
 	}); err != nil {
 		return err
 	}
 	return PublishUserAuthCache(userID)
+}
+
+// ResetPasskeyByAdmin checks both live principals inside the transaction that
+// deletes the credential. SQLite rejects a conflicting snapshot upgrade, and any
+// such error aborts the operation; it must not retry using cached authorizations.
+func ResetPasskeyByAdmin(ctx context.Context, actorID, authenticatedRole, targetID int) (string, error) {
+	if actorID <= 0 || authenticatedRole < common.RoleAdminUser {
+		return "", ErrPasskeyResetForbidden
+	}
+	var targetName string
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var accounts []User
+		if err := lockForUpdate(tx).Select("id", "role", "status", "username").
+			Where("id IN ?", []int{actorID, targetID}).Order("id").Find(&accounts).Error; err != nil {
+			return err
+		}
+		var actor, target *User
+		for i := range accounts {
+			if accounts[i].Id == actorID {
+				actor = &accounts[i]
+			}
+			if accounts[i].Id == targetID {
+				target = &accounts[i]
+			}
+		}
+		if actor == nil || actor.Status != common.UserStatusEnabled || actor.Role != authenticatedRole {
+			return ErrPasskeyResetForbidden
+		}
+		if target == nil {
+			return ErrPasskeyNotFound
+		}
+		if !common.CanManageTargetRole(actor.Role, target.Role) {
+			return ErrPasskeyResetForbidden
+		}
+		targetName = target.Username
+		return deletePasskeyWithAuthVersionTx(tx, targetID)
+	})
+	if err != nil {
+		return "", err
+	}
+	return targetName, PublishUserAuthCache(targetID)
 }

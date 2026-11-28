@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Shield, Key, Trash2 } from 'lucide-react'
+import { Shield, Key, Plug, Trash2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Card, CardContent, CardHeader } from '@/components/ui/card'
@@ -24,11 +24,13 @@ import { IconBadge } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { TitledCard } from '@/components/ui/titled-card'
 import { useDialogs } from '@/hooks/use-dialog'
+import { ROLE } from '@/lib/roles'
 
 import type { UserProfile } from '../types'
 import { AccessTokenDialog } from './dialogs/access-token-dialog'
 import { ChangePasswordDialog } from './dialogs/change-password-dialog'
 import { DeleteAccountDialog } from './dialogs/delete-account-dialog'
+import { McpCredentialsDialog } from './dialogs/mcp-credentials-dialog'
 
 // ============================================================================
 // Profile Security Card Component
@@ -39,7 +41,7 @@ interface ProfileSecurityCardProps {
   loading: boolean
 }
 
-type DialogKey = 'password' | 'token' | 'delete'
+type DialogKey = 'password' | 'token' | 'mcp' | 'delete'
 
 export function ProfileSecurityCard({
   profile,
@@ -66,6 +68,7 @@ export function ProfileSecurityCard({
 
   if (!profile) return null
 
+  const canManageMcp = profile.can_manage_mcp_credentials === true
   const securityActions = [
     {
       icon: Shield,
@@ -81,6 +84,17 @@ export function ProfileSecurityCard({
       action: () => dialogs.open('token'),
       variant: 'default' as const,
     },
+    ...(canManageMcp
+      ? [
+          {
+            icon: Plug,
+            title: t('MCP credentials'),
+            description: t('Choose which tools an AI agent can use'),
+            action: () => dialogs.open('mcp'),
+            variant: 'default' as const,
+          },
+        ]
+      : []),
     {
       icon: Trash2,
       title: t('Delete Account'),
@@ -99,7 +113,9 @@ export function ProfileSecurityCard({
         iconTone='success'
         disableHoverEffect
       >
-        <div className='grid grid-cols-1 gap-2.5 sm:gap-3 md:grid-cols-3'>
+        <div
+          className={`grid grid-cols-1 gap-2.5 sm:gap-3 ${canManageMcp ? 'md:grid-cols-2' : 'md:grid-cols-3'}`}
+        >
           {securityActions.map((item) => (
             <button
               key={item.title}
@@ -138,6 +154,15 @@ export function ProfileSecurityCard({
           open ? dialogs.open('token') : dialogs.close('token')
         }
       />
+
+      {canManageMcp && dialogs.isOpen('mcp') && (
+        <McpCredentialsDialog
+          key={profile.id}
+          ownerId={profile.id}
+          canManageSurveys={profile.role === ROLE.SUPER_ADMIN}
+          onClose={() => dialogs.close('mcp')}
+        />
+      )}
 
       <DeleteAccountDialog
         open={dialogs.isOpen('delete')}

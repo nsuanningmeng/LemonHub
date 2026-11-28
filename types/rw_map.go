@@ -87,6 +87,20 @@ func (m *RWMap[K, V]) ReadAll() map[K]V {
 	return copiedMap
 }
 
+// Keys copies keys under one read lock. A positive maximum bounds allocation.
+func (m *RWMap[K, V]) Keys(maxKeys int) ([]K, bool) {
+	m.mutex.RLock()
+	defer m.mutex.RUnlock()
+	if maxKeys > 0 && len(m.data) > maxKeys {
+		return nil, false
+	}
+	keys := make([]K, 0, len(m.data))
+	for key := range m.data {
+		keys = append(keys, key)
+	}
+	return keys, true
+}
+
 func (m *RWMap[K, V]) Len() int {
 	m.mutex.RLock()
 	defer m.mutex.RUnlock()

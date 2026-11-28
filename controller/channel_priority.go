@@ -9,7 +9,7 @@ import (
 )
 
 func GetChannelPriorityOrder(c *gin.Context) {
-	order, err := model.GetChannelPriorityOrder()
+	order, err := model.GetChannelPriorityOrderWithContext(c.Request.Context())
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -23,7 +23,7 @@ func ReorderChannelPriority(c *gin.Context) {
 		common.ApiError(c, model.ErrChannelPriorityInvalid)
 		return
 	}
-	order, err := model.ReorderChannelPriority(move)
+	order, err := model.ReorderChannelPriorityWithContext(c.Request.Context(), move)
 	if err != nil {
 		common.ApiError(c, err)
 		return

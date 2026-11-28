@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"strings"
 
@@ -23,29 +24,54 @@ func ConfigureTrustedProxies(engine *gin.Engine) error {
 	rawTrustedProxies := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
 	if rawTrustedProxies == "" {
 		log.Print("WARNING: TRUSTED_PROXIES is unset or blank; trusting loopback, RFC 1918, and IPv6 ULA proxy addresses for compatibility. Set TRUSTED_PROXIES=none to trust no proxies, or configure explicit proxy IPs/CIDRs to replace these defaults.")
-		return engine.SetTrustedProxies(defaultTrustedProxyCIDRs)
 	}
-	if strings.EqualFold(rawTrustedProxies, "none") {
-		return engine.SetTrustedProxies(nil)
+	networks, err := trustedProxyNetworks(rawTrustedProxies)
+	if err != nil {
+		return err
 	}
+	var cidrs []string
+	for _, network := range networks {
+		cidrs = append(cidrs, network.String())
+	}
+	return engine.SetTrustedProxies(cidrs)
+}
 
-	parts := strings.Split(rawTrustedProxies, ",")
-	trustedProxies := make([]string, 0, len(parts))
+// Parse once when registering the HTTP middleware, never from client-supplied
+// headers. The MCP endpoint specifically requires an explicit proxy list for TLS
+// termination, while Gin retains its historic fallback for client IP inference.
+func trustedProxyNetworks(raw string) ([]*net.IPNet, error) {
+	parts := strings.Split(raw, ",")
+	if raw == "" {
+		parts = defaultTrustedProxyCIDRs
+	}
+	if strings.EqualFold(raw, "none") {
+		return nil, nil
+	}
+	var networks []*net.IPNet
 	for _, part := range parts {
-		trustedProxy := strings.TrimSpace(part)
-		if trustedProxy == "" {
+		entry := strings.TrimSpace(part)
+		if entry == "" {
 			continue
 		}
-		if strings.EqualFold(trustedProxy, "none") {
-			return errors.New("TRUSTED_PROXIES=none must be used alone")
+		if strings.EqualFold(entry, "none") {
+			return nil, errors.New("TRUSTED_PROXIES=none must be used alone")
 		}
-		trustedProxies = append(trustedProxies, trustedProxy)
+		if ip := net.ParseIP(entry); ip != nil {
+			ones := 128
+			if v4 := ip.To4(); v4 != nil {
+				ip, ones = v4, 32
+			}
+			networks = append(networks, &net.IPNet{IP: ip, Mask: net.CIDRMask(ones, ones)})
+			continue
+		}
+		_, network, err := net.ParseCIDR(entry)
+		if err != nil {
+			return nil, fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
+		}
+		networks = append(networks, network)
 	}
-	if len(trustedProxies) == 0 {
-		return errors.New("TRUSTED_PROXIES does not contain an IP address or CIDR")
+	if len(networks) == 0 {
+		return nil, errors.New("TRUSTED_PROXIES does not contain an IP address or CIDR")
 	}
-	if err := engine.SetTrustedProxies(trustedProxies); err != nil {
-		return fmt.Errorf("invalid TRUSTED_PROXIES: %w", err)
-	}
-	return nil
+	return networks, nil
 }

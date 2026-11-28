@@ -232,3 +232,30 @@ func TestCapabilitiesUseCatalogShape(t *testing.T) {
 	assert.False(t, capabilities[ResourceChannel][ActionSensitiveWrite])
 	assert.False(t, capabilities[ResourceChannel][ActionSecretView])
 }
+
+func TestCanCurrentAppliesCommittedRevocationsBeforeLocalSnapshotSync(t *testing.T) {
+	db := newAuthzTestDB(t)
+	require.NoError(t, Init(db))
+	const user = 31
+	const role = common.RoleAdminUser
+	require.True(t, Can(user, role, ChannelWrite))
+	require.True(t, CanCurrent(t.Context(), db, user, role, ChannelWrite))
+
+	require.NoError(t, db.Transaction(func(tx *gorm.DB) error {
+		return SetUserPermissionsInTx(tx, user, PermissionsMap{ResourceChannel: {
+			ActionWrite: false, ActionSensitiveWrite: true,
+		}})
+	}))
+	assert.True(t, Can(user, role, ChannelWrite))
+	assert.False(t, CanCurrent(t.Context(), db, user, role, ChannelWrite))
+	assert.True(t, CanCurrent(t.Context(), db, user, role, ChannelSensitiveWrite))
+	assert.True(t, CanCurrent(t.Context(), db, user+1, role, ChannelWrite))
+
+	require.NoError(t, db.Where("v0 = ? AND v1 = ? AND v2 = ?", RoleSubject(BuiltInRoleAdmin), ChannelRead.Resource, ChannelRead.Action).
+		Delete(&model.CasbinRule{}).Error)
+	assert.True(t, Can(user, role, ChannelRead))
+	assert.False(t, CanCurrent(t.Context(), db, user, role, ChannelRead))
+
+	require.NoError(t, db.Migrator().DropTable(&model.CasbinRule{}))
+	assert.False(t, CanCurrent(t.Context(), db, user, role, ChannelOperate))
+}

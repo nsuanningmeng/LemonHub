@@ -227,6 +227,9 @@ func validateLikePattern(input string) error {
 const searchHardLimit = 100
 
 func SearchUserTokens(userId int, keyword string, token string, offset int, limit int, filters ...TokenStatusFilter) (tokens []*Token, total int64, err error) {
+	if ContainsMCPAuthSecret(token) {
+		return []*Token{}, 0, nil
+	}
 	// model 层强制截断
 	if limit <= 0 || limit > searchHardLimit {
 		limit = searchHardLimit
@@ -291,6 +294,9 @@ func ValidateUserToken(key string) (token *Token, err error) {
 	if key == "" {
 		return nil, ErrTokenNotProvided
 	}
+	if ContainsMCPAuthSecret(key) {
+		return nil, ErrTokenInvalid
+	}
 	token, err = GetTokenByKey(key, false)
 	if err == nil {
 		if token.Status == common.TokenStatusExhausted ||
@@ -334,6 +340,9 @@ func GetTokenById(id int) (*Token, error) {
 }
 
 func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
+	if ContainsMCPAuthSecret(key) {
+		return nil, gorm.ErrRecordNotFound
+	}
 	if common.RedisEnabled {
 		if err := resolveTaskBillingTokenQuotaFences(key, 0); err != nil {
 			return nil, err

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"math/rand"
@@ -31,16 +32,21 @@ type channelCacheSnapshot struct {
 
 // Read failures never publish partial state or repair the database.
 func InitChannelCache() error {
+	return InitChannelCacheWithContext(context.Background())
+}
+
+func InitChannelCacheWithContext(ctx context.Context) error {
 	if !common.MemoryCacheEnabled {
 		InvalidatePricingCache()
 		return nil
 	}
 	var channels []*Channel
-	if err := DB.Find(&channels).Error; err != nil {
+	db := DB.WithContext(ctx)
+	if err := db.Find(&channels).Error; err != nil {
 		return fmt.Errorf("read channel cache channels: %w", err)
 	}
 	var abilities []*Ability
-	if err := DB.Find(&abilities).Error; err != nil {
+	if err := db.Model(&Ability{}).Distinct("group").Find(&abilities).Error; err != nil {
 		return fmt.Errorf("read channel cache abilities: %w", err)
 	}
 	publishChannelCache(prepareChannelCache(channels, abilities))

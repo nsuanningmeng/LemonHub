@@ -363,7 +363,7 @@ func SearchUsers(c *gin.Context) {
 }
 
 func canManageTargetRole(myRole int, targetRole int) bool {
-	return myRole == common.RoleRootUser || myRole > targetRole
+	return common.CanManageTargetRole(myRole, targetRole)
 }
 
 func GetUser(c *gin.Context) {
@@ -401,7 +401,12 @@ func GenerateAccessToken(c *gin.Context) {
 		common.SysLog("failed to generate key: " + err.Error())
 		return
 	}
-	if model.DB.Where("access_token = ?", key).First(&model.User{}).RowsAffected != 0 {
+	exists, err := model.DashboardPATExists(c.Request.Context(), key)
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if exists {
 		common.ApiErrorI18n(c, i18n.MsgUuidDuplicate)
 		return
 	}
@@ -609,6 +614,9 @@ func GetSelf(c *gin.Context) {
 		return
 	}
 	responseData := buildSelfUserData(user)
+	_, liveSession := middleware.GetSessionAuthIdentity(c)
+	responseData["can_manage_mcp_credentials"] = liveSession && user.SiteId == 0 && middleware.GetRequestSiteId(c) == 0 &&
+		user.Status == common.UserStatusEnabled && userRole == user.Role && (userRole == common.RoleAdminUser || userRole == common.RoleRootUser)
 	// The authenticated role is loaded from GetUserCache. It should equal the
 	// row role, but use it for capabilities so GetSelf and login/refresh remain
 	// consistent with the authorization decision made for this request.

@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"crypto/sha256"
 	"errors"
 	"fmt"
@@ -16,6 +17,11 @@ const maxSortablePriority int64 = 1<<53 - 1
 var ErrChannelPriorityConflict = errors.New("Channel priorities changed. Refresh and try again.")
 var ErrChannelPriorityInvalid = errors.New("Invalid channel priority move")
 var ErrChannelPriorityRange = errors.New("Channel priority is outside the sortable range")
+var ErrMCPPrioritySnapshotLimit = errors.New("MCP priority snapshots support up to 10000 channels")
+var ErrMCPPriorityChangeLimit = errors.New("MCP priority moves support up to 100 changes")
+
+const mcpPrioritySnapshotLimit = 10000
+const MCPMaxPriorityChanges = 100
 
 type ChannelPriority struct {
 	ID       int    `json:"id"`
@@ -56,31 +62,70 @@ func channelPriorityRevision(items []ChannelPriority) string {
 }
 
 func GetChannelPriorityOrder() (ChannelPriorityOrder, error) {
+	return GetChannelPriorityOrderWithContext(context.Background())
+}
+
+func GetChannelPriorityOrderWithContext(ctx context.Context) (ChannelPriorityOrder, error) {
+	return readChannelPriorityOrder(DB.WithContext(ctx), 0)
+}
+
+func GetMCPChannelPriorityOrder(ctx context.Context) (ChannelPriorityOrder, error) {
+	return readChannelPriorityOrder(DB.WithContext(ctx), mcpPrioritySnapshotLimit)
+}
+
+// A revision covers every channel. Never compute one from a partial snapshot.
+func readChannelPriorityOrder(db *gorm.DB, maxRows int) (ChannelPriorityOrder, error) {
 	result := ChannelPriorityOrder{Items: []ChannelPriority{}, Changes: []ChannelPriorityChange{}}
-	err := DB.Model(&Channel{}).Select("id", "priority").Order("id").Find(&result.Items).Error
+	query := db.Model(&Channel{}).Select("id", "priority").Order("id")
+	if maxRows > 0 {
+		query = query.Limit(maxRows + 1)
+	}
+	if err := query.Find(&result.Items).Error; err != nil {
+		return result, err
+	}
+	if maxRows > 0 && len(result.Items) > maxRows {
+		return ChannelPriorityOrder{}, ErrMCPPrioritySnapshotLimit
+	}
 	result.Revision = channelPriorityRevision(result.Items)
-	return result, err
+	return result, db.Statement.Context.Err()
 }
 
 // ReorderChannelPriority updates only priorities, including the routing copy in
 // abilities. A snapshot check also protects preview/commit and undo from stale
 // clients; row locks serialize concurrent reorders on MySQL and PostgreSQL.
 func ReorderChannelPriority(move ChannelPriorityMove) (ChannelPriorityOrder, error) {
+	return ReorderChannelPriorityWithContext(context.Background(), move)
+}
+
+func ReorderChannelPriorityWithContext(ctx context.Context, move ChannelPriorityMove) (ChannelPriorityOrder, error) {
+	return reorderChannelPriority(ctx, move, 0, 0)
+}
+
+func ReorderMCPChannelPriority(ctx context.Context, move ChannelPriorityMove) (ChannelPriorityOrder, error) {
+	return reorderChannelPriority(ctx, move, mcpPrioritySnapshotLimit, MCPMaxPriorityChanges)
+}
+
+func reorderChannelPriority(ctx context.Context, move ChannelPriorityMove, maxRows, maxChanges int) (ChannelPriorityOrder, error) {
 	result := ChannelPriorityOrder{Items: []ChannelPriority{}, Changes: []ChannelPriorityChange{}}
-	err := DB.Transaction(func(tx *gorm.DB) error {
-		query := tx.Model(&Channel{}).Select("id", "priority").Order("id")
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		query := tx
 		if !move.Preview {
 			query = lockForUpdate(query)
 		}
-		if err := query.Find(&result.Items).Error; err != nil {
+		var err error
+		result, err = readChannelPriorityOrder(query, maxRows)
+		if err != nil {
 			return err
 		}
-		if move.Revision == "" || move.Revision != channelPriorityRevision(result.Items) {
+		if move.Revision == "" || move.Revision != result.Revision {
 			return ErrChannelPriorityConflict
 		}
 		changes, err := planChannelPriorityMove(result.Items, move)
 		if err != nil {
 			return err
+		}
+		if maxChanges > 0 && len(changes) > maxChanges && !move.Preview {
+			return ErrMCPPriorityChangeLimit
 		}
 		result.Changes = changes
 		byID := make(map[int]*ChannelPriority, len(result.Items))

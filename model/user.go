@@ -1,6 +1,8 @@
 package model
 
 import (
+	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 	"github.com/bytedance/gopkg/util/gopool"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 const UserNameMaxLength = 20
@@ -166,15 +169,35 @@ func (user *User) SetAccessToken(token string) {
 	user.AccessToken = &token
 }
 
+// The legacy dashboard PAT column stores a bearer secret. Never emit the
+// bound value to SQL logs or driver errors, including in debug mode.
+func dashboardPATQuery() *gorm.DB {
+	return DB.Session(&gorm.Session{Logger: gormlogger.Discard})
+}
+
+func DashboardPATExists(ctx context.Context, token string) (bool, error) {
+	if token == "" || ContainsMCPAuthSecret(token) {
+		return false, nil
+	}
+	var count int64
+	if err := dashboardPATQuery().WithContext(ctx).Model(&User{}).Where("access_token = ?", token).Count(&count).Error; err != nil {
+		return false, ErrDatabase
+	}
+	return count > 0, nil
+}
+
 // UpdateUserAccessToken rotates a dashboard personal access token without
 // writing a stale user snapshot back over concurrently updated fields.
 func UpdateUserAccessToken(id int, token string) error {
 	if id == 0 {
 		return errors.New("id 为空！")
 	}
-	result := DB.Model(&User{}).Where("id = ?", id).Update("access_token", token)
+	if ContainsMCPAuthSecret(token) {
+		return ErrTokenInvalid
+	}
+	result := dashboardPATQuery().Model(&User{}).Where("id = ?", id).Update("access_token", token)
 	if result.Error != nil {
-		return result.Error
+		return ErrDatabase
 	}
 	if result.RowsAffected == 0 {
 		return gorm.ErrRecordNotFound
@@ -1410,17 +1433,22 @@ func IsAdmin(userId int) bool {
 //}
 
 func ValidateAccessToken(token string) (*User, error) {
-	if token == "" {
+	if token == "" || ContainsMCPAuthSecret(token) {
 		return nil, nil
 	}
 	token = strings.Replace(token, "Bearer ", "", 1)
 	user := &User{}
-	err := DB.Where("access_token = ?", token).First(user).Error
+	err := dashboardPATQuery().Where("access_token = ?", token).First(user).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
 		}
-		return nil, fmt.Errorf("%w: %v", ErrDatabase, err)
+		return nil, ErrDatabase
+	}
+	// CHAR(32) may be padded on PostgreSQL and have a case-insensitive
+	// collation on MySQL. Authentication requires the exact opaque token.
+	if subtle.ConstantTimeCompare([]byte(strings.TrimRight(user.GetAccessToken(), " ")), []byte(token)) != 1 {
+		return nil, nil
 	}
 	return user, nil
 }

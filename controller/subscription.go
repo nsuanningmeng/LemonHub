@@ -1,11 +1,15 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -128,8 +132,8 @@ func SubscriptionRequestBalancePay(c *gin.Context) {
 // ---- Admin APIs ----
 
 func AdminListSubscriptionPlans(c *gin.Context) {
-	var plans []model.SubscriptionPlan
-	if err := model.DB.Order("sort_order desc, id desc").Find(&plans).Error; err != nil {
+	plans, err := model.ListAdminSubscriptionPlans(dashboardListQuery(c), isMCPAdminOperation(c))
+	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -137,7 +141,7 @@ func AdminListSubscriptionPlans(c *gin.Context) {
 	for _, p := range plans {
 		p.NormalizeDefaults()
 		result = append(result, SubscriptionPlanDTO{
-			Plan: p,
+			Plan: *p,
 		})
 	}
 	common.ApiSuccess(c, result)
@@ -152,7 +156,7 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 		return
 	}
 
-	var req AdminUpsertSubscriptionPlanRequest
+	req := AdminUpsertSubscriptionPlanRequest{Plan: model.SubscriptionPlan{Enabled: true}}
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ApiErrorMsg(c, "参数错误")
 		return
@@ -213,7 +217,19 @@ func AdminCreateSubscriptionPlan(c *gin.Context) {
 		common.ApiErrorMsg(c, "自定义重置周期需大于0秒")
 		return
 	}
-	err := model.DB.Create(&req.Plan).Error
+	// GORM applies the schema's default:true to a false bool during Create.
+	// Keep an explicitly disabled plan off the storefront when the transaction commits.
+	enabled := req.Plan.Enabled
+	err := model.DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&req.Plan).Error; err != nil {
+			return err
+		}
+		if enabled {
+			return nil
+		}
+		req.Plan.Enabled = false
+		return tx.Model(&req.Plan).UpdateColumn("enabled", false).Error
+	})
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -288,42 +304,35 @@ func AdminUpdateSubscriptionPlan(c *gin.Context) {
 		return
 	}
 
-	err := model.DB.Transaction(func(tx *gorm.DB) error {
-		// update plan (allow zero values updates with map)
-		updateMap := map[string]interface{}{
-			"title":                      req.Plan.Title,
-			"subtitle":                   req.Plan.Subtitle,
-			"price_amount":               req.Plan.PriceAmount,
-			"currency":                   req.Plan.Currency,
-			"duration_unit":              req.Plan.DurationUnit,
-			"duration_value":             req.Plan.DurationValue,
-			"custom_seconds":             req.Plan.CustomSeconds,
-			"enabled":                    req.Plan.Enabled,
-			"sort_order":                 req.Plan.SortOrder,
-			"stripe_price_id":            req.Plan.StripePriceId,
-			"creem_product_id":           req.Plan.CreemProductId,
-			"waffo_pancake_product_id":   req.Plan.WaffoPancakeProductId,
-			"max_purchase_per_user":      req.Plan.MaxPurchasePerUser,
-			"total_amount":               req.Plan.TotalAmount,
-			"upgrade_group":              req.Plan.UpgradeGroup,
-			"downgrade_group":            req.Plan.DowngradeGroup,
-			"quota_reset_period":         req.Plan.QuotaResetPeriod,
-			"quota_reset_custom_seconds": req.Plan.QuotaResetCustomSeconds,
-			"updated_at":                 common.GetTimestamp(),
-		}
-		if req.Plan.AllowBalancePay != nil {
-			updateMap["allow_balance_pay"] = *req.Plan.AllowBalancePay
-		}
-		if req.Plan.AllowWalletOverflow != nil {
-			updateMap["allow_wallet_overflow"] = *req.Plan.AllowWalletOverflow
-		}
-		if err := tx.Model(&model.SubscriptionPlan{}).Where("id = ?", id).Updates(updateMap).Error; err != nil {
-			return err
-		}
-		return nil
-	})
-	if err != nil {
-		common.ApiError(c, err)
+	updateMap := map[string]interface{}{
+		"title":                      req.Plan.Title,
+		"subtitle":                   req.Plan.Subtitle,
+		"price_amount":               req.Plan.PriceAmount,
+		"currency":                   req.Plan.Currency,
+		"duration_unit":              req.Plan.DurationUnit,
+		"duration_value":             req.Plan.DurationValue,
+		"custom_seconds":             req.Plan.CustomSeconds,
+		"enabled":                    req.Plan.Enabled,
+		"sort_order":                 req.Plan.SortOrder,
+		"stripe_price_id":            req.Plan.StripePriceId,
+		"creem_product_id":           req.Plan.CreemProductId,
+		"waffo_pancake_product_id":   req.Plan.WaffoPancakeProductId,
+		"max_purchase_per_user":      req.Plan.MaxPurchasePerUser,
+		"total_amount":               req.Plan.TotalAmount,
+		"upgrade_group":              req.Plan.UpgradeGroup,
+		"downgrade_group":            req.Plan.DowngradeGroup,
+		"quota_reset_period":         req.Plan.QuotaResetPeriod,
+		"quota_reset_custom_seconds": req.Plan.QuotaResetCustomSeconds,
+		"updated_at":                 common.GetTimestamp(),
+	}
+	if req.Plan.AllowBalancePay != nil {
+		updateMap["allow_balance_pay"] = *req.Plan.AllowBalancePay
+	}
+	if req.Plan.AllowWalletOverflow != nil {
+		updateMap["allow_wallet_overflow"] = *req.Plan.AllowWalletOverflow
+	}
+	if err := model.UpdateAdminSubscriptionPlan(c.Request.Context(), id, updateMap); err != nil {
+		adminMutationError(c, err)
 		return
 	}
 	model.InvalidateSubscriptionPlanCache(id)
@@ -349,8 +358,8 @@ func AdminUpdateSubscriptionPlanStatus(c *gin.Context) {
 		common.ApiErrorMsg(c, "参数错误")
 		return
 	}
-	if err := model.DB.Model(&model.SubscriptionPlan{}).Where("id = ?", id).Update("enabled", *req.Enabled).Error; err != nil {
-		common.ApiError(c, err)
+	if err := model.UpdateAdminSubscriptionPlan(c.Request.Context(), id, map[string]any{"enabled": *req.Enabled}); err != nil {
+		adminMutationError(c, err)
 		return
 	}
 	model.InvalidateSubscriptionPlanCache(id)
@@ -392,7 +401,7 @@ func AdminListUserSubscriptions(c *gin.Context) {
 		common.ApiErrorMsg(c, "无效的用户ID")
 		return
 	}
-	subs, err := model.GetAllUserSubscriptions(userId)
+	subs, err := model.ListUserSubscriptions(dashboardListQuery(c), userId, isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -401,12 +410,14 @@ func AdminListUserSubscriptions(c *gin.Context) {
 }
 
 type AdminCreateUserSubscriptionRequest struct {
-	PlanId int `json:"plan_id"`
+	PlanId     int    `json:"plan_id"`
+	RequestKey string `json:"request_key"`
 }
 
 type AdminResetSubscriptionRequest struct {
-	PlanId           int   `json:"plan_id"`
-	AdvanceResetTime *bool `json:"advance_reset_time"`
+	RequestKey       string `json:"request_key"`
+	PlanId           int    `json:"plan_id"`
+	AdvanceResetTime *bool  `json:"advance_reset_time"`
 }
 
 func resolveAdvanceResetTime(value *bool) bool {
@@ -416,14 +427,44 @@ func resolveAdvanceResetTime(value *bool) bool {
 	return *value
 }
 
-func recordSubscriptionResetUserLogs(result *model.SubscriptionResetResult, adminInfo map[string]interface{}) {
+func recordSubscriptionResetUserLogs(c *gin.Context, result *model.SubscriptionResetResult) {
 	if result == nil || result.ResetCount == 0 {
 		return
 	}
 	content := fmt.Sprintf("管理员重置订阅套餐 %s（ID: %d）额度", result.PlanTitle, result.PlanId)
+	adminInfo := auditOperatorInfo(c)
 	for _, userId := range result.AffectedUserIds {
-		model.RecordLogWithAdminInfo(userId, model.LogTypeManage, content, adminInfo)
+		if middleware.UsesMCPAudit(c) {
+			model.RecordMCPUserManagementLog(c.Request.Context(), userId, content, adminInfo)
+		} else {
+			model.RecordLogWithAdminInfo(userId, model.LogTypeManage, content, adminInfo)
+		}
 	}
+}
+
+// Each tool invocation is audited by MCP. Suppress the dashboard business
+// audit on a replay because the first application already owns that event.
+func applyMCPSubscription(c *gin.Context, operation, key string, userID, planID int, advance bool) (*model.MCPSubscriptionReceipt, bool) {
+	principal := model.MCPCredential{
+		ID: common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID), OwnerID: c.GetInt("id"),
+		OwnerRole: c.GetInt("role"), OwnerAuthVersion: c.GetInt64("auth_version"),
+	}
+	receipt, replay, err := model.ApplyMCPSubscription(c.Request.Context(), principal, operation, key, userID, planID, advance)
+	if err != nil {
+		switch {
+		case errors.Is(err, model.ErrMCPSubscriptionRequestConflict), errors.Is(err, model.ErrSubscriptionBillingPending):
+			c.JSON(http.StatusConflict, gin.H{"success": false, "message": err.Error()})
+		case errors.Is(err, model.ErrMCPCredentialInvalid):
+			c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "Invalid MCP authorization"})
+		default:
+			common.ApiError(c, err)
+		}
+		return nil, false
+	}
+	if replay {
+		markAuditLogged(c)
+	}
+	return receipt, replay
 }
 
 // AdminCreateUserSubscription creates a new user subscription from a plan (no payment).
@@ -440,6 +481,12 @@ func AdminCreateUserSubscription(c *gin.Context) {
 	var req AdminCreateUserSubscriptionRequest
 	if err := c.ShouldBindJSON(&req); err != nil || req.PlanId <= 0 {
 		common.ApiErrorMsg(c, "参数错误")
+		return
+	}
+	if isMCPAdminOperation(c) {
+		if receipt, _ := applyMCPSubscription(c, model.MCPSubscriptionAssign, req.RequestKey, userId, req.PlanId, false); receipt != nil {
+			common.ApiSuccess(c, nil)
+		}
 		return
 	}
 	msg, err := model.AdminBindSubscription(userId, req.PlanId, "")
@@ -470,12 +517,26 @@ func AdminResetUserSubscriptionsByPlan(c *gin.Context) {
 		return
 	}
 	advanceResetTime := resolveAdvanceResetTime(req.AdvanceResetTime)
-	result, err := model.AdminResetUserSubscriptionsByPlan(userId, req.PlanId, advanceResetTime)
-	if err != nil {
-		common.ApiError(c, err)
-		return
+	var result *model.SubscriptionResetResult
+	if isMCPAdminOperation(c) {
+		receipt, replay := applyMCPSubscription(c, model.MCPSubscriptionReset, req.RequestKey, userId, req.PlanId, advanceResetTime)
+		if receipt == nil {
+			return
+		}
+		result = receipt.ResetResult()
+		if replay {
+			common.ApiSuccess(c, result)
+			return
+		}
+	} else {
+		var err error
+		result, err = model.ResetUserSubscriptions(model.DB.WithContext(c.Request.Context()), userId, req.PlanId, advanceResetTime, 0)
+		if err != nil {
+			common.ApiError(c, err)
+			return
+		}
 	}
-	recordSubscriptionResetUserLogs(result, auditOperatorInfo(c))
+	recordSubscriptionResetUserLogs(c, result)
 	recordManageAuditFor(c, userId, "subscription.user_plan_reset", map[string]interface{}{
 		"target_user_id":     userId,
 		"plan_id":            result.PlanId,
@@ -504,7 +565,7 @@ func AdminResetPlanSubscriptions(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	recordSubscriptionResetUserLogs(result, auditOperatorInfo(c))
+	recordSubscriptionResetUserLogs(c, result)
 	common.SysLog(fmt.Sprintf("admin reset subscription plan %d quota: reset_count=%d user_count=%d advance_reset_time=%t",
 		result.PlanId, result.ResetCount, result.UserCount, result.AdvanceResetTime))
 	recordManageAudit(c, "subscription.plan_reset", map[string]interface{}{
@@ -524,9 +585,9 @@ func AdminInvalidateUserSubscription(c *gin.Context) {
 		common.ApiErrorMsg(c, "无效的订阅ID")
 		return
 	}
-	msg, err := model.AdminInvalidateUserSubscription(subId)
+	msg, err := model.AdminInvalidateUserSubscriptionContext(c.Request.Context(), subId)
 	if err != nil {
-		common.ApiError(c, err)
+		adminMutationError(c, err)
 		return
 	}
 	if msg != "" {
@@ -543,7 +604,7 @@ func AdminDeleteUserSubscription(c *gin.Context) {
 		common.ApiErrorMsg(c, "无效的订阅ID")
 		return
 	}
-	msg, err := model.AdminDeleteUserSubscription(subId)
+	msg, err := model.AdminDeleteUserSubscriptionContext(c.Request.Context(), subId)
 	if err != nil {
 		common.ApiError(c, err)
 		return

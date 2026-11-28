@@ -44,7 +44,11 @@ func GetCurrentSystemTask(c *gin.Context) {
 		return
 	}
 
-	task, err := model.GetActiveSystemTask(taskType)
+	db := model.DB.WithContext(c.Request.Context())
+	if isMCPAdminOperation(c) {
+		db = db.Select("id, task_id, type, status, created_at, updated_at")
+	}
+	task, err := model.FindActiveSystemTask(db, taskType)
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -68,7 +72,11 @@ func GetCurrentSystemTask(c *gin.Context) {
 func ListSystemTasks(c *gin.Context) {
 	limit, _ := strconv.Atoi(c.Query("limit"))
 
-	tasks, err := model.ListSystemTasks(limit)
+	db := model.DB.WithContext(c.Request.Context())
+	if isMCPAdminOperation(c) {
+		db = db.Select("id, task_id, type, status, created_at, updated_at")
+	}
+	tasks, err := model.ReadSystemTasks(db, limit)
 	if err != nil {
 		common.ApiError(c, err)
 		return

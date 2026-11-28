@@ -217,6 +217,9 @@ return 1`
 
 // cacheGetTokenByKey 从缓存读取 token；不完整的哈希（如仅有配额字段）会被拒绝。
 func cacheGetTokenByKey(key string) (*Token, error) {
+	if ContainsMCPAuthSecret(key) {
+		return nil, ErrTokenInvalid
+	}
 	if !common.RedisEnabled {
 		return nil, fmt.Errorf("redis is not enabled")
 	}

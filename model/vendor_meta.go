@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"github.com/QuantumNous/new-api/common"
 
 	"gorm.io/gorm"
@@ -43,19 +44,36 @@ func IsVendorNameDuplicated(id int, name string) (bool, error) {
 
 // Update 更新供应商记录
 func (v *Vendor) Update() error {
-	v.UpdatedTime = common.GetTimestamp()
-	return DB.Save(v).Error
+	return v.UpdateContext(context.Background())
+}
+
+func (v *Vendor) UpdateContext(ctx context.Context) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		stored, err := lockCatalogRecord[Vendor](tx, v.Id, VendorCatalogFields)
+		if err != nil {
+			return err
+		}
+		v.CreatedTime = stored.CreatedTime
+		v.UpdatedTime = common.GetTimestamp()
+		return tx.Model(stored).Select("name", "icon", "description", "status", "updated_time").Updates(v).Error
+	})
 }
 
 // Delete 软删除供应商
 func (v *Vendor) Delete() error {
-	return DB.Delete(v).Error
+	return v.DeleteContext(context.Background())
+}
+
+func (v *Vendor) DeleteContext(ctx context.Context) error {
+	return deleteCatalogRecord[Vendor](ctx, v.Id, VendorCatalogFields)
 }
 
 // GetVendorByID 根据 ID 获取供应商
-func GetVendorByID(id int) (*Vendor, error) {
+func GetVendorByID(id int) (*Vendor, error) { return ReadVendor(DB, id) }
+
+func ReadVendor(db *gorm.DB, id int) (*Vendor, error) {
 	var v Vendor
-	err := DB.First(&v, id).Error
+	err := db.First(&v, id).Error
 	if err != nil {
 		return nil, err
 	}
@@ -71,17 +89,35 @@ func GetAllVendors(offset int, limit int) ([]*Vendor, error) {
 
 // SearchVendors 按关键字搜索供应商
 func SearchVendors(keyword string, offset int, limit int) ([]*Vendor, int64, error) {
-	db := DB.Model(&Vendor{})
-	if keyword != "" {
-		like := "%" + keyword + "%"
+	return ListVendors(DB, &keyword, offset, limit, false)
+}
+
+func VendorCatalogFields(db *gorm.DB) *gorm.DB {
+	return db.Select("id, " + boundedCatalogText("name", MCPAdminMaxResponseBytes) + ", " + boundedCatalogText("description", MCPAdminMaxResponseBytes) + ", " + boundedCatalogText("icon", MCPAdminMaxResponseBytes) + ", status, created_time, updated_time")
+}
+
+func ListVendors(db *gorm.DB, keyword *string, offset, limit int, metadataOnly bool) ([]*Vendor, int64, error) {
+	db = db.Model(&Vendor{})
+	if keyword != nil && *keyword != "" {
+		like := "%" + *keyword + "%"
 		db = db.Where("name LIKE ? OR description LIKE ?", like, like)
 	}
 	var total int64
 	if err := db.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
+	db = db.Offset(offset).Limit(limit)
+	if keyword != nil {
+		db = db.Order("id DESC")
+	} else if metadataOnly {
+		db = db.Order("id ASC")
+	}
+	if metadataOnly {
+		vendors, err := readMCPAdminRows[Vendor](db.Scopes(VendorCatalogFields))
+		return vendors, total, err
+	}
 	var vendors []*Vendor
-	if err := db.Offset(offset).Limit(limit).Order("id DESC").Find(&vendors).Error; err != nil {
+	if err := db.Find(&vendors).Error; err != nil {
 		return nil, 0, err
 	}
 	return vendors, total, nil

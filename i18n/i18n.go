@@ -183,13 +183,10 @@ func ParseAcceptLanguage(header string) string {
 	}
 
 	// Simple parsing: take the first language tag
-	parts := strings.Split(header, ",")
-	if len(parts) == 0 {
-		return DefaultLang
-	}
+	first, _, _ := strings.Cut(header, ",")
 
 	// Get the first language and remove quality value
-	firstLang := strings.TrimSpace(parts[0])
+	firstLang := strings.TrimSpace(first)
 	if idx := strings.Index(firstLang, ";"); idx > 0 {
 		firstLang = firstLang[:idx]
 	}
@@ -199,7 +196,10 @@ func ParseAcceptLanguage(header string) string {
 
 // normalizeLang normalizes language code to supported format
 func normalizeLang(lang string) string {
-	lang = strings.ToLower(strings.TrimSpace(lang))
+	lang = strings.TrimSpace(lang)
+	// The longest supported prefix is "zh-tw". Avoid folding an entire
+	// caller-supplied header for a prefix comparison.
+	lang = strings.ToLower(lang[:min(len(lang), len("zh-tw"))])
 
 	// Handle common variations
 	switch {

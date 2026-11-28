@@ -6,6 +6,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 
 	"github.com/gin-gonic/gin"
@@ -86,15 +87,22 @@ func auditContentEN(action string, params map[string]interface{}) string {
 
 // auditOperatorInfo 从上下文构建操作者身份信息（管理员 id/用户名/角色）。
 func auditOperatorInfo(c *gin.Context) map[string]interface{} {
-	return map[string]interface{}{
+	info := map[string]interface{}{
 		"admin_id":       c.GetInt("id"),
 		"admin_username": c.GetString("username"),
 		"admin_role":     c.GetInt("role"),
 		"auth_method":    auditAuthMethod(c),
 	}
+	if id := common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID); id > 0 {
+		info["credential_id"] = id
+	}
+	return info
 }
 
 func auditAuthMethod(c *gin.Context) string {
+	if common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID) > 0 {
+		return "mcp"
+	}
 	if c.GetBool("use_access_token") {
 		return "access_token"
 	}
@@ -123,7 +131,12 @@ func recordManageAuditFor(c *gin.Context, targetUserId int, action string, param
 	if _, ok := params["target_user_id"]; !ok && targetUserId > 0 && targetUserId != operatorUserId {
 		params["target_user_id"] = targetUserId
 	}
-	model.RecordOperationAuditLog(operatorUserId, auditContentEN(action, params), c.ClientIP(), action, params, auditOperatorInfo(c), nil)
+	content := auditContentEN(action, params)
+	if middleware.UsesMCPAudit(c) {
+		model.RecordMCPOperationAuditLog(c.Request.Context(), operatorUserId, c.GetString("username"), content, c.ClientIP(), action, params, auditOperatorInfo(c), nil)
+	} else {
+		model.RecordOperationAuditLog(operatorUserId, content, c.ClientIP(), action, params, auditOperatorInfo(c), nil)
+	}
 	markAuditLogged(c)
 }
 

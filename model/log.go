@@ -273,8 +273,36 @@ func RecordLoginLog(userId int, username string, content string, ip string, acti
 // auditInfo 存放路由/方法/结果等中间件兜底信息（写入 Other.audit_info，普通用户查询时剥离）。
 func RecordOperationAuditLog(logUserId int, content string, ip string, action string, params map[string]interface{}, adminInfo map[string]interface{}, auditInfo map[string]interface{}) {
 	username, _ := GetUsernameById(logUserId, false)
-	other := map[string]interface{}{
-		"op": buildOpField(action, params),
+	recordManagementLog(LOG_DB, logUserId, username, content, ip, buildOpField(action, params), adminInfo, auditInfo)
+}
+
+// An authorized operation can commit just before its client disconnects.
+// Give audit inserts their own short budget and keep them inside the MCP
+// request's concurrency slot so a stalled log store cannot accumulate work.
+func mcpAuditContext(ctx context.Context) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+}
+
+func RecordMCPOperationAuditLog(ctx context.Context, userID int, username, content, ip, action string, params, adminInfo, auditInfo map[string]any) {
+	ctx, cancel := mcpAuditContext(ctx)
+	defer cancel()
+	recordManagementLog(LOG_DB.WithContext(ctx), userID, username, content, ip, buildOpField(action, params), adminInfo, auditInfo)
+}
+
+// The user-visible history for an individual subscription reset belongs to its
+// recipient. The lookup and insert share one budget across the two databases.
+func RecordMCPUserManagementLog(ctx context.Context, userID int, content string, adminInfo map[string]any) {
+	ctx, cancel := mcpAuditContext(ctx)
+	defer cancel()
+	var username string
+	_ = DB.WithContext(ctx).Model(&User{}).Where("id = ?", userID).Select("username").Find(&username).Error
+	recordManagementLog(LOG_DB.WithContext(ctx), userID, username, content, "", nil, adminInfo, nil)
+}
+
+func recordManagementLog(db *gorm.DB, userID int, username, content, ip string, op, adminInfo, auditInfo map[string]any) {
+	other := make(map[string]any)
+	if op != nil {
+		other["op"] = op
 	}
 	if len(adminInfo) > 0 {
 		other["admin_info"] = adminInfo
@@ -283,7 +311,7 @@ func RecordOperationAuditLog(logUserId int, content string, ip string, action st
 		other["audit_info"] = auditInfo
 	}
 	log := &Log{
-		UserId:    logUserId,
+		UserId:    userID,
 		Username:  username,
 		CreatedAt: common.GetTimestamp(),
 		Type:      LogTypeManage,
@@ -291,7 +319,9 @@ func RecordOperationAuditLog(logUserId int, content string, ip string, action st
 		Ip:        ip,
 		Other:     common.MapToJsonStr(other),
 	}
-	if err := createLog(log); err != nil {
+	// LogTypeManage has no consumption/reward activity event.
+	ensureLogRequestId(log)
+	if err := db.Create(log).Error; err != nil {
 		common.SysLog("failed to record operation audit log: " + err.Error())
 	}
 }

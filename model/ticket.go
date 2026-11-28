@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"strings"
 
@@ -106,9 +107,13 @@ func GetUserTickets(userId int, status string, pageInfo *common.PageInfo) ([]*Ti
 
 // GetAllTickets returns tickets for the admin console, scoped by site.
 func GetAllTickets(siteScope int, status, priority, ticketType string, userId int, keyword string, pageInfo *common.PageInfo) ([]*Ticket, int64, error) {
+	return GetAllTicketsWithContext(context.Background(), siteScope, status, priority, ticketType, userId, keyword, pageInfo)
+}
+
+func GetAllTicketsWithContext(ctx context.Context, siteScope int, status, priority, ticketType string, userId int, keyword string, pageInfo *common.PageInfo) ([]*Ticket, int64, error) {
 	var tickets []*Ticket
 	var total int64
-	query := DB.Model(&Ticket{})
+	query := DB.WithContext(ctx).Model(&Ticket{})
 	if siteScope != SiteScopeAll {
 		query = query.Where("site_id = ?", siteScope)
 	}

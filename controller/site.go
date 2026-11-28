@@ -32,7 +32,7 @@ type SiteRequest struct {
 
 func GetAllSites(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
-	sites, total, err := model.GetAllSites(pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	sites, total, err := model.ListSites(model.DB.WithContext(c.Request.Context()), nil, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -45,7 +45,7 @@ func GetAllSites(c *gin.Context) {
 func SearchSites(c *gin.Context) {
 	keyword := c.Query("keyword")
 	pageInfo := common.GetPageQuery(c)
-	sites, total, err := model.SearchSites(keyword, pageInfo.GetStartIdx(), pageInfo.GetPageSize())
+	sites, total, err := model.ListSites(model.DB.WithContext(c.Request.Context()), &keyword, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -61,7 +61,7 @@ func GetSite(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	site, err := model.GetSiteById(id)
+	site, err := model.ReadSite(model.DB.WithContext(c.Request.Context()), id, isMCPAdminOperation(c))
 	if err != nil {
 		common.ApiError(c, err)
 		return

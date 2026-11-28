@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/model"
@@ -28,7 +29,7 @@ func requirePaymentCompliance(c *gin.Context) bool {
 }
 
 func ConfirmPaymentCompliance(c *gin.Context) {
-	if c.GetBool("use_access_token") {
+	if c.GetBool("use_access_token") || common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID) > 0 {
 		c.JSON(http.StatusForbidden, gin.H{
 			"success": false,
 			"message": "This operation requires dashboard session authentication. API access token is not allowed.",

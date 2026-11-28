@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -840,7 +841,7 @@ func RecoverAutoDisabledChannelKey(channelId int, identity string, probeContext 
 		return false
 	}
 	if common.MemoryCacheEnabled {
-		refreshChannelStatusCache(channelId)
+		refreshChannelStatusCache(context.Background(), channelId)
 	}
 	return changed
 }
@@ -900,7 +901,8 @@ func EnableChannelKeys(channelId int, expectedKey string, keyIndex *int) (int, e
 }
 
 func UpdateChannelStatus(channelId int, usingKey string, status int, reason string) bool {
-	return updateChannelStatus(channelId, usingKey, status, reason, false)
+	changed, _ := updateChannelStatus(context.Background(), channelId, usingKey, status, reason, false, 0)
+	return changed
 }
 
 // UpdateChannelStatusAutomatically applies health-check and relay outcomes while
@@ -909,10 +911,24 @@ func UpdateChannelStatusAutomatically(channelId int, usingKey string, status int
 	if status != common.ChannelStatusEnabled && status != common.ChannelStatusAutoDisabled {
 		return false
 	}
-	return updateChannelStatus(channelId, usingKey, status, reason, true)
+	changed, _ := updateChannelStatus(context.Background(), channelId, usingKey, status, reason, true, 0)
+	return changed
 }
 
-func updateChannelStatus(channelId int, usingKey string, status int, reason string, automatic bool) bool {
+func UpdateMCPChannelStatus(ctx context.Context, id, expected, status int) (bool, error) {
+	if (expected != common.ChannelStatusEnabled && expected != common.ChannelStatusManuallyDisabled && expected != common.ChannelStatusAutoDisabled) ||
+		(status != common.ChannelStatusEnabled && status != common.ChannelStatusManuallyDisabled) {
+		return false, ErrMCPChannelStatusChanged
+	}
+	// GetChannelPollingLock registers per-channel state. Only allow existing
+	// channel IDs to reach it, including when a bot sends repeated invalid IDs.
+	if err := DB.WithContext(ctx).Select("id").First(&Channel{}, id).Error; err != nil {
+		return false, err
+	}
+	return updateChannelStatus(ctx, id, "", status, "manual MCP operation", false, expected)
+}
+
+func updateChannelStatus(ctx context.Context, channelId int, usingKey string, status int, reason string, automatic bool, expected int) (bool, error) {
 	if common.MemoryCacheEnabled {
 		channelStatusLock.Lock()
 		defer channelStatusLock.Unlock()
@@ -926,7 +942,7 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 	defer pollingLock.Unlock()
 
 	changed := false
-	err := DB.Transaction(func(tx *gorm.DB) error {
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var channel Channel
 		if err := lockForUpdate(tx).First(&channel, channelId).Error; err != nil {
 			return err
@@ -935,6 +951,9 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 			return nil
 		}
 
+		if expected != 0 && expected != channel.Status {
+			return ErrMCPChannelStatusChanged
+		}
 		beforeStatus := channel.Status
 		if channel.ChannelInfo.IsMultiKey {
 			handlerMultiKeyUpdate(&channel, usingKey, status, reason)
@@ -959,27 +978,32 @@ func updateChannelStatus(channelId int, usingKey string, status int, reason stri
 			Update("enabled", channel.Status == common.ChannelStatusEnabled).Error
 	})
 	if err != nil {
+		if errors.Is(err, ErrMCPChannelStatusChanged) {
+			return false, err
+		}
 		common.SysLog(fmt.Sprintf("failed to update channel status: channel_id=%d, status=%d, error=%v", channelId, status, err))
-		return false
+		return false, err
 	}
 	if common.MemoryCacheEnabled {
-		refreshChannelStatusCache(channelId)
+		cacheCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		refreshChannelStatusCache(cacheCtx, channelId)
 	}
-	return changed
+	return changed, nil
 }
 
 // refreshChannelStatusCache reads committed state under the cache lock. Publishing
 // the pre-commit snapshot could overwrite a manual disable that finished first.
 // The caller holds the per-channel polling lock so its in-memory cursor is stable.
-func refreshChannelStatusCache(channelId int) {
+func refreshChannelStatusCache(ctx context.Context, channelId int) {
 	channelSyncLock.Lock()
 	defer channelSyncLock.Unlock()
 	cached := channelsIDM[channelId]
 	if cached == nil {
 		return
 	}
-	channel, err := GetChannelById(channelId, false)
-	if err != nil {
+	var channel Channel
+	if err := DB.WithContext(ctx).Select("status", "other_info", "channel_info").First(&channel, channelId).Error; err != nil {
 		common.SysLog(fmt.Sprintf("failed to refresh channel status cache: channel_id=%d, error=%v", channelId, err))
 		return
 	}

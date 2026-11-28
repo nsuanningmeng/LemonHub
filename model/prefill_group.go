@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"database/sql/driver"
 	"encoding/json"
 
@@ -44,7 +45,7 @@ func (j *JSONValue) Scan(value interface{}) error {
 		return nil
 	default:
 		// 其他类型尝试序列化为 JSON
-		b, err := json.Marshal(v)
+		b, err := common.Marshal(v)
 		if err != nil {
 			return err
 		}
@@ -104,24 +105,55 @@ func IsPrefillGroupNameDuplicated(id int, name string) (bool, error) {
 
 // Update 更新组
 func (g *PrefillGroup) Update() error {
-	g.UpdatedTime = common.GetTimestamp()
-	return DB.Save(g).Error
+	return g.UpdateContext(context.Background())
+}
+
+func (g *PrefillGroup) UpdateContext(ctx context.Context) error {
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		stored, err := lockCatalogRecord[PrefillGroup](tx, g.Id, prefillCatalogFields)
+		if err != nil {
+			return err
+		}
+		g.CreatedTime = stored.CreatedTime
+		g.UpdatedTime = common.GetTimestamp()
+		return tx.Model(stored).Select("name", "type", "items", "description", "updated_time").Updates(g).Error
+	})
 }
 
 // DeleteByID 根据 ID 删除组
 func DeletePrefillGroupByID(id int) error {
-	return DB.Delete(&PrefillGroup{}, id).Error
+	return DeletePrefillGroupContext(context.Background(), id)
+}
+
+func DeletePrefillGroupContext(ctx context.Context, id int) error {
+	return deleteCatalogRecord[PrefillGroup](ctx, id, prefillCatalogFields)
 }
 
 // GetAllPrefillGroups 获取全部组，可按类型过滤（为空则返回全部）
 func GetAllPrefillGroups(groupType string) ([]*PrefillGroup, error) {
+	return ListPrefillGroups(DB, groupType, false)
+}
+
+func ListPrefillGroups(db *gorm.DB, groupType string, metadataOnly bool) ([]*PrefillGroup, error) {
 	var groups []*PrefillGroup
-	query := DB.Model(&PrefillGroup{})
+	query := db.Model(&PrefillGroup{})
 	if groupType != "" {
 		query = query.Where("type = ?", groupType)
 	}
-	if err := query.Order("updated_time DESC").Find(&groups).Error; err != nil {
+	query = query.Order("updated_time DESC, id DESC")
+	if metadataOnly {
+		query = query.Scopes(prefillCatalogFields)
+		return readMCPAdminRows[PrefillGroup](query)
+	}
+	if err := query.Find(&groups).Error; err != nil {
 		return nil, err
 	}
 	return groups, nil
+}
+
+func prefillCatalogFields(db *gorm.DB) *gorm.DB {
+	// Legacy endpoint groups can contain large arbitrary JSON. The reviewed
+	// projection supports bounded arrays and otherwise returns metadata.
+	return db.Select("id, "+boundedCatalogText("name", MCPAdminMaxResponseBytes)+", "+boundedCatalogText("type", MCPAdminMaxResponseBytes)+", "+
+		boundedCatalogText("description", MCPAdminMaxResponseBytes)+", created_time, updated_time, CASE WHEN "+catalogByteLength("items", true)+" <= ? THEN items ELSE NULL END AS items", MCPAdminMaxResponseBytes)
 }

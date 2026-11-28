@@ -43,7 +43,7 @@ func validUserInfo(username string, role int) bool {
 }
 
 func authHelper(c *gin.Context, minRole int) {
-	user, identity, useAccessToken, err := authenticateDashboardRequest(c)
+	user, identity, useAccessToken, err := authenticateDashboardRequest(c, minRole)
 	if err != nil {
 		writeDashboardAuthError(c, err)
 		return
@@ -61,6 +61,12 @@ func authHelper(c *gin.Context, minRole int) {
 		return
 	}
 	setDashboardAuthContext(c, user, identity, useAccessToken)
+	if common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID) > 0 {
+		if site, ok := c.Get("operator_site_id"); !ok || site != 0 {
+			writeDashboardAuthError(c, service.ErrAuthTokenInvalid)
+			return
+		}
+	}
 
 	// 管理/root 写操作审计兜底：内聚在鉴权链路里，保证任何经过 AdminAuth/RootAuth
 	// 的写接口都会自动留痕（无需在路由上单独挂审计中间件，避免漏挂）。
@@ -96,19 +102,23 @@ func UserAuth() func(c *gin.Context) {
 }
 
 func AdminAuth() func(c *gin.Context) {
-	return func(c *gin.Context) {
-		authHelper(c, common.RoleAdminUser)
-	}
+	return dashboardAdminAuthHandler
+}
+
+func dashboardAdminAuthHandler(c *gin.Context) {
+	authHelper(c, common.RoleAdminUser)
 }
 
 func RootAuth() func(c *gin.Context) {
-	return func(c *gin.Context) {
-		authHelper(c, common.RoleRootUser)
-	}
+	return dashboardRootAuthHandler
 }
 
-// GetAuthIdentity returns a dashboard session identity. PAT-authenticated
-// requests intentionally have no SessionID and cannot manage browser sessions.
+func dashboardRootAuthHandler(c *gin.Context) {
+	authHelper(c, common.RoleRootUser)
+}
+
+// GetAuthIdentity returns the dashboard identity. PATs and delegated operations
+// have no SessionID and cannot manage browser sessions.
 func GetAuthIdentity(c *gin.Context) (service.AuthIdentity, bool) {
 	value, ok := c.Get(authIdentityContextKey)
 	if !ok {
@@ -119,7 +129,7 @@ func GetAuthIdentity(c *gin.Context) (service.AuthIdentity, bool) {
 }
 
 // GetSessionAuthIdentity returns only identities backed by a live dashboard
-// session. PAT-authenticated requests intentionally fail this check.
+// session. PATs and delegated operations fail this check.
 func GetSessionAuthIdentity(c *gin.Context) (service.AuthIdentity, bool) {
 	identity, ok := GetAuthIdentity(c)
 	if !ok {
@@ -136,7 +146,10 @@ func GetSessionAuthIdentity(c *gin.Context) (service.AuthIdentity, bool) {
 	return identity, true
 }
 
-func authenticateDashboardRequest(c *gin.Context) (*model.UserBase, service.AuthIdentity, bool, error) {
+func authenticateDashboardRequest(c *gin.Context, minRole int) (*model.UserBase, service.AuthIdentity, bool, error) {
+	if op, ok := c.Request.Context().Value(mcpAdminOperationKey{}).(mcpAdminOperation); ok {
+		return authenticateMCPAdminOperation(c, op, minRole)
+	}
 	user, identity, credentialKind, err := classifyDashboardCredential(c)
 	if err != nil {
 		return nil, service.AuthIdentity{}, credentialKind == dashboardCredentialPAT, err
@@ -162,6 +175,9 @@ func classifyDashboardCredential(c *gin.Context) (*model.UserBase, service.AuthI
 			return nil, service.AuthIdentity{}, dashboardCredentialInternal, err
 		}
 		return user, identity, dashboardCredentialInternal, nil
+	}
+	if model.ContainsMCPAuthSecret(raw) {
+		return nil, service.AuthIdentity{}, dashboardCredentialUnmatched, service.ErrAuthTokenInvalid
 	}
 	patUser, err := model.ValidateAccessToken(raw)
 	if err != nil {
@@ -238,7 +254,8 @@ func RequirePermission(permission authz.Permission) func(c *gin.Context) {
 	return func(c *gin.Context) {
 		role := c.GetInt("role")
 		userID := c.GetInt("id")
-		if authz.Can(userID, role, permission) {
+		if authz.Can(userID, role, permission) && (common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID) == 0 ||
+			authz.CanCurrent(c.Request.Context(), model.DB, userID, role, permission)) {
 			c.Next()
 			return
 		}

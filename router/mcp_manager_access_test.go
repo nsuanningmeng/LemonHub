@@ -1,0 +1,146 @@
+package router
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestMCPBrowserManagementRoleMatrix(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		role, site  int
+		mcp, survey bool
+	}{
+		{"member", common.RoleCommonUser, 0, false, false},
+		{"site-admin", common.RoleSubSiteAdmin, 3, false, false},
+		{"tenant-owner", common.RoleRootUser, 3, false, false},
+		{"operator", common.RoleAdminUser, 0, true, false},
+		{"owner", common.RoleRootUser, 0, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := setupLoginOriginRouter(t)
+			require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.MCPSurveyCampaign{}, &model.MCPSurveyEvidence{}, &model.CasbinRule{}))
+			actor := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, SiteId: tc.site, Status: common.UserStatusEnabled, AuthVersion: 1}
+			require.NoError(t, model.DB.Create(&actor).Error)
+			bundle, err := service.CreateLoginSession(actor.Id, "password", "127.0.0.1", "manager test")
+			require.NoError(t, err)
+			request := func(method, path, body string) *httptest.ResponseRecorder {
+				r := httptest.NewRequest(method, path, strings.NewReader(body))
+				r.RemoteAddr = "192.0.2." + strconv.Itoa(actor.Id) + ":1234"
+				r.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				engine.ServeHTTP(w, r)
+				return w
+			}
+			var profile struct {
+				Data struct {
+					CanManageMCP bool `json:"can_manage_mcp_credentials"`
+				}
+			}
+			self := request("GET", "/api/user/self", "")
+			require.Equal(t, http.StatusOK, self.Code)
+			require.NoError(t, common.Unmarshal(self.Body.Bytes(), &profile))
+			assert.Equal(t, tc.mcp, profile.Data.CanManageMCP)
+			want := http.StatusForbidden
+			if tc.mcp {
+				want = http.StatusOK
+			}
+			const path = "/api/mcp-credentials/"
+			assert.Equal(t, want, request("GET", path, "").Code)
+			issued := request("POST", path, `{"name":"read","scopes":["usage_logs"]}`)
+			require.Equal(t, want, issued.Code)
+			id := 1
+			if tc.mcp {
+				var result struct {
+					Success bool
+					Data    struct{ Credential model.MCPCredential }
+				}
+				require.NoError(t, common.Unmarshal(issued.Body.Bytes(), &result))
+				require.True(t, result.Success)
+				require.Positive(t, result.Data.Credential.ID)
+				id = result.Data.Credential.ID
+			}
+			assert.Equal(t, want, request("DELETE", path+strconv.Itoa(id), "").Code)
+			want = http.StatusForbidden
+			if tc.survey {
+				want = http.StatusOK
+			}
+			const campaign = "/api/mcp/survey-campaigns"
+			res := request("POST", campaign, `{"campaign_key":"roles","title":"roles","quota_units":10}`)
+			require.Equal(t, want, res.Code)
+			evidence := request("POST", campaign+"/1/evidence", `{"entries":[{"user_id":1,"submission_id":"completed","previously_credited":false}]}`)
+			require.Equal(t, want, evidence.Code)
+			if tc.survey {
+				for _, response := range []*httptest.ResponseRecorder{res, evidence} {
+					var result struct{ Success bool }
+					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
+					require.True(t, result.Success, response.Body.String())
+				}
+			}
+		})
+	}
+}
+
+type mcpManagementBody struct {
+	io.Reader
+	beforeRead func()
+}
+
+func (body *mcpManagementBody) Read(p []byte) (int, error) {
+	if body.beforeRead != nil {
+		body.beforeRead()
+		body.beforeRead = nil
+	}
+	return body.Reader.Read(p)
+}
+
+func TestMCPManagementRevalidatesAfterReceivingBody(t *testing.T) {
+	for _, tc := range []struct {
+		name, path, data string
+		revokeSession    bool
+	}{
+		{"logout during credential request", "/api/mcp-credentials/", `{"name":"read","scopes":["usage_logs"]}`, true},
+		{"demotion during campaign request", "/api/mcp/survey-campaigns", `{"campaign_key":"invalid","title":"invalid","quota_units":10}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			engine := setupLoginOriginRouter(t)
+			require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.MCPSurveyCampaign{}))
+			actor := model.User{Username: "owner", AffCode: "owner", Role: common.RoleRootUser, Status: common.UserStatusEnabled, AuthVersion: 1}
+			require.NoError(t, model.DB.Create(&actor).Error)
+			bundle, err := service.CreateLoginSession(actor.Id, "password", "127.0.0.1", "manager test")
+			require.NoError(t, err)
+			body := &mcpManagementBody{Reader: strings.NewReader(tc.data), beforeRead: func() {
+				if tc.revokeSession {
+					revoked, err := model.RevokeUserSession(actor.Id, bundle.Session.SID, "logout")
+					require.NoError(t, err)
+					require.True(t, revoked)
+				} else {
+					require.NoError(t, model.DB.Model(&actor).Update("role", common.RoleCommonUser).Error)
+				}
+			}}
+			r := httptest.NewRequest(http.MethodPost, tc.path, body)
+			r.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, r)
+			require.Nil(t, body.beforeRead)
+			require.Equal(t, http.StatusForbidden, w.Code)
+			for _, table := range []any{&model.MCPCredential{}, &model.MCPSurveyCampaign{}} {
+				var count int64
+				require.NoError(t, model.DB.Model(table).Count(&count).Error)
+				assert.Zero(t, count)
+			}
+		})
+	}
+}

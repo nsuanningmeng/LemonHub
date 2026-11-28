@@ -11,7 +11,11 @@ import (
 )
 
 func ListSystemInstances(c *gin.Context) {
-	instances, err := model.ListSystemInstances()
+	db := dashboardListQuery(c)
+	if isMCPAdminOperation(c) {
+		db = db.Omit("info")
+	}
+	instances, err := model.ReadSystemInstances(db)
 	if err != nil {
 		common.ApiError(c, err)
 		return

@@ -131,8 +131,12 @@ func GetSystemTaskByTaskID(taskID string) (*SystemTask, error) {
 }
 
 func GetActiveSystemTask(taskType string) (*SystemTask, error) {
+	return FindActiveSystemTask(DB, taskType)
+}
+
+func FindActiveSystemTask(db *gorm.DB, taskType string) (*SystemTask, error) {
 	var task SystemTask
-	err := DB.Where("type = ? AND status IN ?", taskType, activeSystemTaskStatuses()).
+	err := db.Where("type = ? AND status IN ?", taskType, activeSystemTaskStatuses()).
 		Order("id desc").
 		First(&task).Error
 	if err != nil {
@@ -176,7 +180,9 @@ func FindEarliestPendingSystemTasks(taskTypes []string) (map[string]*SystemTask,
 	return tasksByType, nil
 }
 
-func ListSystemTasks(limit int) ([]*SystemTask, error) {
+func ListSystemTasks(limit int) ([]*SystemTask, error) { return ReadSystemTasks(DB, limit) }
+
+func ReadSystemTasks(db *gorm.DB, limit int) ([]*SystemTask, error) {
 	if limit <= 0 {
 		limit = 20
 	}
@@ -184,7 +190,7 @@ func ListSystemTasks(limit int) ([]*SystemTask, error) {
 		limit = 100
 	}
 	var tasks []*SystemTask
-	err := DB.Order("id desc").Limit(limit).Find(&tasks).Error
+	err := db.Order("id desc").Limit(limit).Find(&tasks).Error
 	return tasks, err
 }
 

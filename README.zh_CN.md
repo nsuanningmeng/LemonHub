@@ -248,6 +248,8 @@ LemonHub 保留 new-api 的网关能力，包括：
 限流及大多数调优变量都有合理的代码默认值，因此不必写进 `.env`/compose。可选项的说明见 `.env.example`。
 生产环境的会话与反向代理配置见[身份认证与会话安全](./docs/authentication.md)。
 
+通过 Grok Bot 或其他客户端委派站点运营操作，见 [MCP 接入及问卷奖励配置](./docs/mcp.md)。
+
 ### 多节点
 
 > [!WARNING]

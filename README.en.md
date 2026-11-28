@@ -248,6 +248,8 @@ For gateway/API details, refer to the upstream [new-api documentation](https://d
 Rate-limit and most tuning variables fall back to sensible code defaults, so they are not required in `.env`/compose. See `.env.example` for the documented optional knobs.
 For production session and reverse-proxy configuration, see [Authentication and session security](./docs/authentication.md).
 
+For delegated site operations and survey rewards, see the [MCP setup guide (中文)](./docs/mcp.md).
+
 ### Multi-node
 
 > [!WARNING]

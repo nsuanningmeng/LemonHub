@@ -442,41 +442,27 @@ func AdminResetPasskey(c *gin.Context) {
 		return
 	}
 
-	user := &model.User{Id: id}
-	if err := user.FillUserById(); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	myRole := c.GetInt("role")
-	if !canManageTargetRole(myRole, user.Role) {
+	username, err := model.ResetPasskeyByAdmin(c.Request.Context(), c.GetInt("id"), c.GetInt("role"), id)
+	if errors.Is(err, model.ErrPasskeyResetForbidden) {
 		common.ApiErrorMsg(c, "no permission")
 		return
 	}
-
-	if _, err := model.GetPasskeyByUserID(user.Id); err != nil {
-		if errors.Is(err, model.ErrPasskeyNotFound) {
-			c.JSON(http.StatusOK, gin.H{
-				"success": false,
-				"message": "该用户尚未绑定 Passkey",
-			})
-			return
-		}
+	if errors.Is(err, model.ErrPasskeyNotFound) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": "该用户尚未绑定 Passkey"})
+		return
+	}
+	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if _, err := model.RevokeAllUserSessions(id, "admin_passkey_reset"); err != nil {
 		common.ApiError(c, err)
 		return
 	}
 
-	if err := model.DeletePasskeyByUserIDWithAuthVersion(user.Id); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if _, err := model.RevokeAllUserSessions(user.Id, "admin_passkey_reset"); err != nil {
-		common.ApiError(c, err)
-		return
-	}
-
-	recordManageAuditFor(c, user.Id, "user.reset_passkey", map[string]interface{}{
-		"username": user.Username,
-		"id":       user.Id,
+	recordManageAuditFor(c, id, "user.reset_passkey", map[string]interface{}{
+		"username": username,
+		"id":       id,
 	})
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

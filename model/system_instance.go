@@ -70,8 +70,12 @@ func UpsertSystemInstance(nodeName string, info any, startedAt int64, lastSeenAt
 }
 
 func ListSystemInstances() ([]*SystemInstance, error) {
+	return ReadSystemInstances(DB)
+}
+
+func ReadSystemInstances(db *gorm.DB) ([]*SystemInstance, error) {
 	var instances []*SystemInstance
-	err := DB.Order("last_seen_at desc").Find(&instances).Error
+	err := db.Order("last_seen_at desc, node_name asc").Find(&instances).Error
 	return instances, err
 }
 

@@ -12,7 +12,10 @@ import (
 
 var StartTime = time.Now().Unix() // unit: second
 var Version = "v0.0.0"            // this hard coding will be replaced automatically when building, no need to manually change
-var SystemName = "New API"
+const DefaultSystemName = "New API"
+const MCPMaxRequestBodyBytes = 64 << 10
+
+var SystemName = DefaultSystemName
 var Footer = ""
 var Logo = ""
 var SeoDescription = "" // <meta name="description"> for SEO, editable in system settings
@@ -245,6 +248,12 @@ const (
 	RoleAdminUser    = 10
 	RoleRootUser     = 100
 )
+
+// CanManageTargetRole is the existing account-management role hierarchy. Route
+// guards must first establish the operator's permission to manage accounts.
+func CanManageTargetRole(operatorRole, targetRole int) bool {
+	return operatorRole == RoleRootUser || operatorRole > targetRole
+}
 
 func IsValidateRole(role int) bool {
 	return role == RoleGuestUser || role == RoleCommonUser || role == RoleSubSiteAdmin || role == RoleAdminUser || role == RoleRootUser

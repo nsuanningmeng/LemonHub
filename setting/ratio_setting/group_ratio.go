@@ -63,6 +63,8 @@ func GetGroupRatioCopy() map[string]float64 {
 	return groupRatioMap.ReadAll()
 }
 
+func GroupNames(maxGroups int) ([]string, bool) { return groupRatioMap.Keys(maxGroups) }
+
 func ContainsGroupRatio(name string) bool {
 	_, ok := groupRatioMap.Get(name)
 	return ok

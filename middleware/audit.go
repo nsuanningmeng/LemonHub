@@ -164,6 +164,9 @@ func finishAdminAudit(c *gin.Context, writer *auditResponseWriter) {
 		"admin_role":     operatorRole,
 		"auth_method":    auditAuthMethod(c),
 	}
+	if id := common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID); id > 0 {
+		adminInfo["credential_id"] = id
+	}
 	auditInfo := map[string]interface{}{
 		"method":  method,
 		"route":   route,
@@ -175,12 +178,25 @@ func finishAdminAudit(c *gin.Context, writer *auditResponseWriter) {
 		auditInfo["params"] = routeParams
 	}
 
+	if UsesMCPAudit(c) {
+		model.RecordMCPOperationAuditLog(c.Request.Context(), operatorId, operatorName, content, ip, action, opParams, adminInfo, auditInfo)
+		return
+	}
 	gopool.Go(func() {
 		model.RecordOperationAuditLog(operatorId, content, ip, action, opParams, adminInfo, auditInfo)
 	})
 }
 
+// UsesMCPAudit covers both credential setup over the dashboard and internal
+// dashboard operations executed by a delegated MCP credential.
+func UsesMCPAudit(c *gin.Context) bool {
+	return c.GetString(RouteTagKey) == "mcp-admin" || common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID) > 0
+}
+
 func auditAuthMethod(c *gin.Context) string {
+	if common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID) > 0 {
+		return "mcp"
+	}
 	if c.GetBool("use_access_token") {
 		return "access_token"
 	}

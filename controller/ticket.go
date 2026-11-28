@@ -346,7 +346,7 @@ func AdminGetAllTickets(c *gin.Context) {
 	keyword := strings.TrimSpace(c.Query("keyword"))
 
 	pageInfo := common.GetPageQuery(c)
-	tickets, total, err := model.GetAllTickets(scope, status, priority, ticketType, userId, keyword, pageInfo)
+	tickets, total, err := model.GetAllTicketsWithContext(c.Request.Context(), scope, status, priority, ticketType, userId, keyword, pageInfo)
 	if err != nil {
 		common.ApiError(c, err)
 		return
