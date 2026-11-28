@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -16,6 +17,70 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestMCPManagementMalformedPathsNeverRedirectCredentials(t *testing.T) {
+	engine := setupLoginOriginRouter(t)
+	for _, tc := range []struct{ method, path string }{
+		{http.MethodGet, "/api/mcp-credentials"}, {http.MethodPost, "/api/mcp-credentials"},
+		{http.MethodDelete, "/api/mcp-credentials/1/"},
+		{http.MethodPost, "/api/mcp/survey-campaigns/"}, {http.MethodPost, "/api/mcp/survey-campaigns/1/end/"},
+		{http.MethodPost, "/api/mcp/survey-campaigns/1/evidence/"},
+	} {
+		req := httptest.NewRequest(tc.method, tc.path, nil)
+		req.Header.Set("X-Forwarded-Prefix", "/dashboard")
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		assert.GreaterOrEqual(t, w.Code, http.StatusBadRequest, tc.path)
+		assert.Empty(t, w.Header().Get("Location"), tc.path)
+		assert.Contains(t, w.Header().Get("Cache-Control"), "no-store", tc.path)
+	}
+}
+
+func TestMCPCanRevokeWhileOperatorConsentRequestsAreActive(t *testing.T) {
+	const issuer = "https://main.example"
+	engine := setupLoginOriginRouter(t)
+	configureMCPOAuth(t, issuer)
+	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}))
+	operator := model.User{Username: "operator", AffCode: "operator", Status: common.UserStatusEnabled, Role: common.RoleAdminUser, AuthVersion: 1}
+	require.NoError(t, model.DB.Create(&operator).Error)
+	login, err := service.CreateLoginSession(operator.Id, "password", "127.0.0.1", "operator browser")
+	require.NoError(t, err)
+	credential := model.MCPCredential{OwnerID: operator.Id, OwnerRole: operator.Role, OwnerAuthVersion: 1, Name: "logs", Scopes: model.MCPToolScopes{"usage_logs"}}
+	require.NoError(t, model.CreateMCPOAuthDelegation(t.Context(), &credential, credential.Scopes))
+
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	done := make(chan int, 2)
+	var workers sync.WaitGroup
+	defer func() { close(release); workers.Wait() }()
+	for range 2 {
+		req := httptest.NewRequest(http.MethodPost, issuer+"/api/mcp/oauth/preview", &mcpManagementBody{
+			Reader:     strings.NewReader("{}"),
+			beforeRead: func() { entered <- struct{}{}; <-release },
+		})
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Origin", issuer)
+		req.Header.Set("Authorization", "Bearer "+login.AccessToken)
+		workers.Go(func() {
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			done <- w.Code
+		})
+		select {
+		case <-entered:
+		case code := <-done:
+			t.Fatalf("preview exited before reading its authorized request: HTTP %d", code)
+		}
+	}
+	revoke := httptest.NewRequest(http.MethodDelete, issuer+"/api/mcp-credentials/"+strconv.Itoa(credential.ID), nil)
+	revoke.Header.Set("Authorization", "Bearer "+login.AccessToken)
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, revoke)
+	require.Equal(t, http.StatusOK, w.Code)
+	var result struct{ Success bool }
+	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &result))
+	assert.True(t, result.Success)
+}
 
 func TestMCPBrowserManagementRoleMatrix(t *testing.T) {
 	for _, tc := range []struct {

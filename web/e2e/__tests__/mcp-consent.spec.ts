@@ -152,3 +152,47 @@ test('returns from site SSO to a new consent document before granting the select
   ])
   expect(callbackReferrer).toBeUndefined()
 })
+
+test('loads a fresh sign-in document from the public site and preserves the same document between login steps', async ({
+  page,
+}) => {
+  await page.route('**/api/**', async (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/api/user/auth/refresh') {
+      await route.fulfill({ status: 401, json: { success: false } })
+      return
+    }
+    let data: unknown = ''
+    if (path === '/api/setup') data = { status: true }
+    if (path === '/api/status') {
+      data = { password_login_enabled: true, system_name: 'Test' }
+    }
+    await route.fulfill({ json: { success: true, data } })
+  })
+  await page.goto('/')
+  const signIn = page
+    .getByRole('link', { name: 'Sign in', exact: true })
+    .first()
+  await expect(signIn).toBeVisible()
+  // A script loaded in the public document must lose access to sign-in inputs.
+  await page.evaluate(() =>
+    document.documentElement.setAttribute('data-public-document', 'true')
+  )
+  await signIn.click()
+  await expect(page.getByLabel('Username or Email')).toBeVisible()
+  await expect(page.locator('html')).not.toHaveAttribute(
+    'data-public-document',
+    'true'
+  )
+  await page.evaluate(() =>
+    document.documentElement.setAttribute('data-login-document', 'true')
+  )
+  await page.getByRole('link', { name: 'Forgot password?' }).click()
+  await expect(
+    page.getByRole('button', { name: 'Send reset email' })
+  ).toBeVisible()
+  await expect(page.locator('html')).toHaveAttribute(
+    'data-login-document',
+    'true'
+  )
+})

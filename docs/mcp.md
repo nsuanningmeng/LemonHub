@@ -19,7 +19,7 @@
 
 ## 连接或重新连接 Grok Bot
 
-1. 升级前备份主库，将旧实例从 MCP 流量中移出。历史手工 Bearer 密钥在新版失效。管理员可在连接列表撤销历史记录，回退到旧镜像前尤其要核对，旧镜像仍可能接受未撤销的旧密钥。原有余额、工单、订阅和活动回执继续保存在原表中。
+1. 升级前备份主库，将旧实例从 MCP 和凭据签发流量中移出。数据库迁移会永久停用当时已有的手工 Bearer 密钥，连接列表保留历史记录。仅回退应用镜像无法恢复这些密钥。旧节点仍能签发新的静态凭据，恢复旧数据库备份也会恢复该时间点的凭据状态。原有余额、工单、订阅和活动回执继续保存在原表中。
 2. 登录主站管理员账号，创建一个具名的 OAuth 连接，选择 Bot 需要的工具和截止日期。例如只验收渠道查询时，先选「查看渠道状态」(`channel_list`)。默认有效期 30 天，最长 90 天。每个账号最多保留 64 个未过期的 OAuth 连接。
 3. 在 Grok 的 **Connect apps → Add a custom connector → Remote HTTPS** 填入 `https://你的域名/mcp`，使用 OAuth，填写同一 Client ID 和已配置的 Client Secret。编辑旧连接器时，删除以前手工添加的 `Authorization` 请求头。
 4. 发起连接，浏览器将打开主站。核对站点域名、客户端、回调地址和工具明细，选择刚创建的连接并授权。第一次使用 `tools/list` 确认可见工具，再做一次只读查询。Grok 负责交换及续期；Bot 提示词里只写工具使用要求。
@@ -67,7 +67,7 @@ Grok 的连接器由同一 Grok 账号下的 Bot 共享。LemonHub 按连接凭�
 
 ## 部署与审计
 
-- 在公网入口启用 HTTPS。反向代理转发 POST、Authorization、Content-Type、Accept 和 MCP 协议头。若使用代理，将应用直接相连的可信代理地址或网段加入 `TRUSTED_PROXIES`。受信任的代理须覆盖设置唯一的 `X-Forwarded-Proto`，保留真实访客协议及主站 Host。即使代理使用 TLS 回源也须传递正确的原始协议。OAuth 签发地址和 MCP 资源都要求 HTTPS。在 CDN 和反向代理中，让 MCP、OAuth、授权确认页及相关 API 遵守 no-store，关闭授权查询串、Cookie、Authorization、令牌表单、响应正文及回调 Location 的日志采集。
+- 在公网入口启用 HTTPS。反向代理转发 POST、Authorization、Content-Type、Accept 和 MCP 协议头。若使用代理，将应用直接相连的可信代理地址或网段加入 `TRUSTED_PROXIES`。受信任的代理须覆盖设置唯一的 `X-Forwarded-Proto`，保留真实访客协议及主站 Host。即使代理使用 TLS 回源也须传递正确的原始协议。请只登记受控代理的 IP 或网段，MCP 不接受覆盖所有来源的代理网段。OAuth 签发地址和 MCP 资源都要求 HTTPS。在 CDN 和反向代理中，让 MCP、OAuth、授权确认页及相关 API 遵守 no-store，关闭授权查询串、Cookie、Authorization、令牌表单、响应正文及回调 Location 的日志采集。
 - 未提供令牌的 MCP POST 返回 HTTP 401 和带有资源元数据地址的 `WWW-Authenticate`。客户端通过 `/.well-known/oauth-protected-resource/mcp` 和 `/.well-known/oauth-authorization-server` 发现 `/mcp/oauth/authorize` 和 `/mcp/oauth/token`。授权请求携带资源完整 URL 和 S256 挑战。授权码最多可用 5 分钟，访问令牌最多 15 分钟。刷新会轮换访问及刷新令牌，复用已使用的有效刷新令牌会撤销该连接的整组令牌。连接器应串行刷新。
 - 单节点和多节点都使用无状态 Streamable HTTP；POST 返回 JSON。每个请求限一个 JSON-RPC 消息，最大 64 KiB。协议 GET/DELETE 返回 405。查询串、压缩请求体及不受信任的浏览器 Origin 会被拒绝。
 - Grok 这样的服务端客户端通常不发送浏览器 Origin。部署在回环地址的反向代理后，若代理保留公网 Host，请用现有 `SESSION_COOKIE_SECURE=true` 和 `SESSION_COOKIE_TRUSTED_URL=https://你的域名` 明确主站来源。只信任受控入口。

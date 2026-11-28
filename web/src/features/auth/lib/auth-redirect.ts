@@ -69,9 +69,12 @@ export function sanitizeAuthRedirect(
     return null
   }
 
+  // Router callers navigate to the serialized path. After URL normalization
+  // it must still be origin-relative, including for same-origin absolute URLs.
   if (
     !allowedRedirectProtocols.has(redirectURL.protocol) ||
-    redirectURL.origin !== trustedOrigin.origin
+    redirectURL.origin !== trustedOrigin.origin ||
+    redirectURL.pathname.startsWith('//')
   ) {
     return null
   }

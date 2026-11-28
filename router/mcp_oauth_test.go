@@ -294,6 +294,7 @@ func TestMCPOAuthConsentRequiresSameBrowserOperatorAndOwnedDelegation(t *testing
 func TestMCPOAuthConsentPageStaysOnTheIssuer(t *testing.T) {
 	const issuer = "https://main.example"
 	configureMCPOAuth(t, issuer)
+	t.Setenv("TRUSTED_PROXIES", "192.0.2.4")
 	previousMaster, previousRedis := common.IsMasterNode, common.RedisEnabled
 	common.RedisEnabled = false
 	t.Cleanup(func() { common.IsMasterNode, common.RedisEnabled = previousMaster, previousRedis })
@@ -310,8 +311,8 @@ func TestMCPOAuthConsentPageStaysOnTheIssuer(t *testing.T) {
 			common.IsMasterNode = tc.master
 			engine := gin.New()
 			SetRouter(engine, WebAssets{
-				IndexPage:        []byte(`<!doctype html><script src="/analytics.js"></script><div id="root"></div>`),
-				ConsentIndexPage: []byte(`<!doctype html><div id="root"></div>`),
+				IndexPage:     []byte(`<!doctype html><script src="/analytics.js"></script><div id="root"></div>`),
+				AuthIndexPage: []byte(`<!doctype html><div id="root"></div>`),
 			})
 			request := func(target string) *httptest.ResponseRecorder {
 				rec := httptest.NewRecorder()
@@ -342,16 +343,23 @@ func TestMCPOAuthConsentPageStaysOnTheIssuer(t *testing.T) {
 			assert.Empty(t, unknown.Header().Get("Location"))
 			assert.Contains(t, unknown.Header().Get("Cache-Control"), "no-store")
 			// The login provider callback namespace still belongs to the dashboard.
-			callback := request(issuer + "/oauth/authorize?code=login")
-			if tc.master {
-				assert.Equal(t, http.StatusOK, callback.Code)
-				assert.Contains(t, callback.Body.String(), "analytics.js")
-			} else {
-				assert.Equal(t, http.StatusMovedPermanently, callback.Code)
-				assert.Equal(t, tc.frontend+"/oauth/authorize?code=login", callback.Header().Get("Location"))
+			for _, path := range []string{"/oauth/authorize?code=login", "/oauth?code=login", "/sign-in?redirect=%2Fmcp-consent", "/otp", "/user/reset?token=reset"} {
+				callback := request(issuer + path)
+				assert.Equal(t, "no-store", callback.Header().Get("Cache-Control"))
+				assert.Equal(t, "no-referrer", callback.Header().Get("Referrer-Policy"))
+				if tc.master {
+					assert.Equal(t, http.StatusOK, callback.Code)
+					assert.NotContains(t, callback.Body.String(), "analytics.js")
+					assert.Contains(t, callback.Body.String(), `id="root"`)
+				} else {
+					assert.Equal(t, http.StatusFound, callback.Code)
+					assert.Equal(t, tc.frontend+path, callback.Header().Get("Location"))
+				}
 			}
 			noncanonical := httptest.NewRequest(http.MethodPost, issuer+"/mcp/oauth/token/", strings.NewReader("code=pending"))
+			noncanonical.RemoteAddr = "192.0.2.4:1234"
 			noncanonical.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			noncanonical.Header.Set("X-Forwarded-Proto", "https")
 			noncanonical.Header.Set("X-Forwarded-Prefix", "/dashboard")
 			rec := httptest.NewRecorder()
 			engine.ServeHTTP(rec, noncanonical)

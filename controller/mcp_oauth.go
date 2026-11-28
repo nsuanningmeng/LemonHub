@@ -95,6 +95,22 @@ func mcpOAuthParams(raw string) (url.Values, bool) {
 	return values, true
 }
 
+// Validate the protocol envelope before parsing MIME parameters or waiting for
+// the body. The separate reader bound also covers chunked requests.
+func readMCPOAuthBody(c *gin.Context, mediaType string, limit int64) ([]byte, bool) {
+	contentType := c.Request.Header.Values("Content-Type")
+	if c.Request.URL.RawQuery != "" || len(c.Request.Header.Values("Content-Encoding")) != 0 ||
+		len(contentType) != 1 || len(contentType[0]) > 512 || c.Request.ContentLength > limit {
+		return nil, false
+	}
+	media, _, err := mime.ParseMediaType(contentType[0])
+	if err != nil || media != mediaType {
+		return nil, false
+	}
+	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, limit))
+	return body, err == nil
+}
+
 func mcpOAuthCallback(cfg common.MCPOAuthConfig, state, code, protocolError string) string {
 	callback, _ := url.Parse(cfg.RedirectURI) // already parsed and pinned at registration
 	values := callback.Query()
@@ -202,7 +218,8 @@ func DecideMCPOAuthConsent(c *gin.Context) {
 		return
 	}
 	origins := c.Request.Header.Values("Origin")
-	if len(origins) != 1 || origins[0] != cfg.Issuer || c.GetHeader("Sec-Fetch-Site") == "cross-site" {
+	sites := c.Request.Header.Values("Sec-Fetch-Site")
+	if len(origins) != 1 || origins[0] != cfg.Issuer || len(sites) > 1 || c.GetHeader("Sec-Fetch-Site") == "cross-site" {
 		c.JSON(http.StatusForbidden, gin.H{"error": "access_denied"})
 		return
 	}
@@ -211,10 +228,8 @@ func DecideMCPOAuthConsent(c *gin.Context) {
 		CredentialID int    `json:"credential_id"`
 		Approve      *bool  `json:"approve"`
 	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 4096))
-	media, _, mediaErr := mime.ParseMediaType(c.GetHeader("Content-Type"))
-	if err != nil || c.Request.URL.RawQuery != "" || c.GetHeader("Content-Encoding") != "" || len(c.Request.Header.Values("Content-Type")) != 1 ||
-		mediaErr != nil || media != "application/json" || common.UnmarshalUniqueObject(body, &input) != nil {
+	body, valid := readMCPOAuthBody(c, "application/json", 4096)
+	if !valid || common.UnmarshalUniqueObject(body, &input) != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
@@ -238,6 +253,7 @@ func DecideMCPOAuthConsent(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 	var code, protocolError string
+	var err error
 	if *input.Approve {
 		code, err = model.AuthorizeMCPOAuth(ctx, c.GetInt("id"), c.GetInt("role"), c.GetInt64("auth_version"), input.CredentialID,
 			model.MCPOAuthBinding{ClientID: cfg.ClientID, RedirectURI: cfg.RedirectURI, Resource: cfg.Issuer + "/mcp", CodeChallenge: req.Challenge,
@@ -292,14 +308,8 @@ func ExchangeMCPOAuth(c *gin.Context) {
 		c.JSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
 		return
 	}
-	media, _, err := mime.ParseMediaType(c.GetHeader("Content-Type"))
-	if len(c.Request.Header.Values("Content-Type")) != 1 || err != nil || media != "application/x-www-form-urlencoded" ||
-		c.Request.URL.RawQuery != "" || c.GetHeader("Content-Encoding") != "" {
-		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
-		return
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 8192))
-	if err != nil {
+	body, valid := readMCPOAuthBody(c, "application/x-www-form-urlencoded", 8192)
+	if !valid {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
@@ -325,6 +335,7 @@ func ExchangeMCPOAuth(c *gin.Context) {
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
 	defer cancel()
 	var pair *model.MCPOAuthTokenPair
+	var err error
 	switch form.Get("grant_type") {
 	case "authorization_code":
 		if form.Get("code") == "" || form.Get("code_verifier") == "" || form.Get("redirect_uri") != cfg.RedirectURI || form.Has("refresh_token") {

@@ -65,8 +65,8 @@ type MCPCredential struct {
 	SecretHash        string `json:"-" gorm:"type:char(64);uniqueIndex;not null"`
 	OwnerRole         int    `json:"-" gorm:"not null"`
 	OwnerAuthVersion  int64  `json:"-" gorm:"type:bigint;not null"`
-	// A NULL marker on upgraded legacy rows cannot authorize an OAuth client.
-	OAuthEnabled         bool    `json:"oauth_enabled" gorm:"column:oauth_enabled"`
+	// Only OAuth delegations are enabled. Upgrade marks retired static rows false.
+	OAuthEnabled         bool    `json:"oauth_enabled" gorm:"column:oauth_enabled;index:idx_mcp_oauth_enabled"`
 	OAuthDelegationHash  string  `json:"-" gorm:"column:oauth_delegation_hash;type:char(64)"`
 	OAuthClientID        string  `json:"-" gorm:"column:oauth_client_id;type:varchar(255)"`
 	OAuthRedirectURI     string  `json:"-" gorm:"column:oauth_redirect_uri;type:text"`
@@ -105,6 +105,34 @@ func prepareMCPOAuthSQLiteColumns(db *gorm.DB) error {
 		}
 		return nil
 	})
+}
+
+// The old server authenticated by secret_hash alone. Retire its digests on
+// upgrade so rolling the executable back cannot reactivate static bearers.
+// Pre-OAuth inserts omit oauth_enabled; OAuth inserts always set it to true.
+// The indexed NULL marker limits each batch and makes interrupted work resumable.
+func retireLegacyMCPSecrets(db *gorm.DB) error {
+	retiredHash := gorm.Expr("'retired:' || CAST(id AS TEXT)")
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		retiredHash = gorm.Expr("CONCAT('retired:', id)")
+	}
+	const batchSize = 256
+	for {
+		var ids []int
+		if err := db.Model(&MCPCredential{}).Where("oauth_enabled IS NULL").Order("id").Limit(batchSize).Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		if len(ids) == 0 {
+			return nil
+		}
+		if err := db.Model(&MCPCredential{}).Where("id IN ? AND oauth_enabled IS NULL", ids).
+			UpdateColumns(map[string]any{"secret_hash": retiredHash, "oauth_enabled": false}).Error; err != nil {
+			return err
+		}
+		if len(ids) < batchSize {
+			return nil
+		}
+	}
 }
 
 func (credential *MCPCredential) Allows(name string) bool {
@@ -275,18 +303,23 @@ func CreateMCPOAuthDelegation(ctx context.Context, credential *MCPCredential, av
 // MCPDashboardOwner revalidates the originating OAuth access proof; IDs alone
 // do not authorize an in-process dashboard operation.
 func MCPDashboardOwner(ctx context.Context, cred *MCPCredential) (*UserBase, error) {
-	if cred == nil || !cred.IsDashboardAPI() {
+	if !cred.IsDashboardAPI() || cred.accessProof == "" || cred.accessExpired() || cred.OwnerID <= 0 {
 		return nil, ErrMCPCredentialInvalid
 	}
-	if err := RevalidateMCPCredential(ctx, cred); err != nil {
-		return nil, err
-	}
 	user, err := GetUserCache(cred.OwnerID)
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return nil, ErrMCPCredentialInvalid
+	}
 	if err != nil {
 		return nil, err
 	}
 	if user.AuthVersion != cred.OwnerAuthVersion || user.Role != cred.OwnerRole || user.Status != common.UserStatusEnabled || user.SiteId != 0 {
 		return nil, ErrMCPCredentialInvalid
+	}
+	// Loading the dashboard snapshot can wait for quota reconciliation. Verify
+	// the access proof after that work, immediately before dispatch.
+	if err := RevalidateMCPCredential(ctx, cred); err != nil {
+		return nil, err
 	}
 	return user, nil
 }

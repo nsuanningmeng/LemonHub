@@ -197,3 +197,30 @@ func TestMCPOAuthTokenEndpointClientAuthentication(t *testing.T) {
 		})
 	}
 }
+
+func TestMCPOAuthRejectsInvalidEnvelopeBeforeReadingBody(t *testing.T) {
+	setupMCPOAuthClient(t)
+	engine := gin.New()
+	engine.POST("/mcp/oauth/token", ExchangeMCPOAuth)
+	engine.POST("/api/mcp/oauth/consent", DecideMCPOAuthConsent)
+	for _, tc := range []struct {
+		path, media string
+		length      int64
+		encoding    []string
+	}{
+		{"/mcp/oauth/token", "application/x-www-form-urlencoded; padding=" + strings.Repeat("p", 512), -1, nil},
+		{"/api/mcp/oauth/consent", "application/json", 4097, nil},
+		{"/mcp/oauth/token", "application/x-www-form-urlencoded", -1, []string{"", "gzip"}},
+	} {
+		body := strings.NewReader("unread")
+		req := httptest.NewRequest(http.MethodPost, tc.path, body)
+		req.Header.Set("Origin", oauthTestIssuer)
+		req.Header.Set("Content-Type", tc.media)
+		req.Header["Content-Encoding"] = tc.encoding
+		req.ContentLength = tc.length
+		rec := httptest.NewRecorder()
+		engine.ServeHTTP(rec, req)
+		assert.Equal(t, http.StatusBadRequest, rec.Code)
+		assert.Equal(t, len("unread"), body.Len())
+	}
+}

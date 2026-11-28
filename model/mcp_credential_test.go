@@ -215,6 +215,14 @@ func TestMCPOAuthSQLiteUpgradeKeepsLegacyDelegationsAndUniqueTokenDigests(t *tes
 	for range 2 {
 		require.NoError(t, prepareMCPOAuthSQLiteColumns(db))
 		require.NoError(t, db.AutoMigrate(&MCPCredential{}))
+		require.NoError(t, retireLegacyMCPSecrets(db))
+	}
+	// This reproduces the v0.5.22 database contract following an executable
+	// rollback, which checks the old digest and expiration independently.
+	for _, name := range []string{"ops-a", "ops-b"} {
+		var accepted int64
+		require.NoError(t, db.Model(&MCPCredential{}).Where("secret_hash = ? AND expires_at > ?", mcpOAuthDigest(name), now).Count(&accepted).Error)
+		assert.Zero(t, accepted)
 	}
 	rows, err := ListMCPCredentials(t.Context(), 1)
 	require.NoError(t, err)

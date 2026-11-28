@@ -31,6 +31,7 @@ import { useEffect, useLayoutEffect } from 'react'
 import { NavigationProgress } from '@/components/navigation-progress'
 import { Toaster } from '@/components/ui/sonner'
 import { ThemeCustomizationProvider } from '@/context/theme-customization-provider'
+import { sanitizeAuthRedirect } from '@/features/auth/lib/auth-redirect'
 import { saveAffiliateCode } from '@/features/auth/lib/storage'
 import { GeneralError } from '@/features/errors/general-error'
 import { NotFoundError } from '@/features/errors/not-found-error'
@@ -122,6 +123,21 @@ function RootComponent() {
 // 同一页面会话内避免重复检查；刷新后重新校验当前服务实例。
 let setupStatusChecked = false
 
+// Login and recovery pages receive different HTML and Referrer-Policy from
+// the server. An SPA navigation cannot unload scripts from the prior document.
+const loginPath =
+  /^\/(?:sign-in|sign-up|otp|register|forgot-password|(?:user\/)?reset|oauth(?:\/.*)?)\/?$/i
+function isLoginDocumentPath(pathname: string): boolean {
+  try {
+    return loginPath.test(
+      decodeURIComponent(pathname).replaceAll(/\/{2,}/g, '/')
+    )
+  } catch {
+    return false
+  }
+}
+const loadedLoginDocument = isLoginDocumentPath(window.location.pathname)
+
 export const Route = createRootRouteWithContext<{
   queryClient: QueryClient
 }>()({
@@ -133,6 +149,14 @@ export const Route = createRootRouteWithContext<{
     }
 
     const pathname = location?.pathname || ''
+    if (
+      isLoginDocumentPath(pathname) !== loadedLoginDocument &&
+      (window.location.protocol === 'https:' ||
+        window.location.protocol === 'http:')
+    ) {
+      const href = sanitizeAuthRedirect(location.href, window.location.origin)
+      throw redirect({ href: href ?? '/', replace: true, reloadDocument: true })
+    }
     const needsSetupCheck =
       !setupStatusChecked && !pathname.startsWith('/setup')
     const authBootstrap = bootstrapAuthentication()
@@ -140,10 +164,10 @@ export const Route = createRootRouteWithContext<{
     // 只检查 setup 状态（如果需要）
     if (needsSetupCheck) {
       const [status] = await Promise.all([
-        getSetupStatus().catch((error) => {
+        getSetupStatus().catch(() => {
           if (import.meta.env.DEV) {
             // eslint-disable-next-line no-console
-            console.warn('[root.beforeLoad] setup status check failed', error)
+            console.warn('[root.beforeLoad] setup status check failed')
           }
           return null
         }),

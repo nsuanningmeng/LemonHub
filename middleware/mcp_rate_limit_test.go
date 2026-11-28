@@ -61,6 +61,7 @@ func TestMCPIPRateLimitOnlyUsesCanonicalForwardedIdentityFromExplicitProxy(t *te
 	}{
 		{"private address uses socket identity by default", "", "10.0.0.4:100", "203.0.113.44", "10.0.0.4"},
 		{"untrusted peer uses socket identity", "10.0.0.4", "192.0.2.7:100", "203.0.113.44", "192.0.2.7"},
+		{"universal proxy configuration cannot choose rate or audit identity", "0.0.0.0/0", "192.0.2.7:100", "203.0.113.44", "192.0.2.7"},
 		{"explicit proxy resolves canonical client address", "10.0.0.4", "10.0.0.4:100", "::ffff:203.0.113.44", "203.0.113.44"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -80,7 +81,7 @@ func TestMCPIPRateLimitOnlyUsesCanonicalForwardedIdentityFromExplicitProxy(t *te
 			recorder := httptest.NewRecorder()
 			router.ServeHTTP(recorder, req)
 			assert.Equal(t, http.StatusTooManyRequests, recorder.Code)
-			if tc.proxies == "" {
+			if tc.expected != "203.0.113.44" {
 				redisServer.Del(key)
 				req.Header.Set("X-Forwarded-For", tc.forwarded)
 				recorder = httptest.NewRecorder()

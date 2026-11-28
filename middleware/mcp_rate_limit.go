@@ -2,10 +2,8 @@ package middleware
 
 import (
 	"context"
-	"net"
 	"net/http"
 	"net/netip"
-	"slices"
 	"sync"
 	"time"
 
@@ -21,11 +19,12 @@ type mcpRateLimits struct {
 }
 
 const mcpValidatedClientIPKey = "mcp_validated_client_ip"
+const mcpDiscardedForwardingKey = "mcp_discarded_forwarding"
 
 var (
 	mcpBotRates   = mcpRateLimits{namespace: "mcp", perSecond: 20, burst: 32, ipMinute: 240, ownerMinute: 120}
 	mcpAdminRates = mcpRateLimits{namespace: "mcp-admin", perSecond: 4, burst: 8, ipMinute: 120, ownerMinute: 60}
-	mcpOAuthRates = mcpRateLimits{namespace: "mcp-oauth", perSecond: 8, burst: 16, ipMinute: 120}
+	mcpOAuthRates = mcpRateLimits{namespace: "mcp-oauth", perSecond: 8, burst: 16, ipMinute: 120, ownerMinute: 60}
 )
 
 type mcpRateEvent struct {
@@ -85,6 +84,7 @@ func MCPOwnerRateLimit() gin.HandlerFunc      { return mcpBotRates.ownerLimit() 
 func MCPAdminIPRateLimit() gin.HandlerFunc    { return mcpAdminRates.ipLimit() }
 func MCPAdminOwnerRateLimit() gin.HandlerFunc { return mcpAdminRates.ownerLimit() }
 func MCPOAuthIPRateLimit() gin.HandlerFunc    { return mcpOAuthRates.ipLimit() }
+func MCPOAuthOwnerRateLimit() gin.HandlerFunc { return mcpOAuthRates.ownerLimit() }
 
 // Count by canonical IP, honoring forwarded addresses only from a proxy that
 // the operator explicitly configured. The site-wide compatibility defaults
@@ -97,7 +97,7 @@ func (limits mcpRateLimits) ipLimit() gin.HandlerFunc {
 			return "", http.StatusBadRequest
 		}
 		ip := peer
-		if slices.ContainsFunc(trusted, func(n *net.IPNet) bool { return n.Contains(peer.AsSlice()) }) {
+		if trusted.trusts(peer.AsSlice()) {
 			forwarded := c.Request.Header.Values("X-Forwarded-For")
 			realIP := c.Request.Header.Values("X-Real-IP")
 			if len(forwarded) > 1 || len(realIP) > 1 || len(c.GetHeader("X-Forwarded-For")) > 2048 || len(c.GetHeader("X-Real-IP")) > 128 {
@@ -114,6 +114,9 @@ func (limits mcpRateLimits) ipLimit() gin.HandlerFunc {
 		} else {
 			// Downstream Gin audit handlers use ClientIP as well. Prevent its
 			// broader default private-network trust from changing attribution.
+			if len(c.Request.Header.Values("X-Forwarded-For")) != 0 || len(c.Request.Header.Values("X-Real-IP")) != 0 {
+				c.Set(mcpDiscardedForwardingKey, true)
+			}
 			c.Request.Header.Del("X-Forwarded-For")
 			c.Request.Header.Del("X-Real-Ip")
 		}

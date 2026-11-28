@@ -71,9 +71,7 @@ export function TwoFASetupDialog({
         toast.error(response.message || t('Failed to setup 2FA'))
         onOpenChange(false)
       }
-    } catch (error) {
-      // eslint-disable-next-line no-console
-      console.error('Setup 2FA error:', error)
+    } catch {
       toast.error(t('Failed to setup 2FA'))
       onOpenChange(false)
     } finally {

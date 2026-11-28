@@ -128,6 +128,16 @@ test('two-factor authentication preserves the requested internal destination and
   )
   await user.click(screen.getByRole('button', { name: 'Use backup code' }))
   await user.type(screen.getByLabelText('Backup Code'), 'CAWD-OQDV')
+  const requestError = Object.assign(new Error('Verification failed'), {
+    config: { data: { code: 'CAWDOQDV', flow_token: 'challenge-token' } },
+  })
+  post.mockRejectedValueOnce(requestError)
+  const errorLog = vi
+    .spyOn(console, 'error')
+    .mockImplementation(() => undefined)
+  await user.click(screen.getByRole('button', { name: 'Verify and Sign In' }))
+  expect(errorLog.mock.calls.flat()).not.toContain(requestError)
+
   await user.click(screen.getByRole('button', { name: 'Verify and Sign In' }))
   await screen.findByText('Protected catalog')
   await waitFor(() =>

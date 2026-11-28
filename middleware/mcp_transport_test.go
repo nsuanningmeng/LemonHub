@@ -19,6 +19,9 @@ func TestMCPBearerTransportSecurity(t *testing.T) {
 		allowed                  bool
 	}{
 		{name: "TLS directly", url: "https://site.example/mcp", peer: "192.0.2.4:9000", allowed: true},
+		{name: "unlisted HTTPS backhaul", url: "https://site.example/mcp", peer: "192.0.2.4:9000", headers: http.Header{"X-Forwarded-Proto": {"https"}}},
+		{name: "unlisted standardized forwarding over TLS", url: "https://site.example/mcp", peer: "192.0.2.4:9000", headers: http.Header{"Forwarded": {"proto=http"}}},
+		{name: "unlisted CDN over TLS", url: "https://site.example/mcp", peer: "192.0.2.4:9000", headers: http.Header{"CF-Connecting-IP": {"192.0.2.20"}}},
 		{name: "untrusted plain HTTP", url: "http://site.example/mcp", peer: "192.0.2.4:9000"},
 		{name: "plaintext loopback", url: "http://localhost:3000/mcp", peer: "127.0.0.1:9000"},
 		{name: "plaintext IPv6 loopback", url: "http://[::1]/mcp", peer: "[::1]:9000"},
@@ -27,6 +30,9 @@ func TestMCPBearerTransportSecurity(t *testing.T) {
 		{name: "local Host behind proxy lacks HTTPS", url: "http://localhost/mcp", peer: "127.0.0.1:9000", headers: http.Header{"X-Forwarded-For": {"192.0.2.4"}}},
 		{name: "trusted proxy single HTTPS", proxies: "192.0.2.0/24", url: "http://site.example/mcp", peer: "192.0.2.4:9000", headers: http.Header{"X-Forwarded-Proto": {"https"}}, allowed: true},
 		{name: "explicit IPv6 proxy", proxies: "fd00::1", url: "http://site.example/mcp", peer: "[fd00::1]:9000", headers: http.Header{"X-Forwarded-Proto": {"https"}}, allowed: true},
+		{name: "universal IPv4 trust", proxies: "0.0.0.0/0", url: "http://site.example/mcp", peer: "192.0.2.4:9000", headers: http.Header{"X-Forwarded-Proto": {"https"}}},
+		{name: "universal IPv6 trust on TLS", proxies: "::/0", url: "https://site.example/mcp", peer: "[2001:db8::1]:9000", headers: http.Header{"X-Forwarded-Proto": {"https"}}},
+		{name: "universal mapped IPv4 trust", proxies: "::ffff:0:0/96", url: "http://site.example/mcp", peer: "192.0.2.4:9000", headers: http.Header{"X-Forwarded-Proto": {"https"}}},
 		{name: "private network default not trusted for TLS", proxies: "", url: "http://site.example/mcp", peer: "10.0.0.4:9000", headers: http.Header{"X-Forwarded-Proto": {"https"}}},
 		{name: "no proxies", proxies: "none", url: "http://site.example/mcp", peer: "127.0.0.1:9000", headers: http.Header{"X-Forwarded-Proto": {"https"}}},
 		{name: "proxy spoof via client IP", proxies: "192.0.2.0/24", url: "http://site.example/mcp", peer: "203.0.113.4:9000", headers: http.Header{"X-Forwarded-For": {"192.0.2.4"}, "X-Forwarded-Proto": {"https"}}},
@@ -87,7 +93,7 @@ func TestMCPOAuthTransportRequiresTheRegisteredHTTPSOrigin(t *testing.T) {
 	cfg := configureTestMCPOAuth(t)
 	t.Setenv("TRUSTED_PROXIES", "192.0.2.4")
 	engine := gin.New()
-	engine.POST("/mcp/oauth/token", MCPOAuthTransportGuard(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	engine.POST("/mcp/oauth/token", MCPOAuthIPRateLimit(), MCPOAuthTransportGuard(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
 	for _, tc := range []struct {
 		name, endpoint, peer, proto, forwardedHost string
 		want                                       int
@@ -118,6 +124,14 @@ func TestMCPOAuthTransportRequiresTheRegisteredHTTPSOrigin(t *testing.T) {
 			assert.Equal(t, "no-referrer", w.Header().Get("Referrer-Policy"))
 			assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
 		})
+	}
+	for _, header := range []string{"X-Forwarded-For", "X-Real-IP"} {
+		req := httptest.NewRequest(http.MethodPost, cfg.Issuer+"/mcp/oauth/token", nil)
+		req.RemoteAddr = "192.0.2.5:1234"
+		req.Header.Set(header, "192.0.2.9")
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		assert.Equal(t, http.StatusForbidden, w.Code, "the IP limiter discards untrusted %s before the transport check", header)
 	}
 	t.Setenv("MCP_OAUTH_REDIRECT_URI", "")
 	w := httptest.NewRecorder()

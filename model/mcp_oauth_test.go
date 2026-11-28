@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 const mcpOAuthTestResource = "https://site.example/mcp"
@@ -232,4 +233,47 @@ func TestMCPOAuthConcurrentRefreshRevokesWinningFamily(t *testing.T) {
 	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
 	_, err = RefreshMCPOAuth(ctx, a.pair.RefreshToken, b.ClientID, b.Resource)
 	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
+}
+
+func TestMCPOAuthDeadlineWhileCheckingOwner(t *testing.T) {
+	for _, operation := range []string{"authenticate", "revalidate"} {
+		t.Run(operation, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				user := setupMCPCredentialTest(t)
+				ctx := t.Context()
+				cred := MCPCredential{Name: "ops", OwnerID: user.Id, OwnerRole: user.Role, OwnerAuthVersion: user.AuthVersion, Scopes: MCPToolScopes{"user_lookup"}}
+				token := issueMCPTestAccess(t, &cred, cred.Scopes)
+				time.Sleep(time.Until(time.Unix(cred.OAuthAccessExpiresAt-1, 0)))
+				require.NoError(t, DB.Callback().Query().After("gorm:query").Register("test:mcp_slow_owner_lookup", func(tx *gorm.DB) {
+					if tx.Statement.Table == "users" {
+						time.Sleep(time.Second)
+					}
+				}))
+				if operation == "authenticate" {
+					_, _, err := ResolveMCPOAuthAccess(ctx, token, mcpOAuthTestResource)
+					require.ErrorIs(t, err, ErrMCPCredentialInvalid)
+				} else {
+					require.ErrorIs(t, RevalidateMCPCredential(ctx, &cred), ErrMCPCredentialInvalid)
+				}
+			})
+		})
+	}
+}
+
+func TestMCPOAuthRevocationDuringDashboardLookup(t *testing.T) {
+	user := setupMCPCredentialTest(t)
+	ctx := t.Context()
+	cred := MCPCredential{Name: "ops", OwnerID: user.Id, OwnerRole: user.Role, OwnerAuthVersion: user.AuthVersion, Scopes: MCPToolScopes{MCPDashboardAPIScope}}
+	issueMCPTestAccess(t, &cred, cred.Scopes)
+	var revoked bool
+	require.NoError(t, DB.Callback().Query().After("gorm:query").Register("test:mcp_revoke_during_owner_lookup", func(tx *gorm.DB) {
+		if !revoked && tx.Statement.Table == "users" {
+			revoked = true
+			tx.AddError(RevokeMCPCredential(ctx, user.Id, cred.ID))
+		}
+	}))
+	owner, err := MCPDashboardOwner(ctx, &cred)
+	require.True(t, revoked)
+	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
+	require.Nil(t, owner)
 }

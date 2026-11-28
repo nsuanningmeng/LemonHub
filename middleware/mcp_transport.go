@@ -66,7 +66,7 @@ func MCPTransportGuard() gin.HandlerFunc {
 			c.AbortWithStatus(http.StatusUnsupportedMediaType)
 			return
 		}
-		if !mcpSecureTransport(c.Request, trustedTLSProxies) {
+		if !mcpSecureTransport(c, trustedTLSProxies) {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
@@ -74,14 +74,33 @@ func MCPTransportGuard() gin.HandlerFunc {
 	}
 }
 
-func mcpTrustedProxies() []*net.IPNet {
+type mcpProxyPolicy struct {
+	networks []*net.IPNet
+	invalid  bool
+}
+
+func mcpTrustedProxies() mcpProxyPolicy {
 	raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
 	if raw == "" {
-		return nil
+		return mcpProxyPolicy{}
 	}
-	// Fail closed even when used outside the normal startup validation.
-	proxies, _ := trustedProxyNetworks(raw)
-	return proxies
+	networks, err := trustedProxyNetworks(raw)
+	if err != nil {
+		return mcpProxyPolicy{invalid: true}
+	}
+	// Accepting an entire address family makes the caller its own TLS proxy
+	// and gives it control of the IP used for throttling and the audit log.
+	for _, network := range networks {
+		ones, _ := network.Mask.Size()
+		if ones == 0 || (network.Contains(net.IPv4zero) && network.Contains(net.IPv4bcast)) {
+			return mcpProxyPolicy{invalid: true}
+		}
+	}
+	return mcpProxyPolicy{networks: networks}
+}
+
+func (policy mcpProxyPolicy) trusts(peer net.IP) bool {
+	return slices.ContainsFunc(policy.networks, func(network *net.IPNet) bool { return network.Contains(peer) })
 }
 
 // MCPOAuthTransportGuard applies to metadata, authorization, consent and token
@@ -103,7 +122,7 @@ func MCPOAuthTransportGuard() gin.HandlerFunc {
 // Bind the displayed authorization server, the metadata and the resource
 // audience to the configured public origin. A request Host or a forwarded
 // header alone must never select an issuer.
-func mcpOAuthRequestConfig(c *gin.Context, proxies []*net.IPNet) (common.MCPOAuthConfig, bool) {
+func mcpOAuthRequestConfig(c *gin.Context, proxies mcpProxyPolicy) (common.MCPOAuthConfig, bool) {
 	var unavailable common.MCPOAuthConfig
 	if GetRequestSiteId(c) != 0 {
 		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "main_site_required"})
@@ -117,7 +136,7 @@ func mcpOAuthRequestConfig(c *gin.Context, proxies []*net.IPNet) (common.MCPOAut
 	}
 	req := c.Request
 	if len(req.Host) > 512 || strings.HasSuffix(req.Host, ":") || strings.ContainsAny(req.Host, "/?#@\\ ") ||
-		!mcpSecureTransport(req, proxies) {
+		!mcpSecureTransport(c, proxies) {
 		c.AbortWithStatus(http.StatusForbidden)
 		return unavailable, false
 	}
@@ -132,7 +151,11 @@ func mcpOAuthRequestConfig(c *gin.Context, proxies []*net.IPNet) (common.MCPOAut
 // Accept forwarded HTTPS only from the actual TCP peer, matching a startup
 // snapshot of the explicitly configured proxy networks. ClientIP may contain a
 // forwarded address and must never establish transport security.
-func mcpSecureTransport(req *http.Request, proxies []*net.IPNet) bool {
+func mcpSecureTransport(c *gin.Context, proxies mcpProxyPolicy) bool {
+	if proxies.invalid {
+		return false
+	}
+	req := c.Request
 	proto := req.Header.Values("X-Forwarded-Proto")
 	if len(proto) > 1 || len(proto) == 1 && !strings.EqualFold(proto[0], "https") {
 		return false
@@ -145,10 +168,21 @@ func mcpSecureTransport(req *http.Request, proxies []*net.IPNet) bool {
 	if peer == nil {
 		return false
 	}
-	if slices.ContainsFunc(proxies, func(n *net.IPNet) bool { return n.Contains(peer) }) {
+	if proxies.trusts(peer) {
 		// The backend TLS connection authenticates only this hop. Require the
 		// trusted proxy to confirm HTTPS on the client-facing hop as well.
 		return len(proto) == 1
 	}
-	return req.TLS != nil
+	// Backhaul TLS alone does not establish the visitor's protocol. A direct
+	// TLS client has no proxy claims; forwarding must come from a listed peer.
+	if req.TLS == nil || c.GetBool(mcpDiscardedForwardingKey) {
+		return false
+	}
+	for key := range req.Header {
+		if strings.HasPrefix(key, "X-Forwarded-") || key == "Forwarded" || key == "X-Real-Ip" ||
+			key == "Cf-Connecting-Ip" || key == "Cf-Visitor" || key == "True-Client-Ip" {
+			return false
+		}
+	}
+	return true
 }

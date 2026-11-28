@@ -18,12 +18,12 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 	registerMCPEndpoint(consent, http.MethodGet, "/mcp-consent", func(c *gin.Context) {
 		// The OAuth login, consent API and authorization cookie share one issuer.
 		// A node which offloads its UI cannot redirect a pending request to another site.
-		if len(assets.ConsentIndexPage) == 0 || (!common.IsMasterNode && os.Getenv("FRONTEND_BASE_URL") != "") {
+		if len(assets.AuthIndexPage) == 0 || (!common.IsMasterNode && os.Getenv("FRONTEND_BASE_URL") != "") {
 			c.Status(http.StatusServiceUnavailable)
 			return
 		}
 		c.Header("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; object-src 'none'; frame-src 'none'; frame-ancestors 'none'; form-action 'self'")
-		c.Data(http.StatusOK, "text/html; charset=utf-8", renderIndexHTML(c, assets.ConsentIndexPage))
+		c.Data(http.StatusOK, "text/html; charset=utf-8", renderIndexHTML(c, assets.AuthIndexPage))
 	})
 	SetDashboardRouter(router)
 	SetRelayRouter(router)
@@ -42,7 +42,13 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 				return
 			}
 			c.Set(middleware.RouteTagKey, "web")
-			c.Redirect(http.StatusMovedPermanently, frontendBaseUrl+c.Request.URL.RequestURI())
+			status := http.StatusMovedPermanently
+			if isBrowserLoginPath(c.Request.URL.Path) {
+				c.Header("Cache-Control", "no-store")
+				c.Header("Referrer-Policy", "no-referrer")
+				status = http.StatusFound
+			}
+			c.Redirect(status, frontendBaseUrl+c.Request.URL.RequestURI())
 		})
 	}
 }
@@ -63,7 +69,8 @@ func rejectUnmatchedMCPEndpoint(c *gin.Context) bool {
 		allow = "GET, OPTIONS"
 	default:
 		if path != "/mcp/oauth" && !strings.HasPrefix(path, "/mcp/oauth/") &&
-			path != "/api/mcp/oauth" && !strings.HasPrefix(path, "/api/mcp/oauth/") {
+			path != "/api/mcp" && !strings.HasPrefix(path, "/api/mcp/") &&
+			path != "/api/mcp-credentials" && !strings.HasPrefix(path, "/api/mcp-credentials/") {
 			return false
 		}
 	}

@@ -22,7 +22,7 @@ func TestMCPSurveyCreditRequiresAnExactBindingAndPaysOnce(t *testing.T) {
 	t.Run("MySQL", func(t *testing.T) {
 		db := setupRewardMySQLTestDB(t)
 		t.Cleanup(func() {
-			require.NoError(t, db.Migrator().DropTable(&MCPCredential{}, &MCPSurveyEvidence{}, &MCPSurveyCampaign{}))
+			require.NoError(t, db.Migrator().DropTable(&MCPCredential{}, &MCPSurveyEvidence{}, &MCPSurveyCampaign{}, &UserSession{}, &AuthFlow{}))
 		})
 		require.NoError(t, db.AutoMigrate(&User{}))
 		checkMCPSurveyCredit(t)

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/QuantumNous/new-api/common"
 	"github.com/google/uuid"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -79,7 +78,7 @@ func ApplyMCPSubscription(ctx context.Context, principal MCPCredential, operatio
 			return ErrMCPSubscriptionRequestConflict
 		}
 		if receipt.SubscriptionID > 0 || receipt.ResetCount > 0 {
-			if min(credential.ExpiresAt, credential.OAuthAccessExpiresAt) <= common.GetTimestamp() {
+			if credential.accessExpired() {
 				return ErrMCPCredentialInvalid
 			}
 			replay = true
@@ -108,7 +107,7 @@ func ApplyMCPSubscription(ctx context.Context, principal MCPCredential, operatio
 		if err := tx.Model(&receipt).Select("subscription_id", "refresh_group", "plan_title", "reset_count").Updates(&receipt).Error; err != nil {
 			return err
 		}
-		if min(credential.ExpiresAt, credential.OAuthAccessExpiresAt) <= common.GetTimestamp() {
+		if credential.accessExpired() {
 			return ErrMCPCredentialInvalid
 		}
 		return nil

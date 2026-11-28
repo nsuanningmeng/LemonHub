@@ -45,9 +45,9 @@ export function useTwoFA(enabled = true) {
       if (response.success && response.data) {
         setStatus(response.data)
       }
-    } catch (error) {
+    } catch {
       // eslint-disable-next-line no-console
-      console.error('Failed to fetch 2FA status:', error)
+      console.error('Failed to fetch 2FA status')
     } finally {
       setLoading(false)
     }

@@ -284,7 +284,16 @@ func ResolveMCPOAuthAccess(ctx context.Context, token, resource string) (*MCPCre
 	if err != nil {
 		return nil, nil, err
 	}
+	if credential.accessExpired() {
+		return nil, nil, ErrMCPCredentialInvalid
+	}
 	return credential, owner, nil
+}
+
+// Long-running DB/cache lookups can cross the token deadline after a query
+// selected the row. Recheck at every point that returns an effective grant.
+func (credential *MCPCredential) accessExpired() bool {
+	return min(credential.ExpiresAt, credential.OAuthAccessExpiresAt) <= common.GetTimestamp()
 }
 
 func mcpLiveAccess(db *gorm.DB, proof, resource string) (*MCPCredential, error) {
@@ -297,7 +306,7 @@ func mcpLiveAccess(db *gorm.DB, proof, resource string) (*MCPCredential, error) 
 	if result.Error != nil {
 		return nil, result.Error
 	}
-	if result.RowsAffected != 1 || min(credential.ExpiresAt, credential.OAuthAccessExpiresAt) <= common.GetTimestamp() || credential.OAuthResource != resource || !credential.hasCurrentOAuthRegistration() || (credential.Allows(MCPDashboardAPIScope) && !credential.IsDashboardAPI()) {
+	if result.RowsAffected != 1 || credential.accessExpired() || credential.OAuthResource != resource || !credential.hasCurrentOAuthRegistration() || (credential.Allows(MCPDashboardAPIScope) && !credential.IsDashboardAPI()) {
 		return nil, ErrMCPCredentialInvalid
 	}
 	credential.accessProof = proof
@@ -313,7 +322,8 @@ func (credential *MCPCredential) liveAccess(db *gorm.DB) (*MCPCredential, error)
 		return nil, err
 	}
 	if current.ID != credential.ID || current.OwnerID != credential.OwnerID || current.OwnerRole != credential.OwnerRole ||
-		current.OwnerAuthVersion != credential.OwnerAuthVersion || current.SurveyCampaignID != credential.SurveyCampaignID ||
+		current.OwnerAuthVersion != credential.OwnerAuthVersion || current.ExpiresAt != credential.ExpiresAt || current.OAuthAccessExpiresAt != credential.OAuthAccessExpiresAt ||
+		current.SurveyCampaignID != credential.SurveyCampaignID ||
 		current.SurveyGrantEndsAt != credential.SurveyGrantEndsAt || !slices.Equal(current.Scopes, credential.Scopes) {
 		return nil, ErrMCPCredentialInvalid
 	}
@@ -321,11 +331,14 @@ func (credential *MCPCredential) liveAccess(db *gorm.DB) (*MCPCredential, error)
 }
 
 func RevalidateMCPCredential(ctx context.Context, credential *MCPCredential) error {
+	if credential == nil || credential.accessProof == "" || credential.ID <= 0 {
+		return ErrMCPCredentialInvalid
+	}
 	db := DB.WithContext(ctx)
-	current, err := credential.liveAccess(db)
-	if err != nil {
+	if _, err := mcpOwner(db, credential.OwnerID, credential.OwnerRole, credential.OwnerAuthVersion); err != nil {
 		return err
 	}
-	_, err = mcpOwner(db, current.OwnerID, current.OwnerRole, current.OwnerAuthVersion)
+	// Rotation or revocation can commit while the owner lookup is waiting.
+	_, err := credential.liveAccess(db)
 	return err
 }

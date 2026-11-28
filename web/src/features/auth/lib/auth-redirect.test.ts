@@ -42,6 +42,8 @@ describe('authentication redirect validation', () => {
       undefined,
       '',
       'dashboard',
+      `${origin}//other.example/return`,
+      '/console/..//other.example/return',
       '//attacker.example/path',
       'https://attacker.example/path',
       'javascript:alert(1)',

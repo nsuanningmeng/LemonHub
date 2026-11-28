@@ -4,6 +4,7 @@ import (
 	"embed"
 	"html"
 	"net/http"
+	"path"
 	"regexp"
 	"strings"
 
@@ -16,9 +17,20 @@ import (
 
 // WebAssets holds the embedded dashboard frontend assets.
 type WebAssets struct {
-	BuildFS          embed.FS
-	IndexPage        []byte
-	ConsentIndexPage []byte
+	BuildFS   embed.FS
+	IndexPage []byte
+	// Embedded HTML before optional operator-configured analytics injection.
+	AuthIndexPage []byte
+}
+
+// These documents handle passwords, authorization codes or OAuth state.
+func isBrowserLoginPath(requestPath string) bool {
+	p := strings.ToLower(path.Clean(requestPath))
+	switch p {
+	case "/sign-in", "/otp", "/sign-up", "/register", "/forgot-password", "/reset", "/user/reset", "/oauth":
+		return true
+	}
+	return strings.HasPrefix(p, "/oauth/")
 }
 
 // indexTitleRegexp matches the static <title>…</title> in the embedded index
@@ -54,14 +66,25 @@ func SetWebRouter(router *gin.Engine, assets WebAssets) {
 			controller.RelayNotFound(c)
 			return
 		}
-		c.Header("Cache-Control", "no-cache")
+		index := assets.IndexPage
+		if isBrowserLoginPath(c.Request.URL.Path) {
+			c.Header("Cache-Control", "no-store")
+			c.Header("Referrer-Policy", "no-referrer")
+			index = assets.AuthIndexPage
+			if len(index) == 0 {
+				c.Status(http.StatusServiceUnavailable)
+				return
+			}
+		} else {
+			c.Header("Cache-Control", "no-cache")
+		}
 		// The injected title is per-Host, so a shared cache must key on Host —
 		// otherwise domain A's title HTML could be served to domain B.
 		c.Writer.Header().Add("Vary", "Host")
 		// The embedded FS routes "/" (and every SPA path) here, so this is the
 		// single place every HTML entry point is served — inject the per-domain
 		// site name into the title before sending.
-		c.Data(http.StatusOK, "text/html; charset=utf-8", renderIndexHTML(c, assets.IndexPage))
+		c.Data(http.StatusOK, "text/html; charset=utf-8", renderIndexHTML(c, index))
 	})
 }
 

@@ -18,6 +18,13 @@ func registerMCPEndpoint(group *gin.RouterGroup, method, path string, handlers .
 	group.Handle(method, path+"/", invalidMCPPath)
 }
 
+// Existing dashboard clients could follow the automatic slash redirect. Serve
+// both variants under the same authentication without resending their bodies.
+func registerMCPManagementEndpoint(group *gin.RouterGroup, method, path string, handlers ...gin.HandlerFunc) {
+	group.Handle(method, path, handlers...)
+	group.Handle(method, path+"/", handlers...)
+}
+
 func registerMCPRoutes(engine *gin.Engine) {
 	// Register before relay/SPA middleware. In particular, an unsupported
 	// method must never return the dashboard HTML or a redirect.
@@ -44,6 +51,12 @@ func registerMCPRoutes(engine *gin.Engine) {
 	}
 	registerMCPEndpoint(public, http.MethodPost, "/mcp/oauth/token", controller.ExchangeMCPOAuth)
 	registerMCPEndpoint(public, http.MethodOptions, "/mcp/oauth/token")
+	// Beginning or repeatedly previewing a grant must not exhaust the pool
+	// an operator needs to revoke an existing connection.
+	consent := oauth.Group("/api/mcp/oauth", middleware.RouteTag("mcp-admin"), middleware.AdminAuth(), middleware.MCPBrowserAdminSession(),
+		middleware.MCPOAuthOwnerRateLimit(), middleware.MCPActiveOwnerLimit(4, 2))
+	registerMCPEndpoint(consent, http.MethodPost, "/preview", controller.DecideMCPOAuthConsent)
+	registerMCPEndpoint(consent, http.MethodPost, "/consent", controller.DecideMCPOAuthConsent)
 
 	// Reserve separate capacity for operators to revoke an overactive bot.
 	// Place the node-level admission checks before the general Redis limiter.
@@ -51,16 +64,13 @@ func registerMCPRoutes(engine *gin.Engine) {
 		middleware.MCPAdminIPRateLimit(), middleware.GlobalAPIRateLimit(), gzip.Gzip(gzip.DefaultCompression), middleware.BodyStorageCleanup())
 	adminOwnerRate := middleware.MCPAdminOwnerRateLimit()
 	adminActive := middleware.MCPActiveOwnerLimit(4, 2)
-	consent := admin.Group("/mcp/oauth", middleware.MCPOAuthTransportGuard(), middleware.AdminAuth(), middleware.MCPBrowserAdminSession(), adminOwnerRate, adminActive)
-	registerMCPEndpoint(consent, http.MethodPost, "/preview", controller.DecideMCPOAuthConsent)
-	registerMCPEndpoint(consent, http.MethodPost, "/consent", controller.DecideMCPOAuthConsent)
 	credentials := admin.Group("/mcp-credentials", middleware.AdminAuth(), middleware.MCPBrowserAdminSession(), adminOwnerRate, adminActive)
-	credentials.GET("/", controller.ListMCPCredentials)
-	credentials.POST("/", middleware.JSONLoginOriginGuard(), middleware.UserCriticalRateLimit("mcp-issue"), controller.CreateMCPCredential)
-	credentials.DELETE("/:id", controller.RevokeMCPCredential)
+	registerMCPManagementEndpoint(credentials, http.MethodGet, "", controller.ListMCPCredentials)
+	registerMCPManagementEndpoint(credentials, http.MethodPost, "", middleware.JSONLoginOriginGuard(), middleware.UserCriticalRateLimit("mcp-issue"), controller.CreateMCPCredential)
+	registerMCPManagementEndpoint(credentials, http.MethodDelete, "/:id", controller.RevokeMCPCredential)
 
 	surveys := admin.Group("/mcp/survey-campaigns", middleware.RootAuth(), middleware.MCPBrowserAdminSession(), adminOwnerRate, adminActive, middleware.JSONLoginOriginGuard(), middleware.UserCriticalRateLimit("mcp-survey"))
-	surveys.POST("", controller.CreateMCPSurveyCampaign)
-	surveys.POST("/:id/end", controller.EndMCPSurveyCampaign)
-	surveys.POST("/:id/evidence", controller.ImportMCPSurveyEvidence)
+	registerMCPManagementEndpoint(surveys, http.MethodPost, "", controller.CreateMCPSurveyCampaign)
+	registerMCPManagementEndpoint(surveys, http.MethodPost, "/:id/end", controller.EndMCPSurveyCampaign)
+	registerMCPManagementEndpoint(surveys, http.MethodPost, "/:id/evidence", controller.ImportMCPSurveyEvidence)
 }
