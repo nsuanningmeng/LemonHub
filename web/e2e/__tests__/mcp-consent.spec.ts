@@ -138,6 +138,7 @@ test('returns from site SSO to a new consent document before granting the select
 
   await page.goto(path)
   await page.getByRole('button', { name: 'Continue with OIDC' }).click()
+  await page.waitForURL(`${site}${path}`, { waitUntil: 'domcontentloaded' })
   await expect(page.getByText('Signed in as operator')).toBeVisible()
   const approve = page.getByRole('button', { name: 'Authorize' })
   await expect(approve).toBeDisabled()
@@ -179,6 +180,7 @@ test('loads a fresh sign-in document from the public site and preserves the same
     document.documentElement.setAttribute('data-public-document', 'true')
   )
   await signIn.click()
+  await page.waitForURL('**/sign-in', { waitUntil: 'domcontentloaded' })
   await expect(page.getByLabel('Username or Email')).toBeVisible()
   await expect(page.locator('html')).not.toHaveAttribute(
     'data-public-document',

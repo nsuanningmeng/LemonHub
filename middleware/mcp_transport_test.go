@@ -91,6 +91,9 @@ func TestMCPTransportRejectsOversizedRequestsBeforeAuthentication(t *testing.T) 
 
 func TestMCPOAuthTransportRequiresTheRegisteredHTTPSOrigin(t *testing.T) {
 	cfg := configureTestMCPOAuth(t)
+	previousRedis := common.RedisEnabled
+	common.RedisEnabled = false
+	t.Cleanup(func() { common.RedisEnabled = previousRedis })
 	t.Setenv("TRUSTED_PROXIES", "192.0.2.4")
 	engine := gin.New()
 	engine.POST("/mcp/oauth/token", MCPOAuthIPRateLimit(), MCPOAuthTransportGuard(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
