@@ -16,7 +16,8 @@ import (
 
 func TestMCPSubscriptionRetriesDoNotDuplicateBusinessAudit(t *testing.T) {
 	engine := setupLoginOriginRouter(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.MCPSubscriptionReceipt{}))
+	configureMCPOAuth(t, "https://main.example")
+	require.NoError(t, model.DB.AutoMigrate(&model.AuthFlow{}, &model.MCPCredential{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.MCPSubscriptionReceipt{}))
 	payment := operation_setting.GetPaymentSetting()
 	oldConfirmed, oldVersion := payment.ComplianceConfirmed, payment.ComplianceTermsVersion
 	payment.ComplianceConfirmed, payment.ComplianceTermsVersion = true, operation_setting.CurrentComplianceTermsVersion
@@ -28,8 +29,8 @@ func TestMCPSubscriptionRetriesDoNotDuplicateBusinessAudit(t *testing.T) {
 	plan := model.SubscriptionPlan{Title: "Monthly", DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1}
 	require.NoError(t, model.DB.Create(&plan).Error)
 	cred := model.MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "subscriptions", Scopes: []string{model.MCPDashboardAPIScope}}
-	key, err := model.IssueMCPCredential(t.Context(), &cred, []string{model.MCPDashboardAPIScope})
-	require.NoError(t, err)
+	require.NoError(t, model.CreateMCPOAuthDelegation(t.Context(), &cred, cred.Scopes))
+	key := exchangeMCPTestDelegation(t, &cred, owner, "https://main.example").AccessToken
 
 	call := func(operation, body string) bool {
 		t.Helper()

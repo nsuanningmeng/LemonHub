@@ -8,7 +8,7 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -445,17 +445,19 @@ func recordSubscriptionResetUserLogs(c *gin.Context, result *model.SubscriptionR
 // Each tool invocation is audited by MCP. Suppress the dashboard business
 // audit on a replay because the first application already owns that event.
 func applyMCPSubscription(c *gin.Context, operation, key string, userID, planID int, advance bool) (*model.MCPSubscriptionReceipt, bool) {
-	principal := model.MCPCredential{
-		ID: common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID), OwnerID: c.GetInt("id"),
-		OwnerRole: c.GetInt("role"), OwnerAuthVersion: c.GetInt64("auth_version"),
+	raw, _ := c.Get("mcp_credential")
+	principal, _ := raw.(*model.MCPCredential)
+	if !principal.IsDashboardAPI() {
+		writeMCPManagementError(c, http.StatusForbidden, i18n.MsgMCPAuthorizationChanged)
+		return nil, false
 	}
-	receipt, replay, err := model.ApplyMCPSubscription(c.Request.Context(), principal, operation, key, userID, planID, advance)
+	receipt, replay, err := model.ApplyMCPSubscription(c.Request.Context(), *principal, operation, key, userID, planID, advance)
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrMCPSubscriptionRequestConflict), errors.Is(err, model.ErrSubscriptionBillingPending):
 			c.JSON(http.StatusConflict, gin.H{"success": false, "message": err.Error()})
 		case errors.Is(err, model.ErrMCPCredentialInvalid):
-			c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "Invalid MCP authorization"})
+			writeMCPManagementError(c, http.StatusForbidden, i18n.MsgMCPAuthorizationChanged)
 		default:
 			common.ApiError(c, err)
 		}

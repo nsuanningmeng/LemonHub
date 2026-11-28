@@ -41,7 +41,12 @@ func ListMCPCredentials(c *gin.Context) {
 		writeMCPManagementError(c, http.StatusInternalServerError, i18n.MsgMCPCredentialListFailed)
 		return
 	}
-	common.ApiSuccess(c, gin.H{"credentials": credentials, "available_tools": MCPAllowedTools(c.Request.Context(), ownerID, role)})
+	data := gin.H{"credentials": credentials, "available_tools": MCPAllowedTools(c.Request.Context(), ownerID, role)}
+	if config, ok := common.GetMCPOAuthConfig(); ok {
+		data["oauth_client_id"] = config.ClientID
+		data["oauth_resource"] = config.Issuer + "/mcp"
+	}
+	common.ApiSuccess(c, data)
 }
 
 func CreateMCPCredential(c *gin.Context) {
@@ -60,6 +65,10 @@ func CreateMCPCredential(c *gin.Context) {
 	if !validateMCPManager(c) {
 		return
 	}
+	if _, ok := common.GetMCPOAuthConfig(); !ok {
+		writeMCPManagementError(c, http.StatusServiceUnavailable, i18n.MsgMCPOAuthNotConfigured)
+		return
+	}
 	ownerID, role := c.GetInt("id"), c.GetInt("role")
 	credential := &model.MCPCredential{
 		OwnerID:          ownerID,
@@ -75,7 +84,7 @@ func CreateMCPCredential(c *gin.Context) {
 		// Issuance validates the campaign under the same transaction as the credential.
 		available = append(available, mcpSurveyGrant.Name)
 	}
-	secret, err := model.IssueMCPCredential(c.Request.Context(), credential, available)
+	err = model.CreateMCPOAuthDelegation(c.Request.Context(), credential, available)
 	if err != nil {
 		switch {
 		case errors.Is(err, model.ErrMCPName):
@@ -96,7 +105,7 @@ func CreateMCPCredential(c *gin.Context) {
 		return
 	}
 	recordManageAudit(c, "mcp.credential.issue", map[string]any{"credential_id": credential.ID})
-	common.ApiSuccess(c, gin.H{"credential": credential, "secret": secret})
+	common.ApiSuccess(c, gin.H{"credential": credential})
 }
 
 func RevokeMCPCredential(c *gin.Context) {

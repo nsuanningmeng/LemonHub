@@ -16,8 +16,9 @@ import (
 
 // WebAssets holds the embedded dashboard frontend assets.
 type WebAssets struct {
-	BuildFS   embed.FS
-	IndexPage []byte
+	BuildFS          embed.FS
+	IndexPage        []byte
+	ConsentIndexPage []byte
 }
 
 // indexTitleRegexp matches the static <title>…</title> in the embedded index
@@ -45,6 +46,9 @@ func SetWebRouter(router *gin.Engine, assets WebAssets) {
 	router.Use(middleware.Cache())
 	router.Use(middleware.ServeFrontendFiles(frontendFS))
 	router.NoRoute(func(c *gin.Context) {
+		if rejectUnmatchedMCPEndpoint(c) {
+			return
+		}
 		c.Set(middleware.RouteTagKey, "web")
 		if strings.HasPrefix(c.Request.RequestURI, "/v1") || strings.HasPrefix(c.Request.RequestURI, "/api") || strings.HasPrefix(c.Request.RequestURI, "/assets") {
 			controller.RelayNotFound(c)

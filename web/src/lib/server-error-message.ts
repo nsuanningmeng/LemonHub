@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 const serverErrorMessageKeys = {
+  'mcp.oauth_not_configured': 'OAuth client registration is not configured.',
   'mcp.admin_session_required':
     'Sign in as a main-site administrator to manage MCP credentials.',
   'common.invalid_id': 'Invalid ID',

@@ -32,6 +32,12 @@ type AuditCase = [
 
 const cases: AuditCase[] = [
   [
+    'mcp.oauth.authorize',
+    { credential_id: 42 },
+    '已允许通过 OAuth 访问 MCP 连接 42',
+    'Authorized OAuth access to MCP connection 42',
+  ],
+  [
     'mcp.credential.issue',
     { credential_id: 37 },
     '签发 MCP 凭据 37',

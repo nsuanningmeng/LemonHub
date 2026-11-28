@@ -46,7 +46,7 @@ func accessLogger(now func() time.Time) gin.HandlerFunc {
 		}
 		status := c.Writer.Status()
 		summary := ""
-		mcpRoute := path == "/mcp" || tag == "mcp-admin"
+		mcpRoute := path == "/mcp" || tag == "mcp" || tag == "mcp-admin" || tag == "mcp-oauth"
 		if mcpRoute && (status >= 400 && status < 500 ||
 			status == http.StatusServiceUnavailable && c.Writer.Header().Get("Retry-After") != "") {
 			mu.Lock()

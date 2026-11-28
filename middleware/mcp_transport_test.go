@@ -20,8 +20,8 @@ func TestMCPBearerTransportSecurity(t *testing.T) {
 	}{
 		{name: "TLS directly", url: "https://site.example/mcp", peer: "192.0.2.4:9000", allowed: true},
 		{name: "untrusted plain HTTP", url: "http://site.example/mcp", peer: "192.0.2.4:9000"},
-		{name: "only local host and peer", url: "http://localhost:3000/mcp", peer: "127.0.0.1:9000", allowed: true},
-		{name: "IPv6 loopback", url: "http://[::1]/mcp", peer: "[::1]:9000", allowed: true},
+		{name: "plaintext loopback", url: "http://localhost:3000/mcp", peer: "127.0.0.1:9000"},
+		{name: "plaintext IPv6 loopback", url: "http://[::1]/mcp", peer: "[::1]:9000"},
 		{name: "forged localhost Host", url: "http://localhost/mcp", peer: "192.0.2.4:9000"},
 		{name: "public host loopback peer", url: "http://site.example/mcp", peer: "127.0.0.1:9000"},
 		{name: "local Host behind proxy lacks HTTPS", url: "http://localhost/mcp", peer: "127.0.0.1:9000", headers: http.Header{"X-Forwarded-For": {"192.0.2.4"}}},
@@ -81,4 +81,47 @@ func TestMCPTransportRejectsOversizedRequestsBeforeAuthentication(t *testing.T) 
 			assert.Equal(t, tc.want, recorder.Code)
 		})
 	}
+}
+
+func TestMCPOAuthTransportRequiresTheRegisteredHTTPSOrigin(t *testing.T) {
+	cfg := configureTestMCPOAuth(t)
+	t.Setenv("TRUSTED_PROXIES", "192.0.2.4")
+	engine := gin.New()
+	engine.POST("/mcp/oauth/token", MCPOAuthTransportGuard(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	for _, tc := range []struct {
+		name, endpoint, peer, proto, forwardedHost string
+		want                                       int
+	}{
+		{"issuer", cfg.Issuer, "192.0.2.5:1234", "", "", http.StatusNoContent},
+		{"canonical port", "https://ISSUER.example:443", "192.0.2.5:1234", "", "", http.StatusNoContent},
+		{"different port", "https://issuer.example:8443", "192.0.2.5:1234", "", "", http.StatusForbidden},
+		{"alias", "https://alias.example", "192.0.2.5:1234", "", "issuer.example", http.StatusForbidden},
+		{"TLS proxy", "http://issuer.example", "192.0.2.4:1234", "https", "", http.StatusNoContent},
+		{"backend TLS with insecure external hop", cfg.Issuer, "192.0.2.4:1234", "http", "", http.StatusForbidden},
+		{"backend TLS missing external protocol", cfg.Issuer, "192.0.2.4:1234", "", "", http.StatusForbidden},
+		{"TLS on both hops", cfg.Issuer, "192.0.2.4:1234", "https", "", http.StatusNoContent},
+		{"untrusted TLS proxy", "http://issuer.example", "192.0.2.5:1234", "https", "", http.StatusForbidden},
+		{"plaintext", "http://issuer.example", "127.0.0.1:1234", "", "", http.StatusForbidden},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, tc.endpoint+"/mcp/oauth/token", nil)
+			req.RemoteAddr = tc.peer
+			if tc.proto != "" {
+				req.Header.Set("X-Forwarded-Proto", tc.proto)
+			}
+			if tc.forwardedHost != "" {
+				req.Header.Set("X-Forwarded-Host", tc.forwardedHost)
+			}
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			assert.Equal(t, tc.want, w.Code)
+			assert.Equal(t, "no-referrer", w.Header().Get("Referrer-Policy"))
+			assert.Equal(t, "DENY", w.Header().Get("X-Frame-Options"))
+		})
+	}
+	t.Setenv("MCP_OAUTH_REDIRECT_URI", "")
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, httptest.NewRequest(http.MethodPost, cfg.Issuer+"/mcp/oauth/token", nil))
+	assert.Equal(t, http.StatusServiceUnavailable, w.Code)
+	assert.Empty(t, w.Header().Get("Location"))
 }

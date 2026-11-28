@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -17,19 +18,31 @@ import (
 func TestMCPAdminDelegationRequiresALiveRouteBoundPrincipal(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	setupDashboardAuthMiddlewareTest(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}))
+	cfg := configureTestMCPOAuth(t)
+	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.AuthFlow{}))
 	admin := &model.User{Username: "delegate", Password: "unused", Role: common.RoleAdminUser, AuthVersion: 1}
 	require.NoError(t, model.DB.Create(admin).Error)
 	credential := &model.MCPCredential{Name: "operations", OwnerID: admin.Id, OwnerRole: admin.Role, OwnerAuthVersion: admin.AuthVersion, Scopes: model.MCPToolScopes{model.MCPDashboardAPIScope}}
-	secret, err := model.IssueMCPCredential(t.Context(), credential, []string{model.MCPDashboardAPIScope})
+	require.NoError(t, model.CreateMCPOAuthDelegation(t.Context(), credential, []string{model.MCPDashboardAPIScope}))
+	session := &model.UserSession{SID: "dashboard-session", UserID: admin.Id, UserAuthVersion: admin.AuthVersion, Version: 1, Status: model.UserSessionStatusActive, ExpiresAt: common.GetTimestamp() + 3600}
+	require.NoError(t, model.DB.Create(session).Error)
+	binding := model.MCPOAuthBinding{
+		ClientID: cfg.ClientID, RedirectURI: cfg.RedirectURI, Resource: cfg.Issuer + "/mcp",
+		CodeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+		SessionID:     session.SID, SessionVersion: session.Version,
+		ConsentRequest: strings.Repeat("A", 43), ConsentExpiresAt: common.GetTimestamp() + 600,
+	}
+	code, err := model.AuthorizeMCPOAuth(t.Context(), admin.Id, admin.Role, admin.AuthVersion, credential.ID, binding)
+	require.NoError(t, err)
+	pair, err := model.ExchangeMCPOAuthCode(t.Context(), code, "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk", cfg.ClientID, cfg.RedirectURI, binding.Resource)
 	require.NoError(t, err)
 
 	source := gin.New()
 	var from *gin.Context
 	source.GET("/mcp", MCPAuth(), func(c *gin.Context) { from = c.Copy(); c.Status(http.StatusNoContent) })
 	w := httptest.NewRecorder()
-	raw := httptest.NewRequest(http.MethodGet, "/mcp", nil)
-	raw.Header.Set("Authorization", "Bearer "+secret)
+	raw := httptest.NewRequest(http.MethodGet, binding.Resource, nil)
+	raw.Header.Set("Authorization", "Bearer "+pair.AccessToken)
 	source.ServeHTTP(w, raw)
 	require.Equal(t, http.StatusNoContent, w.Code)
 	require.NotNil(t, from)
@@ -93,10 +106,23 @@ func TestMCPAdminDelegationRequiresALiveRouteBoundPrincipal(t *testing.T) {
 
 	queued, err := WithMCPAdminOperation(from, httptest.NewRequest(http.MethodGet, "/api/item/1", nil), http.MethodGet, "/api/item/:id")
 	require.NoError(t, err)
-	require.NoError(t, model.RevokeMCPCredential(t.Context(), admin.Id, credential.ID))
+	// Rotation supersedes the original bearer even though the delegation still exists.
+	rotated, err := model.RefreshMCPOAuth(t.Context(), pair.RefreshToken, cfg.ClientID, binding.Resource)
+	require.NoError(t, err)
 	w = httptest.NewRecorder()
 	dest.ServeHTTP(w, queued)
 	assert.Equal(t, http.StatusUnauthorized, w.Code)
 	_, err = WithMCPAdminOperation(from, httptest.NewRequest(http.MethodGet, "/api/item/1", nil), http.MethodGet, "/api/item/:id")
 	require.Error(t, err)
+
+	raw.Header.Set("Authorization", "Bearer "+rotated.AccessToken)
+	w = httptest.NewRecorder()
+	source.ServeHTTP(w, raw)
+	require.Equal(t, http.StatusNoContent, w.Code)
+	queued, err = WithMCPAdminOperation(from, httptest.NewRequest(http.MethodGet, "/api/item/1", nil), http.MethodGet, "/api/item/:id")
+	require.NoError(t, err)
+	require.NoError(t, model.RevokeMCPCredential(t.Context(), admin.Id, credential.ID))
+	w = httptest.NewRecorder()
+	dest.ServeHTTP(w, queued)
+	assert.Equal(t, http.StatusUnauthorized, w.Code)
 }

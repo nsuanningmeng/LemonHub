@@ -88,7 +88,7 @@ export function ProfileSecurityCard({
       ? [
           {
             icon: Plug,
-            title: t('MCP credentials'),
+            title: t('MCP connections'),
             description: t('Choose which tools an AI agent can use'),
             action: () => dialogs.open('mcp'),
             variant: 'default' as const,

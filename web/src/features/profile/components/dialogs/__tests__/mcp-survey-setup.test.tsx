@@ -122,7 +122,7 @@ test.each([
       'Campaign 21 ended'
     )
     expect(
-      screen.queryByRole('button', { name: 'Create MCP credential' })
+      screen.queryByRole('button', { name: 'Create MCP connection' })
     ).not.toBeInTheDocument()
     expect(
       screen.queryByLabelText('Verified records (JSON)')

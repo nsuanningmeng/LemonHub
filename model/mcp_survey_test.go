@@ -34,8 +34,7 @@ func issueSurveyCredential(t *testing.T, owner User, campaignID int) *MCPCredent
 	require.NoError(t, DB.AutoMigrate(&MCPCredential{}))
 	cred := &MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion,
 		Name: "survey", Scopes: MCPToolScopes{mcpGrantScope}, SurveyCampaignID: campaignID}
-	_, err := IssueMCPCredential(t.Context(), cred, []string{mcpGrantScope})
-	require.NoError(t, err)
+	issueMCPTestAccess(t, cred, []string{mcpGrantScope})
 	return cred
 }
 
@@ -297,7 +296,7 @@ func TestMCPSurveyCampaignStopsWithoutChangingExistingEvidence(t *testing.T) {
 				require.NoError(t, err)
 				assert.False(t, active)
 				nextCred := &MCPCredential{Name: "new", OwnerID: admin.Id, OwnerRole: admin.Role, OwnerAuthVersion: admin.AuthVersion, SurveyCampaignID: campaign.ID, Scopes: MCPToolScopes{mcpGrantScope}}
-				_, err = IssueMCPCredential(ctx, nextCred, []string{mcpGrantScope})
+				err = CreateMCPOAuthDelegation(ctx, nextCred, []string{mcpGrantScope})
 				require.ErrorIs(t, err, ErrMCPCampaign)
 				manual = true
 				require.ErrorIs(t, ImportMCPSurveyEvidence(ctx, campaign.ID, admin.Id, admin.AuthVersion, []SurveyEvidenceInput{entry}), ErrSurveyUnavailable)
@@ -342,13 +341,11 @@ func TestMCPSurveyLegacyActivationPreservesPaymentsAndLeavesOldGrantScopeDisable
 	active, err = MCPSurveyCampaignActive(ctx, campaign.ID)
 	require.NoError(t, err)
 	require.True(t, active)
-	old, _, err := ResolveMCPCredential(ctx, secret)
-	require.NoError(t, err)
-	assert.True(t, old.Allows(read))
-	assert.False(t, old.Allows(mcpGrantScope))
-	// Settlement rechecks the stored credential even if the caller has a stale binding.
-	old.SurveyGrantEndsAt = endsAt
-	_, _, _, err = GrantMCPSurveyReward(ctx, old, user.Id, "accepted")
+	_, _, err = ResolveMCPOAuthAccess(ctx, secret, mcpOAuthTestResource)
+	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
+	// No upgrade-time binding grants an old static key access to the ledger.
+	legacy.SurveyGrantEndsAt = endsAt
+	_, _, _, err = GrantMCPSurveyReward(ctx, &legacy, user.Id, "accepted")
 	require.ErrorIs(t, err, ErrSurveyUnavailable)
 	fresh := issueSurveyCredential(t, admin, campaign.ID)
 	result, _, paid, err := GrantMCPSurveyReward(ctx, fresh, user.Id, "accepted")

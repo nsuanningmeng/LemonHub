@@ -295,6 +295,9 @@ func migrateDB() error {
 	if err := prepareUserOAuthBindingsSiteScope(DB); err != nil {
 		return err
 	}
+	if err := prepareMCPOAuthSQLiteColumns(DB); err != nil {
+		return err
+	}
 	if err := migratePerfMetricIdentities(DB); err != nil {
 		return err
 	}
@@ -423,6 +426,9 @@ func migrateDBFast() error {
 		return err
 	}
 	if err := prepareUserOAuthBindingsSiteScope(DB); err != nil {
+		return err
+	}
+	if err := prepareMCPOAuthSQLiteColumns(DB); err != nil {
 		return err
 	}
 	if err := migratePerfMetricIdentities(DB); err != nil {

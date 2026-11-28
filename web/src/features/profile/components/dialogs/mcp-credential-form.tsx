@@ -54,7 +54,7 @@ export type McpCredentialRequest = {
 export function McpCredentialForm(props: {
   campaignId?: number
   tools: string[]
-  onCreate: (request: McpCredentialRequest) => Promise<void>
+  onCreate: (request: McpCredentialRequest) => Promise<boolean>
 }) {
   const { t } = useTranslation()
   const form = useForm<Fields>({
@@ -67,12 +67,13 @@ export function McpCredentialForm(props: {
     mode: 'onChange',
   })
   async function create(fields: Fields) {
-    await props.onCreate({
+    const saved = await props.onCreate({
       name: fields.name,
       scopes: fields.scopes,
       expires_at: Math.floor(Date.now() / 1000) + fields.days * 86400,
       ...(props.campaignId && { survey_campaign_id: props.campaignId }),
     })
+    if (saved) form.reset()
   }
 
   return (
@@ -170,7 +171,7 @@ export function McpCredentialForm(props: {
         type='submit'
         disabled={!form.formState.isValid || form.formState.isSubmitting}
       >
-        {t('Create MCP credential')}
+        {t('Create MCP connection')}
       </Button>
     </form>
   )

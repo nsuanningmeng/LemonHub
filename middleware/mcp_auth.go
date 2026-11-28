@@ -35,18 +35,18 @@ func MCPBrowserAdminSession() gin.HandlerFunc {
 	}
 }
 
-// MCPAuth accepts only dedicated MCP credentials. It does not grant a dashboard
-// session or reuse the relay API key authentication path.
+// MCPAuth accepts short-lived OAuth access tokens scoped to the canonical MCP
+// resource. Access tokens, codes and refresh tokens are never dashboard sessions.
 func MCPAuth() gin.HandlerFunc {
+	proxies := mcpTrustedProxies()
 	return func(c *gin.Context) {
-		if GetRequestSiteId(c) != 0 {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "main_site_required"})
+		cfg, ok := mcpOAuthRequestConfig(c, proxies)
+		if !ok {
 			return
 		}
 		headers := c.Request.Header.Values("Authorization")
 		var secret string
-		// Generated bearer credentials are 52 ASCII bytes. Bound tokenization
-		// before splitting a caller-controlled header into whitespace fields.
+		// Bound tokenization before splitting a caller-controlled header.
 		if len(headers) == 1 && len(headers[0]) <= 128 {
 			parts := strings.Fields(headers[0])
 			if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") {
@@ -54,14 +54,21 @@ func MCPAuth() gin.HandlerFunc {
 			}
 		}
 		lookup, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
-		credential, user, err := model.ResolveMCPCredential(lookup, secret)
+		credential, user, err := model.ResolveMCPOAuthAccess(lookup, secret, cfg.Issuer+"/mcp")
 		cancel()
 		if errors.Is(err, model.ErrMCPCredentialInvalid) {
-			c.Header("WWW-Authenticate", `Bearer realm="MCP"`)
+			challenge := `Bearer resource_metadata="` + cfg.Issuer + `/.well-known/oauth-protected-resource/mcp", scope="mcp"`
+			if len(headers) == 0 {
+				c.Header("WWW-Authenticate", challenge)
+				c.AbortWithStatus(http.StatusUnauthorized)
+				return
+			}
+			c.Header("WWW-Authenticate", challenge+`, error="invalid_token"`)
 			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "invalid_token"})
 			return
 		}
 		if err != nil {
+			c.Header("Retry-After", "1")
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "authentication_unavailable"})
 			return
 		}
@@ -70,9 +77,11 @@ func MCPAuth() gin.HandlerFunc {
 		c.Set("role", user.Role)
 		c.Set("operator_site_id", user.SiteId)
 		c.Set("mcp_credential", credential)
+		// The SDK's loopback guard may see a public Host behind our local TLS
+		// proxy. It was verified against the registered OAuth issuer above.
+		c.Set("mcp_trusted_proxy_host", true)
 		if credential.IsDashboardAPI() {
-			principal := mcpAdminPrincipal{credentialID: credential.ID, ownerID: user.Id, role: user.Role, authVersion: user.AuthVersion}
-			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), mcpAdminPrincipalKey{}, principal))
+			c.Request = c.Request.WithContext(context.WithValue(c.Request.Context(), mcpAdminPrincipalKey{}, credential))
 		}
 		c.Next()
 	}
@@ -81,13 +90,8 @@ func MCPAuth() gin.HandlerFunc {
 type mcpAdminPrincipalKey struct{}
 type mcpAdminOperationKey struct{}
 
-type mcpAdminPrincipal struct {
-	credentialID, ownerID, role int
-	authVersion                 int64
-}
-
 type mcpAdminOperation struct {
-	mcpAdminPrincipal
+	credential                 *model.MCPCredential
 	method, route, path, query string
 }
 
@@ -97,8 +101,8 @@ func WithMCPAdminOperation(from *gin.Context, req *http.Request, method, registe
 	if from == nil || from.Request == nil || req == nil || req.URL == nil || req.Method != method || !strings.HasPrefix(registeredPath, "/api/") {
 		return nil, model.ErrMCPCredentialInvalid
 	}
-	principal, ok := from.Request.Context().Value(mcpAdminPrincipalKey{}).(mcpAdminPrincipal)
-	if !ok || principal.ownerID != from.GetInt("id") || principal.role != from.GetInt("role") ||
+	principal, _ := from.Request.Context().Value(mcpAdminPrincipalKey{}).(*model.MCPCredential)
+	if !principal.IsDashboardAPI() || principal.OwnerID != from.GetInt("id") || principal.OwnerRole != from.GetInt("role") ||
 		from.Request.Context().Value(mcpAdminOperationKey{}) != nil || req.Context().Value(mcpAdminOperationKey{}) != nil {
 		return nil, model.ErrMCPCredentialInvalid
 	}
@@ -107,13 +111,13 @@ func WithMCPAdminOperation(from *gin.Context, req *http.Request, method, registe
 	}
 	value, _ := from.Get("mcp_credential")
 	credential, _ := value.(*model.MCPCredential)
-	if !credential.IsDashboardAPI() || credential.ID != principal.credentialID || credential.OwnerID != principal.ownerID {
+	if credential != principal {
 		return nil, model.ErrMCPCredentialInvalid
 	}
 	if err := model.RevalidateMCPCredential(from.Request.Context(), credential); err != nil {
 		return nil, err
 	}
-	op := mcpAdminOperation{mcpAdminPrincipal: principal, method: method, route: registeredPath, path: req.URL.EscapedPath(), query: req.URL.RawQuery}
+	op := mcpAdminOperation{credential: principal, method: method, route: registeredPath, path: req.URL.EscapedPath(), query: req.URL.RawQuery}
 	return req.WithContext(context.WithValue(req.Context(), mcpAdminOperationKey{}, op)), nil
 }
 
@@ -124,16 +128,17 @@ func authenticateMCPAdminOperation(c *gin.Context, op mcpAdminOperation, minRole
 		GetRequestSiteId(c) != 0 || len(c.Request.Header.Values("Authorization")) != 0 || len(c.Request.Header.Values("Cookie")) != 0 || len(c.Request.Header.Values("X-Security-Proof")) != 0 {
 		return nil, service.AuthIdentity{}, false, service.ErrAuthTokenInvalid
 	}
-	user, err := model.MCPDashboardOwner(c.Request.Context(), op.credentialID, op.ownerID)
+	user, err := model.MCPDashboardOwner(c.Request.Context(), op.credential)
 	if errors.Is(err, model.ErrMCPCredentialInvalid) {
 		return nil, service.AuthIdentity{}, false, service.ErrAuthTokenInvalid
 	}
 	if err != nil {
 		return nil, service.AuthIdentity{}, false, err
 	}
-	if user.Role != op.role || user.AuthVersion != op.authVersion {
+	if user.Role != op.credential.OwnerRole || user.AuthVersion != op.credential.OwnerAuthVersion {
 		return nil, service.AuthIdentity{}, false, service.ErrAuthTokenInvalid
 	}
-	common.SetContextKey(c, constant.ContextKeyMCPAdminCredentialID, op.credentialID)
+	common.SetContextKey(c, constant.ContextKeyMCPAdminCredentialID, op.credential.ID)
+	c.Set("mcp_credential", op.credential)
 	return user, service.AuthIdentity{UserID: user.Id, UserAuthVersion: user.AuthVersion}, false, nil
 }

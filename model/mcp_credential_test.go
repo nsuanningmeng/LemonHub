@@ -28,10 +28,9 @@ func setupMCPCredentialTest(t *testing.T) User {
 func TestMCPCredentialOwnerScopeAndRevocation(t *testing.T) {
 	owner := setupMCPCredentialTest(t)
 	credential := MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "logs", Scopes: MCPToolScopes{"logs_query"}}
-	secret, err := IssueMCPCredential(t.Context(), &credential, []string{"logs_query", "channels_list"})
-	require.NoError(t, err)
+	secret := issueMCPTestAccess(t, &credential, []string{"logs_query", "channels_list"})
 	require.NotEmpty(t, secret)
-	stored, actor, err := ResolveMCPCredential(t.Context(), secret)
+	stored, actor, err := ResolveMCPOAuthAccess(t.Context(), secret, mcpOAuthTestResource)
 	require.NoError(t, err)
 	assert.Equal(t, owner.Id, actor.Id)
 	require.NoError(t, RevalidateMCPCredential(t.Context(), stored))
@@ -54,11 +53,11 @@ func TestMCPCredentialOwnerScopeAndRevocation(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, foreign)
 	require.NoError(t, RevokeMCPCredential(t.Context(), owner.Id+1, credential.ID))
-	_, _, err = ResolveMCPCredential(t.Context(), secret)
+	_, _, err = ResolveMCPOAuthAccess(t.Context(), secret, mcpOAuthTestResource)
 	require.NoError(t, err)
 	require.NoError(t, RevokeMCPCredential(t.Context(), owner.Id, credential.ID))
 	require.ErrorIs(t, RevalidateMCPCredential(t.Context(), stored), ErrMCPCredentialInvalid)
-	_, _, err = ResolveMCPCredential(t.Context(), secret)
+	_, _, err = ResolveMCPOAuthAccess(t.Context(), secret, mcpOAuthTestResource)
 	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
 	require.NoError(t, RevokeMCPCredential(t.Context(), owner.Id, credential.ID))
 }
@@ -68,8 +67,8 @@ func TestMCPCredentialExpiredOrChangedAccountCannotAuthenticate(t *testing.T) {
 		t.Run(change, func(t *testing.T) {
 			owner := setupMCPCredentialTest(t)
 			credential := MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "read", Scopes: MCPToolScopes{"logs_query"}}
-			secret, err := IssueMCPCredential(t.Context(), &credential, []string{"logs_query"})
-			require.NoError(t, err)
+			secret := issueMCPTestAccess(t, &credential, []string{"logs_query"})
+			var err error
 			switch change {
 			case "expired":
 				err = DB.Model(&credential).Update("expires_at", time.Now().Unix()).Error
@@ -89,7 +88,7 @@ func TestMCPCredentialExpiredOrChangedAccountCannotAuthenticate(t *testing.T) {
 			}
 			require.NoError(t, err)
 			require.ErrorIs(t, RevalidateMCPCredential(t.Context(), &credential), ErrMCPCredentialInvalid)
-			_, _, err = ResolveMCPCredential(t.Context(), secret)
+			_, _, err = ResolveMCPOAuthAccess(t.Context(), secret, mcpOAuthTestResource)
 			require.ErrorIs(t, err, ErrMCPCredentialInvalid)
 		})
 	}
@@ -102,27 +101,26 @@ func TestMCPCredentialCannotDelegateUnavailableToolsOrUnboundSurvey(t *testing.T
 	credential := MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "ops"}
 	for _, scopes := range []MCPToolScopes{nil, {"*"}, {read, read}, {"unavailable"}} {
 		credential.Scopes = scopes
-		_, err := IssueMCPCredential(t.Context(), &credential, tools)
+		err := CreateMCPOAuthDelegation(t.Context(), &credential, tools)
 		require.ErrorIs(t, err, ErrMCPScopes)
 	}
 	credential.Scopes = MCPToolScopes{mcpGrantScope}
 	credential.SurveyCampaignID = 1
-	_, err := IssueMCPCredential(t.Context(), &credential, tools)
+	err := CreateMCPOAuthDelegation(t.Context(), &credential, tools)
 	require.ErrorIs(t, err, ErrMCPCampaign)
 
 	require.NoError(t, DB.Model(&owner).Update("role", common.RoleRootUser).Error)
 	credential.OwnerRole = common.RoleRootUser
-	_, err = IssueMCPCredential(t.Context(), &credential, tools)
+	err = CreateMCPOAuthDelegation(t.Context(), &credential, tools)
 	require.ErrorIs(t, err, ErrMCPCampaign)
 	campaign := MCPSurveyCampaign{CampaignKey: "alpha", Title: "Alpha", QuotaUnits: 2, CreatedBy: owner.Id, EndsAt: common.GetTimestamp() + 3600}
 	require.NoError(t, DB.Create(&campaign).Error)
 	credential.SurveyCampaignID = 0
-	_, err = IssueMCPCredential(t.Context(), &credential, tools)
+	err = CreateMCPOAuthDelegation(t.Context(), &credential, tools)
 	require.ErrorIs(t, err, ErrMCPCampaign)
 	credential.SurveyCampaignID = campaign.ID
-	secret, err := IssueMCPCredential(t.Context(), &credential, tools)
-	require.NoError(t, err)
-	stored, _, err := ResolveMCPCredential(t.Context(), secret)
+	secret := issueMCPTestAccess(t, &credential, tools)
+	stored, _, err := ResolveMCPOAuthAccess(t.Context(), secret, mcpOAuthTestResource)
 	require.NoError(t, err)
 	assert.Equal(t, campaign.ID, stored.SurveyCampaignID)
 }
@@ -160,20 +158,21 @@ func TestMCPDashboardScopeIsExclusiveAtIssueAndUse(t *testing.T) {
 	owner := setupMCPCredentialTest(t)
 	tools := []string{MCPDashboardAPIScope, "logs_query"}
 	credential := MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "legacy", Scopes: tools}
-	_, err := IssueMCPCredential(t.Context(), &credential, tools)
+	err := CreateMCPOAuthDelegation(t.Context(), &credential, tools)
 	require.ErrorIs(t, err, ErrMCPScopes)
 	credential.Scopes = MCPToolScopes{MCPDashboardAPIScope}
-	secret, err := IssueMCPCredential(t.Context(), &credential, tools)
-	require.NoError(t, err)
-	current, err := MCPDashboardOwner(t.Context(), credential.ID, owner.Id)
+	secret := issueMCPTestAccess(t, &credential, tools)
+	current, err := MCPDashboardOwner(t.Context(), &credential)
 	require.NoError(t, err)
 	assert.Equal(t, owner.Id, current.Id)
-	_, err = MCPDashboardOwner(t.Context(), credential.ID, owner.Id+1)
+	foreign := credential
+	foreign.OwnerID++
+	_, err = MCPDashboardOwner(t.Context(), &foreign)
 	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
 	require.NoError(t, DB.Model(&credential).Update("scopes", MCPToolScopes(tools)).Error)
-	_, _, err = ResolveMCPCredential(t.Context(), secret)
+	_, _, err = ResolveMCPOAuthAccess(t.Context(), secret, mcpOAuthTestResource)
 	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
-	_, err = MCPDashboardOwner(t.Context(), credential.ID, owner.Id)
+	_, err = MCPDashboardOwner(t.Context(), &credential)
 	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
 }
 
@@ -199,4 +198,36 @@ func TestDashboardPATLookupAndRotationDoNotTraceSecretsInDebugMode(t *testing.T)
 	require.NotNil(t, found)
 	assert.Equal(t, user.Id, found.Id)
 	assert.NotContains(t, output.String(), fakePAT)
+}
+
+func TestMCPOAuthSQLiteUpgradeKeepsLegacyDelegationsAndUniqueTokenDigests(t *testing.T) {
+	db := setupModelSafetyDB(t)
+	const legacy = "CREATE TABLE mcp_credentials (" +
+		"id integer PRIMARY KEY, owner_id integer NOT NULL, name varchar(80) NOT NULL, scopes text NOT NULL, " +
+		"survey_campaign_id integer NOT NULL, survey_grant_ends_at bigint, created_at integer, expires_at bigint NOT NULL, " +
+		"secret_hash char(64) UNIQUE NOT NULL, owner_role integer NOT NULL, owner_auth_version bigint NOT NULL)"
+	require.NoError(t, db.Exec(legacy).Error)
+	now := common.GetTimestamp()
+	for _, name := range []string{"ops-a", "ops-b"} {
+		require.NoError(t, db.Exec("INSERT INTO mcp_credentials (owner_id,name,scopes,survey_campaign_id,expires_at,secret_hash,owner_role,owner_auth_version) VALUES (?,?,?,?,?,?,?,?)",
+			1, name, `["logs_query"]`, 0, now+600, mcpOAuthDigest(name), common.RoleAdminUser, 1).Error)
+	}
+	for range 2 {
+		require.NoError(t, prepareMCPOAuthSQLiteColumns(db))
+		require.NoError(t, db.AutoMigrate(&MCPCredential{}))
+	}
+	rows, err := ListMCPCredentials(t.Context(), 1)
+	require.NoError(t, err)
+	require.Len(t, rows, 2)
+	assert.Equal(t, "ops-b", rows[0].Name)
+	assert.Equal(t, MCPToolScopes{"logs_query"}, rows[0].Scopes)
+	assert.False(t, rows[0].OAuthEnabled)
+	assert.False(t, rows[1].OAuthEnabled)
+	for _, column := range []string{"oauth_access_hash", "oauth_family_hash", "oauth_code_hash"} {
+		t.Run(column, func(t *testing.T) {
+			digest := mcpOAuthDigest("duplicate")
+			require.NoError(t, db.Model(&rows[0]).UpdateColumn(column, digest).Error)
+			require.Error(t, db.Model(&rows[1]).UpdateColumn(column, digest).Error)
+		})
+	}
 }

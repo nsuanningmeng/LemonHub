@@ -1,0 +1,58 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+import { useQuery } from '@tanstack/react-query'
+
+import { api } from '@/lib/api'
+
+export type McpConnection = {
+  id: number
+  name: string
+  oauth_enabled: boolean
+  scopes: string[]
+  expires_at: number
+  survey_campaign_id?: number
+}
+
+type ConnectionList = {
+  credentials: McpConnection[]
+  available_tools: string[]
+  oauth_client_id?: string
+  oauth_resource?: string
+}
+
+export function useMcpConnections(ownerId: number, enabled = true) {
+  return useQuery({
+    queryKey: ['mcp-credentials', ownerId],
+    enabled,
+    queryFn: async ({ signal }) => {
+      const { data } = await api.get<{
+        success: boolean
+        data?: ConnectionList
+      }>('/api/mcp-credentials/', {
+        signal,
+        disableDuplicate: true,
+      })
+      if (!data.success || !data.data) {
+        throw new Error('MCP connections unavailable')
+      }
+      return data.data
+    },
+    retry: false,
+  })
+}

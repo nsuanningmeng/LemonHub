@@ -191,13 +191,17 @@ func main() {
 	// Pure resolver — sets request context only, never blocks.
 	server.Use(middleware.SiteResolver())
 
+	// Consent can only load the shipped dashboard bundles, including when a
+	// deployment serves its optional analytics script from the same origin.
+	consentIndexPage := indexPage
 	InjectUmamiAnalytics()
 	InjectGoogleAnalytics()
 
 	// 设置路由
 	router.SetRouter(server, router.WebAssets{
-		BuildFS:   buildFS,
-		IndexPage: indexPage,
+		BuildFS:          buildFS,
+		IndexPage:        indexPage,
+		ConsentIndexPage: consentIndexPage,
 	})
 	var port = os.Getenv("PORT")
 	if port == "" {

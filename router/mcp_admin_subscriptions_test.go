@@ -18,7 +18,10 @@ import (
 
 func TestMCPAdminSubscriptionUsesLiveDashboardAuthorization(t *testing.T) {
 	engine := setupLoginOriginRouter(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.SubscriptionPlan{}))
+	server := httptest.NewTLSServer(engine)
+	configureMCPOAuth(t, server.URL)
+	t.Cleanup(server.Close)
+	require.NoError(t, model.DB.AutoMigrate(&model.AuthFlow{}, &model.MCPCredential{}, &model.SubscriptionPlan{}))
 	pay := operation_setting.GetPaymentSetting()
 	originalConfirmed, originalVersion := pay.ComplianceConfirmed, pay.ComplianceTermsVersion
 	pay.ComplianceConfirmed, pay.ComplianceTermsVersion = true, operation_setting.CurrentComplianceTermsVersion
@@ -30,12 +33,10 @@ func TestMCPAdminSubscriptionUsesLiveDashboardAuthorization(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	creds := model.MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "subscription operations", Scopes: []string{"dashboard_admin_api"}}
-	secret, err := model.IssueMCPCredential(ctx, &creds, []string{"dashboard_admin_api"})
-	require.NoError(t, err)
-	server := httptest.NewServer(engine)
-	defer server.Close()
+	require.NoError(t, model.CreateMCPOAuthDelegation(ctx, &creds, creds.Scopes))
+	access := exchangeMCPTestDelegation(t, &creds, owner, server.URL).AccessToken
 	client := mcp.NewClient(&mcp.Implementation{Name: "ops", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: mcpBearerTransport{secret}}}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: mcpBearerTransport{access, server.Client().Transport}}}, nil)
 	require.NoError(t, err)
 	defer session.Close()
 	tools, err := session.ListTools(ctx, nil)
@@ -97,7 +98,7 @@ func TestMCPAdminSubscriptionUsesLiveDashboardAuthorization(t *testing.T) {
 	var audit model.Log
 	require.NoError(t, model.LOG_DB.Where("content = ?", "MCP dashboard_admin_api").Order("id DESC").First(&audit).Error)
 	assert.Contains(t, audit.Other, "subscription_plan_set_status")
-	assert.NotContains(t, audit.Other, secret)
+	assert.NotContains(t, audit.Other, access)
 	fresh := readRevision()
 	pay.ComplianceConfirmed = false
 	denied := setStatus(`{"enabled":true}`, fresh)

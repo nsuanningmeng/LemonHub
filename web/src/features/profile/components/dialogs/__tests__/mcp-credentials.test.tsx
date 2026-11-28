@@ -45,6 +45,7 @@ const credential = {
   id: 32,
   name: 'Support',
   scopes: ['ticket_detail'],
+  oauth_enabled: true,
   expires_at: 2000000000,
 }
 function listed(
@@ -56,6 +57,8 @@ function listed(
     data: {
       credentials,
       available_tools: tools,
+      oauth_resource: 'https://main.example/mcp',
+      oauth_client_id: 'grok-ops',
     },
   })
 }
@@ -85,23 +88,21 @@ function renderManager(canManageSurveys = false) {
   return client
 }
 
-test('issues only selected tools and clears the one-time token when the dialog is dismissed', async () => {
+test('creates a named connection with only the selected tools and shows the configured OAuth resource and client ID', async () => {
   vi.spyOn(api, 'get')
     .mockResolvedValueOnce(listed())
     .mockResolvedValue(listed([credential]))
-  const issued = 'mcp_fixture_secret'
   const post = vi
     .spyOn(api, 'post')
-    .mockResolvedValue(
-      response({ success: true, data: { credential, secret: issued } })
-    )
+    .mockResolvedValue(response({ success: true, data: { credential } }))
   const user = userEvent.setup()
-  const client = renderManager()
+  renderManager()
   expect(await screen.findByLabelText('MCP server URL')).toHaveValue(
-    new URL('/mcp', window.location.origin).href
+    'https://main.example/mcp'
   )
+  expect(screen.getByLabelText('OAuth Client ID')).toHaveValue('grok-ops')
   await user.type(await screen.findByLabelText('Name'), credential.name)
-  const create = screen.getByRole('button', { name: 'Create MCP credential' })
+  const create = screen.getByRole('button', { name: 'Create MCP connection' })
   expect(create).toBeDisabled()
   await user.click(screen.getByRole('checkbox', { name: /ticket_detail/ }))
   await user.click(create)
@@ -110,20 +111,9 @@ test('issues only selected tools and clears the one-time token when the dialog i
     scopes: credential.scopes,
     expires_at: expect.any(Number),
   })
-  expect(await screen.findByLabelText('MCP bearer token')).toHaveValue(issued)
   expect(await screen.findByText(credential.name)).toBeVisible()
-  expect(
-    JSON.stringify(
-      client
-        .getQueryCache()
-        .getAll()
-        .map((item) => item.state.data)
-    )
-  ).not.toContain(issued)
-  await user.keyboard('{Escape}')
-  await user.click(await screen.findByRole('button', { name: 'Manage' }))
-  expect(await screen.findByRole('button', { name: 'Revoke' })).toBeVisible()
-  expect(screen.queryByDisplayValue(issued)).not.toBeInTheDocument()
+  await waitFor(() => expect(screen.getByLabelText('Name')).toHaveValue(''))
+  expect(screen.queryByLabelText('MCP bearer token')).not.toBeInTheDocument()
 })
 
 test('changing language updates available and issued tool names while preserving their protocol IDs', async () => {
@@ -203,7 +193,7 @@ test('a root can explicitly issue a campaign credential and then return to ordin
   await user.type(await screen.findByLabelText('Name'), 'Seasonal support')
   await user.click(screen.getByRole('checkbox', { name: /ticket_detail/ }))
   await user.click(
-    screen.getByRole('button', { name: 'Create MCP credential' })
+    screen.getByRole('button', { name: 'Create MCP connection' })
   )
   expect(post).toHaveBeenCalledWith('/api/mcp-credentials/', {
     name: 'Seasonal support',
@@ -217,7 +207,7 @@ test('a root can explicitly issue a campaign credential and then return to ordin
   await user.type(screen.getByLabelText('Name'), 'Ops')
   await user.click(screen.getByRole('checkbox', { name: /ticket_detail/ }))
   await user.click(
-    screen.getByRole('button', { name: 'Create MCP credential' })
+    screen.getByRole('button', { name: 'Create MCP connection' })
   )
   expect(post.mock.lastCall).toEqual([
     '/api/mcp-credentials/',
@@ -256,7 +246,7 @@ test('revoking requires confirmation and removes the credential after success', 
   await waitFor(() =>
     expect(screen.queryByText(credential.name)).not.toBeInTheDocument()
   )
-  expect(await screen.findByText('No MCP credentials')).toBeVisible()
+  expect(await screen.findByText('No MCP connections')).toBeVisible()
 })
 
 test('extended dashboard access and individual tools replace one another when selected', async () => {
@@ -271,7 +261,7 @@ test('extended dashboard access and individual tools replace one another when se
     name: /Extended dashboard API access/,
   })
   const ticket = screen.getByRole('checkbox', { name: /ticket_detail/ })
-  const create = screen.getByRole('button', { name: 'Create MCP credential' })
+  const create = screen.getByRole('button', { name: 'Create MCP connection' })
 
   expect(extended).not.toBeChecked()
   expect(extended).toHaveAccessibleDescription(/read and change site data/)
@@ -296,12 +286,7 @@ test('extended dashboard access and individual tools replace one another when se
 })
 
 test('extended dashboard access is hidden when the server offers only scoped tools', async () => {
-  vi.spyOn(api, 'get').mockResolvedValue(
-    response({
-      success: true,
-      data: { credentials: [], available_tools: ['ticket_detail'] },
-    })
-  )
+  vi.spyOn(api, 'get').mockResolvedValue(listed([], ['ticket_detail']))
   renderManager()
   expect(
     await screen.findByRole('checkbox', { name: /ticket_detail/ })
@@ -311,4 +296,25 @@ test('extended dashboard access is hidden when the server offers only scoped too
       name: /Extended dashboard API access/,
     })
   ).not.toBeInTheDocument()
+})
+
+test('legacy tokens can still be revoked when OAuth has not been configured', async () => {
+  vi.spyOn(api, 'get').mockResolvedValue(
+    response({
+      success: true,
+      data: {
+        credentials: [{ ...credential, oauth_enabled: false }],
+        available_tools: [],
+      },
+    })
+  )
+  renderManager()
+  expect(await screen.findByText('Legacy token disabled')).toBeVisible()
+  expect(
+    screen.getByText('OAuth client registration is not configured.')
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('button', { name: 'Create MCP connection' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('button', { name: 'Revoke' })).toBeEnabled()
 })

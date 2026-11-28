@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"database/sql/driver"
-	"encoding/hex"
 	"errors"
 	"slices"
 	"strings"
@@ -66,6 +65,46 @@ type MCPCredential struct {
 	SecretHash        string `json:"-" gorm:"type:char(64);uniqueIndex;not null"`
 	OwnerRole         int    `json:"-" gorm:"not null"`
 	OwnerAuthVersion  int64  `json:"-" gorm:"type:bigint;not null"`
+	// A NULL marker on upgraded legacy rows cannot authorize an OAuth client.
+	OAuthEnabled         bool    `json:"oauth_enabled" gorm:"column:oauth_enabled"`
+	OAuthDelegationHash  string  `json:"-" gorm:"column:oauth_delegation_hash;type:char(64)"`
+	OAuthClientID        string  `json:"-" gorm:"column:oauth_client_id;type:varchar(255)"`
+	OAuthRedirectURI     string  `json:"-" gorm:"column:oauth_redirect_uri;type:text"`
+	OAuthResource        string  `json:"-" gorm:"column:oauth_resource;type:text"`
+	OAuthCodeHash        *string `json:"-" gorm:"column:oauth_code_hash;type:char(64);uniqueIndex"`
+	OAuthCodeChallenge   string  `json:"-" gorm:"column:oauth_code_challenge;type:varchar(43)"`
+	OAuthCodeExpiresAt   int64   `json:"-" gorm:"column:oauth_code_expires_at;type:bigint"`
+	OAuthCodeUsed        bool    `json:"-" gorm:"column:oauth_code_used"`
+	OAuthFamilyHash      *string `json:"-" gorm:"column:oauth_family_hash;type:char(64);uniqueIndex"`
+	OAuthRefreshHash     string  `json:"-" gorm:"column:oauth_refresh_hash;type:varchar(64)"`
+	OAuthAccessHash      *string `json:"-" gorm:"column:oauth_access_hash;type:char(64);uniqueIndex"`
+	OAuthAccessExpiresAt int64   `json:"-" gorm:"column:oauth_access_expires_at;type:bigint"`
+	accessProof          string  // Set only by successful OAuth access token resolution.
+}
+
+// SQLite cannot ADD COLUMN with an inline UNIQUE clause. Add the nullable
+// digest columns and their indexes separately before AutoMigrate inspects them.
+func prepareMCPOAuthSQLiteColumns(db *gorm.DB) error {
+	if !common.UsingMainDatabase(common.DatabaseTypeSQLite) || !db.Migrator().HasTable(&MCPCredential{}) {
+		return nil
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		for _, digest := range []struct{ column, field string }{
+			{"oauth_code_hash", "OAuthCodeHash"}, {"oauth_family_hash", "OAuthFamilyHash"}, {"oauth_access_hash", "OAuthAccessHash"},
+		} {
+			if !tx.Migrator().HasColumn(&MCPCredential{}, digest.column) {
+				if err := tx.Exec("ALTER TABLE mcp_credentials ADD COLUMN `" + digest.column + "` char(64)").Error; err != nil {
+					return err
+				}
+			}
+			if !tx.Migrator().HasIndex(&MCPCredential{}, digest.field) {
+				if err := tx.Migrator().CreateIndex(&MCPCredential{}, digest.field); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func (credential *MCPCredential) Allows(name string) bool {
@@ -120,9 +159,24 @@ func mcpOwner(db *gorm.DB, id, role int, version int64) (*UserBase, error) {
 	return user.ToBaseUser(), nil
 }
 
-// ValidateMCPBrowserSession checks the committed session and operator after the
-// management request body has been read. Dashboard authentication also checks
-// its revocation fences, while its account and session snapshots may be cached.
+// A sign-out can publish a deny fence before its SQL transaction commits.
+// This cache read can deny authorization; approval always requires a live DB row.
+func checkMCPBrowserSessionFence(ctx context.Context, sid string) error {
+	if !common.RedisEnabled {
+		return nil
+	}
+	status, err := common.RDB.HMGet(ctx, userSessionCacheKey(sid), "Status").Result()
+	if err != nil {
+		return err
+	}
+	if len(status) != 1 || (status[0] != nil && status[0] != UserSessionStatusActive) {
+		return ErrMCPCredentialInvalid
+	}
+	return nil
+}
+
+// ValidateMCPBrowserSession checks the committed session and its revocation
+// fences after the management request body has been read.
 func ValidateMCPBrowserSession(ctx context.Context, id, role int, version int64, sid string, sessionVersion int64) error {
 	if sid == "" || sessionVersion <= 0 {
 		return ErrMCPCredentialInvalid
@@ -131,47 +185,59 @@ func ValidateMCPBrowserSession(ctx context.Context, id, role int, version int64,
 	liveSession := db.Model(&UserSession{}).Select("user_id").
 		Where("sid = ? AND user_id = ? AND version = ? AND user_auth_version = ?", sid, id, sessionVersion, version).
 		Where("status = ? AND revoked_at = 0 AND expires_at > ?", UserSessionStatusActive, time.Now().Unix())
-	_, err := mcpOwner(db.Where("id IN (?)", liveSession), id, role, version)
-	return err
+	if _, err := mcpOwner(db.Where("id IN (?)", liveSession), id, role, version); err != nil {
+		return err
+	}
+	return checkMCPBrowserSessionFence(ctx, sid)
 }
 
-func IssueMCPCredential(ctx context.Context, credential *MCPCredential, available []string) (string, error) {
+func CreateMCPOAuthDelegation(ctx context.Context, credential *MCPCredential, available []string) error {
+	if credential == nil {
+		return ErrMCPCredentialInvalid
+	}
+	// Only delegation inputs may seed a new row. Tokens and approval state
+	// are exclusively populated by a successfully committed OAuth exchange.
+	*credential = MCPCredential{
+		OwnerID: credential.OwnerID, OwnerRole: credential.OwnerRole, OwnerAuthVersion: credential.OwnerAuthVersion,
+		Name: strings.TrimSpace(credential.Name), Scopes: credential.Scopes,
+		SurveyCampaignID: credential.SurveyCampaignID, ExpiresAt: credential.ExpiresAt,
+	}
 	now := time.Now().Unix()
-	credential.Name = strings.TrimSpace(credential.Name)
 	if credential.Name == "" || utf8.RuneCountInString(credential.Name) > 80 || strings.IndexFunc(credential.Name, unicode.IsControl) >= 0 {
-		return "", ErrMCPName
+		return ErrMCPName
 	}
 	if credential.ExpiresAt == 0 {
 		credential.ExpiresAt = now + 30*mcpDaySeconds
 	}
 	if credential.ExpiresAt <= now || credential.ExpiresAt > now+90*mcpDaySeconds {
-		return "", ErrMCPExpiry
+		return ErrMCPExpiry
 	}
 	if len(credential.Scopes) == 0 || len(credential.Scopes) > len(available) {
-		return "", ErrMCPScopes
+		return ErrMCPScopes
 	}
 	if credential.Allows(MCPDashboardAPIScope) && !credential.IsDashboardAPI() {
-		return "", ErrMCPScopes
+		return ErrMCPScopes
 	}
 	for i, scope := range credential.Scopes {
 		if !slices.Contains(available, scope) || slices.Contains(credential.Scopes[:i], scope) {
-			return "", ErrMCPScopes
+			return ErrMCPScopes
 		}
 	}
 
 	canGrant := slices.Contains(credential.Scopes, mcpGrantScope)
 	if (canGrant && (credential.OwnerRole != common.RoleRootUser || credential.SurveyCampaignID <= 0)) || (!canGrant && credential.SurveyCampaignID != 0) {
-		return "", ErrMCPCampaign
+		return ErrMCPCampaign
 	}
 
 	random, err := common.GenerateRandomCharsKey(mcpSecretLength)
 	if err != nil {
-		return "", err
+		return err
 	}
-	secret := mcpSecretPrefix + random
-	credential.SecretHash = hex.EncodeToString(common.Sha256Raw([]byte(secret)))
-	credential.SurveyGrantEndsAt = 0
-	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	// For OAuth rows secret_hash is a server-only random MAC key for refresh
+	// replay detection. It is never an access token or returned to the client.
+	credential.SecretHash = mcpOAuthDigest(random)
+	credential.OAuthEnabled = true
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := mcpOwner(lockForUpdate(tx), credential.OwnerID, credential.OwnerRole, credential.OwnerAuthVersion); err != nil {
 			return err
 		}
@@ -190,7 +256,7 @@ func IssueMCPCredential(ctx context.Context, credential *MCPCredential, availabl
 			return err
 		}
 		var count int64
-		if err := tx.Model(&MCPCredential{}).Where("owner_id = ?", credential.OwnerID).Count(&count).Error; err != nil {
+		if err := tx.Model(&MCPCredential{}).Where("owner_id = ? AND oauth_enabled = ?", credential.OwnerID, true).Count(&count).Error; err != nil {
 			return err
 		}
 		if count >= mcpMaxOwnerKeys {
@@ -204,82 +270,22 @@ func IssueMCPCredential(ctx context.Context, credential *MCPCredential, availabl
 		}
 		return nil
 	})
-	if err != nil {
-		return "", err
-	}
-	return secret, nil
 }
 
-func ResolveMCPCredential(ctx context.Context, secret string) (*MCPCredential, *UserBase, error) {
-	if len(secret) != len(mcpSecretPrefix)+mcpSecretLength || !strings.HasPrefix(secret, mcpSecretPrefix) {
-		return nil, nil, ErrMCPCredentialInvalid
-	}
-	return resolveMCPCredentialHash(ctx, hex.EncodeToString(common.Sha256Raw([]byte(secret))))
-}
-
-// RevalidateMCPCredential catches changes between HTTP authentication and tool
-// dispatch, including revocation while the client was sending the request.
-func RevalidateMCPCredential(ctx context.Context, credential *MCPCredential) error {
-	if credential == nil || credential.ID <= 0 {
-		return ErrMCPCredentialInvalid
-	}
-	current, _, err := resolveMCPCredentialHash(ctx, credential.SecretHash)
-	if err != nil {
-		return err
-	}
-	if current.ID != credential.ID || current.OwnerID != credential.OwnerID || current.OwnerRole != credential.OwnerRole ||
-		current.OwnerAuthVersion != credential.OwnerAuthVersion || current.SurveyCampaignID != credential.SurveyCampaignID ||
-		current.SurveyGrantEndsAt != credential.SurveyGrantEndsAt || !slices.Equal(current.Scopes, credential.Scopes) {
-		return ErrMCPCredentialInvalid
-	}
-	return nil
-}
-
-func resolveMCPCredentialHash(ctx context.Context, hash string) (*MCPCredential, *UserBase, error) {
-	var credential MCPCredential
-	db := DB.WithContext(ctx)
-	// Unknown bearer tokens are expected on a public authentication endpoint.
-	// A lookup miss must not produce a GORM "record not found" error log.
-	lookup := db.Where("secret_hash = ? AND expires_at > ?", hash, time.Now().Unix()).Limit(1).Find(&credential)
-	if lookup.Error != nil {
-		return nil, nil, lookup.Error
-	}
-	if lookup.RowsAffected == 0 {
-		return nil, nil, ErrMCPCredentialInvalid
-	}
-	if credential.Allows(MCPDashboardAPIScope) && !credential.IsDashboardAPI() {
-		return nil, nil, ErrMCPCredentialInvalid
-	}
-	user, err := mcpOwner(db, credential.OwnerID, credential.OwnerRole, credential.OwnerAuthVersion)
-	if err != nil {
-		return nil, nil, err
-	}
-	return &credential, user, nil
-}
-
-// MCPDashboardOwner resolves an internal operation by its credential and owner
-// IDs. A delegate carries neither the raw bearer nor its database hash.
-func MCPDashboardOwner(ctx context.Context, credentialID, ownerID int) (*UserBase, error) {
-	db := DB.WithContext(ctx)
-	var credential MCPCredential
-	err := db.Omit("secret_hash").Where("id = ? AND owner_id = ? AND expires_at > ?", credentialID, ownerID, time.Now().Unix()).Take(&credential).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) || (err == nil && !credential.IsDashboardAPI()) {
+// MCPDashboardOwner revalidates the originating OAuth access proof; IDs alone
+// do not authorize an in-process dashboard operation.
+func MCPDashboardOwner(ctx context.Context, cred *MCPCredential) (*UserBase, error) {
+	if cred == nil || !cred.IsDashboardAPI() {
 		return nil, ErrMCPCredentialInvalid
 	}
+	if err := RevalidateMCPCredential(ctx, cred); err != nil {
+		return nil, err
+	}
+	user, err := GetUserCache(cred.OwnerID)
 	if err != nil {
 		return nil, err
 	}
-	owner, err := mcpOwner(db, ownerID, credential.OwnerRole, credential.OwnerAuthVersion)
-	if err != nil {
-		return nil, err
-	}
-	// Populate the same dashboard fields as the normal session and PAT paths,
-	// including the cache-authoritative wallet and user settings.
-	user, err := GetUserCache(ownerID)
-	if err != nil {
-		return nil, err
-	}
-	if user.AuthVersion != owner.AuthVersion || user.Role != owner.Role || user.Status != owner.Status || user.SiteId != owner.SiteId {
+	if user.AuthVersion != cred.OwnerAuthVersion || user.Role != cred.OwnerRole || user.Status != common.UserStatusEnabled || user.SiteId != 0 {
 		return nil, ErrMCPCredentialInvalid
 	}
 	return user, nil
@@ -287,7 +293,7 @@ func MCPDashboardOwner(ctx context.Context, credentialID, ownerID int) (*UserBas
 
 func ListMCPCredentials(ctx context.Context, ownerID int) ([]MCPCredential, error) {
 	credentials := []MCPCredential{}
-	err := DB.WithContext(ctx).Omit("secret_hash").Where("owner_id = ? AND expires_at > ?", ownerID, time.Now().Unix()).
+	err := DB.WithContext(ctx).Select("id", "owner_id", "name", "scopes", "survey_campaign_id", "oauth_enabled", "created_at", "expires_at").Where("owner_id = ? AND expires_at > ?", ownerID, time.Now().Unix()).
 		Order("id DESC").Find(&credentials).Error
 	return credentials, err
 }

@@ -16,9 +16,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
@@ -26,6 +27,10 @@ import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import {
+  useMcpConnections,
+  type McpConnection,
+} from '@/features/profile/hooks/use-mcp-connections'
 import { toIntlLocale } from '@/i18n/languages'
 import { api } from '@/lib/api'
 
@@ -37,19 +42,6 @@ import {
 import { McpSurveySetup } from './mcp-survey-setup'
 import { McpToolLabel } from './mcp-tool-label'
 
-type Credential = {
-  id: number
-  name: string
-  scopes: string[]
-  expires_at: number
-  survey_campaign_id?: number
-}
-
-type CredentialList = {
-  credentials: Credential[]
-  available_tools: string[]
-}
-
 export function McpCredentialsDialog(props: {
   ownerId: number
   canManageSurveys: boolean
@@ -57,40 +49,29 @@ export function McpCredentialsDialog(props: {
 }) {
   const { t, i18n } = useTranslation()
   const client = useQueryClient()
-  const queryKey = ['mcp-credentials', props.ownerId]
   const issuing = useRef(false)
-  const [secret, setSecret] = useState('')
   const [activityMode, setActivityMode] = useState(false)
-  const [target, setTarget] = useState<Credential>()
+  const [target, setTarget] = useState<McpConnection>()
   const [revoking, setRevoking] = useState(false)
-  const query = useQuery({
-    queryKey,
-    queryFn: async ({ signal }): Promise<CredentialList> => {
-      const { data } = await api.get('/api/mcp-credentials/', {
-        signal,
-        disableDuplicate: true,
-      })
-      if (!data.success || !data.data) throw new Error(t('Failed to load'))
-      return data.data
-    },
-    retry: false,
-  })
+  const query = useMcpConnections(props.ownerId)
   const showActivities = props.canManageSurveys && activityMode
-  const endpoint = new URL('/mcp', window.location.origin).href
-  const refresh = () => client.invalidateQueries({ queryKey })
+  const endpoint = query.data?.oauth_resource
+  const clientId = query.data?.oauth_client_id
+  const configured = !!(endpoint && clientId)
+  const refresh = () =>
+    client.invalidateQueries({ queryKey: ['mcp-credentials', props.ownerId] })
 
   async function create(request: McpCredentialRequest) {
-    if (issuing.current) return
+    if (issuing.current || !configured) return false
     issuing.current = true
     try {
-      // Keep the one-time bearer token out of the query and mutation caches.
       const { data } = await api.post('/api/mcp-credentials/', request)
-      if (data.success) {
-        setSecret(data.data.secret)
-        void refresh()
-      }
+      if (!data.success) return false
+      toast.success(t('Connection created.'))
+      await refresh()
+      return true
     } catch {
-      // The shared HTTP client displays the server's error and the form stays open.
+      return false
     } finally {
       issuing.current = false
     }
@@ -118,42 +99,34 @@ export function McpCredentialsDialog(props: {
         onOpenChange={(open) => {
           if (!open && !issuing.current) props.onClose()
         }}
-        title={t('MCP credentials')}
+        title={t('MCP connections')}
         description={t(
-          'Connect using Streamable HTTP and send the token in the Authorization header as Bearer <token>.'
+          'Create a connection with the tools your agent needs, then enter the server URL and client ID in its OAuth settings.'
         )}
         bodyClassName='space-y-5'
       >
-        <div className='space-y-1.5'>
-          <Label htmlFor='mcp-endpoint'>{t('MCP server URL')}</Label>
-          <div className='flex items-center gap-2'>
-            <Input id='mcp-endpoint' readOnly value={endpoint} />
-            <CopyButton value={endpoint} aria-label={t('Copy URL')} />
-          </div>
-        </div>
-        {secret && (
-          <div className='space-y-2 rounded-lg border p-3'>
-            <Label htmlFor='mcp-secret'>{t('MCP bearer token')}</Label>
-            <div className='flex items-center gap-2'>
-              <Input
-                id='mcp-secret'
-                readOnly
-                type='password'
-                autoComplete='off'
-                spellCheck={false}
-                value={secret}
-              />
-              <CopyButton value={secret} aria-label={t('Copy token')} />
+        {configured && (
+          <>
+            <div className='space-y-1.5'>
+              <Label htmlFor='mcp-endpoint'>{t('MCP server URL')}</Label>
+              <div className='flex items-center gap-2'>
+                <Input id='mcp-endpoint' readOnly value={endpoint} />
+                <CopyButton value={endpoint} aria-label={t('Copy URL')} />
+              </div>
             </div>
-            <p className='text-muted-foreground text-xs'>
-              {t(
-                "Save this token now. You won't be able to view it again after closing this dialog."
-              )}
-            </p>
-            <Button variant='outline' size='sm' onClick={() => setSecret('')}>
-              {t('Done')}
-            </Button>
-          </div>
+            <div className='space-y-1.5'>
+              <Label htmlFor='mcp-client-id'>{t('OAuth Client ID')}</Label>
+              <div className='flex items-center gap-2'>
+                <Input id='mcp-client-id' readOnly value={clientId} />
+                <CopyButton value={clientId} aria-label={t('Copy client ID')} />
+              </div>
+            </div>
+          </>
+        )}
+        {query.isSuccess && !configured && (
+          <p role='status'>
+            {t('OAuth client registration is not configured.')}
+          </p>
         )}
         {query.isPending && <p role='status'>{t('Loading...')}</p>}
         {query.isError && (
@@ -170,13 +143,13 @@ export function McpCredentialsDialog(props: {
         )}
         {query.isSuccess && (
           <>
-            {!secret && !showActivities && (
+            {configured && !showActivities && (
               <McpCredentialForm
                 tools={query.data.available_tools}
                 onCreate={create}
               />
             )}
-            {!secret && props.canManageSurveys && (
+            {props.canManageSurveys && (
               <Button
                 variant='outline'
                 size='sm'
@@ -187,17 +160,17 @@ export function McpCredentialsDialog(props: {
                 {showActivities ? t('Back') : t('Temporary activities')}
               </Button>
             )}
-            {!secret && showActivities && (
+            {showActivities && (
               <McpSurveySetup
                 tools={query.data.available_tools}
-                onCreate={create}
+                onCreate={configured ? create : undefined}
               />
             )}
             <section className='space-y-2'>
-              <h3 className='text-sm font-medium'>{t('Issued credentials')}</h3>
+              <h3 className='text-sm font-medium'>{t('OAuth connections')}</h3>
               {query.data.credentials.length === 0 && (
                 <p className='text-muted-foreground text-sm'>
-                  {t('No MCP credentials')}
+                  {t('No MCP connections')}
                 </p>
               )}
               {query.data.credentials.map((credential) => (
@@ -207,6 +180,9 @@ export function McpCredentialsDialog(props: {
                 >
                   <div className='min-w-0 space-y-1 text-sm'>
                     <p className='font-medium break-words'>{credential.name}</p>
+                    {!credential.oauth_enabled && (
+                      <p>{t('Legacy token disabled')}</p>
+                    )}
                     <p className='text-muted-foreground'>
                       {t('Expires at {{time}}', {
                         time: new Date(
@@ -255,7 +231,7 @@ export function McpCredentialsDialog(props: {
         onOpenChange={(open) => {
           if (!open && !revoking) setTarget(undefined)
         }}
-        title={t('Revoke MCP credential?')}
+        title={t('Revoke MCP connection?')}
         desc={t('Agents using {{name}} will lose access immediately.', {
           name: target?.name,
         })}

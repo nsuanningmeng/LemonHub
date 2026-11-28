@@ -57,11 +57,31 @@ func TestMCPBrowserAdminSessionRequiresLiveMainSiteDashboardIdentity(t *testing.
 	}
 }
 
+func configureTestMCPOAuth(t *testing.T) common.MCPOAuthConfig {
+	t.Helper()
+	prevSecure, prevTrusted, prevSecret := common.SessionCookieSecure, common.SessionCookieTrustedURLs, common.SessionSecret
+	common.SessionCookieSecure = true
+	common.SessionCookieTrustedURLs = []string{"https://issuer.example"}
+	common.SessionSecret = strings.Repeat("x", 32)
+	t.Cleanup(func() {
+		common.SessionCookieSecure, common.SessionCookieTrustedURLs, common.SessionSecret = prevSecure, prevTrusted, prevSecret
+	})
+	t.Setenv("MCP_OAUTH_ISSUER", "https://issuer.example")
+	t.Setenv("MCP_OAUTH_CLIENT_ID", "operations")
+	t.Setenv("MCP_OAUTH_REDIRECT_URI", "https://client.example/callback")
+	t.Setenv("MCP_OAUTH_CLIENT_SECRET", "")
+	cfg, ok := common.GetMCPOAuthConfig()
+	require.True(t, ok)
+	return cfg
+}
+
 func TestMCPAuthRejectsOtherCredentialSources(t *testing.T) {
+	cfg := configureTestMCPOAuth(t)
+	challenge := `Bearer resource_metadata="https://issuer.example/.well-known/oauth-protected-resource/mcp", scope="mcp"`
 	engine := gin.New()
 	engine.POST("/mcp", MCPAuth(), func(c *gin.Context) { c.Status(http.StatusNoContent) })
-	for _, header := range [][]string{nil, {"a-dashboard-pat"}, {"Bearer an-llm-api-key"}, {"Basic mcp_key"}, {"Bearer a", "Bearer b"}} {
-		req := httptest.NewRequest(http.MethodPost, "/mcp?access_token=query-token", nil)
+	for _, header := range [][]string{nil, {"a-dashboard-pat"}, {"Bearer an-llm-api-key"}, {"Bearer mcp_" + strings.Repeat("x", 48)}, {"Bearer mcp_rt_" + strings.Repeat("x", 48)}, {"Basic mcp_key"}, {"Bearer a", "Bearer b"}} {
+		req := httptest.NewRequest(http.MethodPost, cfg.Issuer+"/mcp?access_token=query-token", nil)
 		req.AddCookie(&http.Cookie{Name: "session", Value: "dashboard-session"})
 		req.Header.Set("X-Api-Key", "relay-key")
 		for _, value := range header {
@@ -70,7 +90,12 @@ func TestMCPAuthRejectsOtherCredentialSources(t *testing.T) {
 		w := httptest.NewRecorder()
 		engine.ServeHTTP(w, req)
 		assert.Equal(t, http.StatusUnauthorized, w.Code)
-		assert.NotEmpty(t, w.Header().Get("WWW-Authenticate"))
+		expected := challenge
+		if len(header) > 0 {
+			expected += `, error="invalid_token"`
+		}
+		assert.Equal(t, expected, w.Header().Get("WWW-Authenticate"))
+		assert.NotContains(t, w.Body.String(), "query-token")
 	}
 }
 
@@ -97,7 +122,7 @@ func TestMCPMainSiteCredentialsCannotBeUsedOnResolvedSubsite(t *testing.T) {
 }
 
 func TestMCPBearerDeniedByDashboardAndRelayAuthentication(t *testing.T) {
-	fake := "mcp_" + strings.Repeat("x", 48)
+	fake := "mcp_at_" + strings.Repeat("x", 48)
 	for _, tc := range []struct {
 		name   string
 		guard  gin.HandlerFunc

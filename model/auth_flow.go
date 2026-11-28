@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/go-sql-driver/mysql"
 
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
@@ -142,6 +143,17 @@ func ClaimExternalAuthAssertionWithTx(tx *gorm.DB, purpose, assertion string, ex
 		Purpose:    purpose,
 		ExpiresAt:  expiresAt,
 		ConsumedAt: &now,
+	}
+	// With clientFoundRows enabled, MySQL reports a no-op duplicate update
+	// as one affected row. A unique insert distinguishes a spent assertion on
+	// every supported MySQL connection configuration.
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		err := tx.Create(&flow).Error
+		var duplicate *mysql.MySQLError
+		if errors.As(err, &duplicate) && duplicate.Number == 1062 {
+			return ErrAuthFlowConsumed
+		}
+		return err
 	}
 	result := tx.Clauses(clause.OnConflict{
 		Columns:   []clause.Column{{Name: "token_hash"}},

@@ -5,9 +5,7 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
-	"os"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
@@ -27,6 +25,7 @@ const mcpValidatedClientIPKey = "mcp_validated_client_ip"
 var (
 	mcpBotRates   = mcpRateLimits{namespace: "mcp", perSecond: 20, burst: 32, ipMinute: 240, ownerMinute: 120}
 	mcpAdminRates = mcpRateLimits{namespace: "mcp-admin", perSecond: 4, burst: 8, ipMinute: 120, ownerMinute: 60}
+	mcpOAuthRates = mcpRateLimits{namespace: "mcp-oauth", perSecond: 8, burst: 16, ipMinute: 120}
 )
 
 type mcpRateEvent struct {
@@ -85,15 +84,13 @@ func MCPIPRateLimit() gin.HandlerFunc         { return mcpBotRates.ipLimit() }
 func MCPOwnerRateLimit() gin.HandlerFunc      { return mcpBotRates.ownerLimit() }
 func MCPAdminIPRateLimit() gin.HandlerFunc    { return mcpAdminRates.ipLimit() }
 func MCPAdminOwnerRateLimit() gin.HandlerFunc { return mcpAdminRates.ownerLimit() }
+func MCPOAuthIPRateLimit() gin.HandlerFunc    { return mcpOAuthRates.ipLimit() }
 
 // Count by canonical IP, honoring forwarded addresses only from a proxy that
 // the operator explicitly configured. The site-wide compatibility defaults
 // trust whole private networks, which is too broad for this privileged API.
 func (limits mcpRateLimits) ipLimit() gin.HandlerFunc {
-	var trusted []*net.IPNet
-	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
-		trusted, _ = trustedProxyNetworks(raw)
-	}
+	trusted := mcpTrustedProxies()
 	return limits.middleware(limits.ipMinute, rate.NewLimiter(rate.Limit(limits.perSecond), limits.burst), func(c *gin.Context) (string, int) {
 		peer, err := netip.ParseAddr(c.RemoteIP())
 		if err != nil {

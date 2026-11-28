@@ -4,7 +4,6 @@ import (
 	"mime"
 	"net"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -17,12 +16,7 @@ import (
 // only match an explicitly configured origin, never an arbitrary Host or
 // Forwarded header. No CORS or cookie-based authentication is installed.
 func MCPTransportGuard() gin.HandlerFunc {
-	var trustedTLSProxies []*net.IPNet
-	if raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES")); raw != "" {
-		// Invalid configuration cannot enable forwarding (the main server also
-		// rejects invalid TRUSTED_PROXIES during startup).
-		trustedTLSProxies, _ = trustedProxyNetworks(raw)
-	}
+	trustedTLSProxies := mcpTrustedProxies()
 	return func(c *gin.Context) {
 		c.Header("X-Content-Type-Options", "nosniff")
 		if c.Request.Method != http.MethodPost {
@@ -76,57 +70,85 @@ func MCPTransportGuard() gin.HandlerFunc {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
-		// A TLS reverse proxy may connect to a loopback listener while
-		// preserving the public Host. Only an explicitly configured HTTPS
-		// origin can authorize this host for the SDK loopback check.
-		for _, trusted := range common.SessionCookieTrustedURLs {
-			u, err := url.Parse(trusted)
-			if err == nil && u.Scheme == "https" {
-				hostOrigin, err := common.NormalizeOrigin("https://" + c.Request.Host)
-				if err == nil && hostOrigin == trusted {
-					c.Set("mcp_trusted_proxy_host", true)
-					break
-				}
-			}
-		}
 		c.Next()
 	}
+}
+
+func mcpTrustedProxies() []*net.IPNet {
+	raw := strings.TrimSpace(os.Getenv("TRUSTED_PROXIES"))
+	if raw == "" {
+		return nil
+	}
+	// Fail closed even when used outside the normal startup validation.
+	proxies, _ := trustedProxyNetworks(raw)
+	return proxies
+}
+
+// MCPOAuthTransportGuard applies to metadata, authorization, consent and token
+// endpoints. Cross-site top-level navigation is normal for OAuth authorization.
+// The consent handler additionally requires an explicit same-origin approval.
+func MCPOAuthTransportGuard() gin.HandlerFunc {
+	proxies := mcpTrustedProxies()
+	return func(c *gin.Context) {
+		c.Header("Referrer-Policy", "no-referrer")
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Content-Security-Policy", "frame-ancestors 'none'")
+		if _, ok := mcpOAuthRequestConfig(c, proxies); ok {
+			c.Next()
+		}
+	}
+}
+
+// Bind the displayed authorization server, the metadata and the resource
+// audience to the configured public origin. A request Host or a forwarded
+// header alone must never select an issuer.
+func mcpOAuthRequestConfig(c *gin.Context, proxies []*net.IPNet) (common.MCPOAuthConfig, bool) {
+	var unavailable common.MCPOAuthConfig
+	if GetRequestSiteId(c) != 0 {
+		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "main_site_required"})
+		return unavailable, false
+	}
+	cfg, ok := common.GetMCPOAuthConfig()
+	if !ok {
+		c.Header("Retry-After", "60")
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})
+		return unavailable, false
+	}
+	req := c.Request
+	if len(req.Host) > 512 || strings.HasSuffix(req.Host, ":") || strings.ContainsAny(req.Host, "/?#@\\ ") ||
+		!mcpSecureTransport(req, proxies) {
+		c.AbortWithStatus(http.StatusForbidden)
+		return unavailable, false
+	}
+	origin, err := common.NormalizeOrigin("https://" + req.Host)
+	if err != nil || origin != cfg.Issuer {
+		c.AbortWithStatus(http.StatusForbidden)
+		return unavailable, false
+	}
+	return cfg, true
 }
 
 // Accept forwarded HTTPS only from the actual TCP peer, matching a startup
 // snapshot of the explicitly configured proxy networks. ClientIP may contain a
 // forwarded address and must never establish transport security.
 func mcpSecureTransport(req *http.Request, proxies []*net.IPNet) bool {
-	if req.TLS != nil {
-		return true
+	proto := req.Header.Values("X-Forwarded-Proto")
+	if len(proto) > 1 || len(proto) == 1 && !strings.EqualFold(proto[0], "https") {
+		return false
 	}
-	addr, _, err := net.SplitHostPort(req.RemoteAddr)
+	host, _, err := net.SplitHostPort(req.RemoteAddr)
 	if err != nil {
 		return false
 	}
-	peer := net.ParseIP(addr)
+	peer := net.ParseIP(host)
 	if peer == nil {
 		return false
 	}
-	proto := req.Header.Values("X-Forwarded-Proto")
-	if len(proto) != 0 {
-		return len(proto) == 1 && strings.EqualFold(proto[0], "https") &&
-			slices.ContainsFunc(proxies, func(n *net.IPNet) bool { return n.Contains(peer) })
+	if slices.ContainsFunc(proxies, func(n *net.IPNet) bool { return n.Contains(peer) }) {
+		// The backend TLS connection authenticates only this hop. Require the
+		// trusted proxy to confirm HTTPS on the client-facing hop as well.
+		return len(proto) == 1
 	}
-	if !peer.IsLoopback() {
-		return false
-	}
-	// Local development only, never a declared forwarded HTTP request.
-	for _, key := range []string{"Forwarded", "X-Forwarded-For", "X-Forwarded-Host", "X-Real-Ip"} {
-		if len(req.Header.Values(key)) != 0 {
-			return false
-		}
-	}
-	host := req.Host
-	if h, _, err := net.SplitHostPort(host); err == nil {
-		host = h
-	} else if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
-		host = host[1 : len(host)-1]
-	}
-	return strings.EqualFold(host, "localhost") || net.ParseIP(host).IsLoopback()
+	return req.TLS != nil
 }

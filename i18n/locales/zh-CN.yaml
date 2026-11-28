@@ -26,6 +26,7 @@ common.batch_too_many: "批量请求数量过多，最多 {{.Max}} 条"
 
 # MCP management messages
 mcp.admin_session_required: "请使用主站管理员账号登录后管理 MCP 凭据。"
+mcp.oauth_not_configured: "尚未配置 OAuth 客户端注册信息。"
 mcp.survey_inactive: "此活动未开放。"
 mcp.survey_deadline_required: "请设置活动结束时间。"
 mcp.survey_conflict: "活动信息或问卷提交记录与已有记录冲突。"

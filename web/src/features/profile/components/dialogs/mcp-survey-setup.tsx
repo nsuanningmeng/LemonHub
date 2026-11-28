@@ -47,7 +47,7 @@ const campaign = z.object({
 
 export function McpSurveySetup(props: {
   tools: string[]
-  onCreate: (request: McpCredentialRequest) => Promise<void>
+  onCreate?: (request: McpCredentialRequest) => Promise<boolean>
 }) {
   const { t } = useTranslation()
   const [campaignId, setCampaignId] = useState<number>()
@@ -128,11 +128,13 @@ export function McpSurveySetup(props: {
             {t('Change campaign')}
           </Button>
           <SurveyEvidenceForm campaignId={campaignId} />
-          <McpCredentialForm
-            tools={props.tools}
-            campaignId={campaignId}
-            onCreate={props.onCreate}
-          />
+          {props.onCreate && (
+            <McpCredentialForm
+              tools={props.tools}
+              campaignId={campaignId}
+              onCreate={props.onCreate}
+            />
+          )}
           <Button
             variant='destructive'
             size='sm'

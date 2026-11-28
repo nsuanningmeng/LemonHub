@@ -1,13 +1,29 @@
 # LemonHub 运营 MCP
 
-仅主站启用的管理员和站长可以从「个人设置 → 安全 → MCP 凭据」创建有名称、有效期和工具范围的凭证。可按日常工作分别给客服 Bot 和渠道运维 Bot 授权。
+主站管理员和站长可以在「个人设置 → 安全 → MCP 连接」为运营 Bot 选择工具、有效期和临时活动。Grok 使用 OAuth 授权码流程，管理员在 LemonHub 的网页上确认授权。
 
-## 连接 Grok Bot
+## 登记 Grok 连接器
 
-1. 登录主站管理员账号，在个人设置中勾选 Bot 需要的工具并创建凭证。权限列表同时显示当前语言的名称和供 Bot 调用的工具 ID，例如“查看渠道状态”对应 `channel_list`。密钥只显示一次。默认有效期 30 天，最长 90 天，每个账号最多持有 64 个未过期凭证。
-2. 在 Grok Bot 桌面端打开 **Connect apps → Add a custom connector → Remote HTTPS**，填入主站的 `https://你的域名/mcp`。
-3. 在连接器的 HTTP Headers 添加 `Authorization`，值为 `Bearer <刚创建的凭证>`。把凭证保存在连接器的凭证配置中。先用 `tools/list` 核对实际可用范围。
-4. 轮换时先给连接器换上新凭证，验证后在 LemonHub 撤销旧凭证。撤销阻止后续调用；已提交的业务变更仍然有效。
+在应用容器的环境变量中配置以下各项。使用 Docker Compose 时，项目的 `.env` 用于变量替换，还需在应用服务的 `environment` 中传入这些变量。多实例必须使用相同配置。
+
+| 环境变量 | 填写方式 |
+| --- | --- |
+| `MCP_OAUTH_ISSUER` | 主站对外的 HTTPS 来源，例如 `https://gateway.example`。不含路径或查询参数。 |
+| `MCP_OAUTH_CLIENT_ID` | 为运营连接器指定的公开标识，例如 `grok-ops`。Grok 和 LemonHub 两边填写同一个值。 |
+| `MCP_OAUTH_REDIRECT_URI` | Grok 连接器提供的完整 HTTPS 回调地址。逐字符匹配，包括路径、末尾斜杠和固定查询参数。仅登记经过核实的地址。 |
+| `MCP_OAUTH_CLIENT_SECRET` | 如果 Grok 能安全保存客户端密钥，生成至少 32 个字符的随机密钥，分别存入两端凭据设置。作为公开客户端连接时两边均留空。两种配置都使用 PKCE S256。 |
+| `SESSION_COOKIE_SECURE`、`SESSION_COOKIE_TRUSTED_URL` | 前者设为 `true`，后者的可信 HTTPS 来源须包含签发地址。保留站点原有的其他可信来源。 |
+| `SESSION_SECRET` | 所有实例共用、持久化的高强度随机密钥，至少 32 个字符，例如使用 `openssl rand -hex 32` 在服务器生成。已披露的值应在启用连接前轮换。 |
+
+首次登记前，从 Grok 的连接器配置或授权流程中核对它实际提交的 `redirect_uri`。如果界面没有显示，可从浏览器地址栏的授权请求中仅提取该字段并核实归属。只需记录回调地址，整个授权链接含有本次登录参数。如果客户端需要先发现服务器才能显示授权请求，可先在服务器登记自己主站下专用的占位地址，例如 `https://gateway.example/mcp-callback-unconfigured`。首次尝试会因回调不匹配返回 400，此时可在地址栏读取客户端提交的回调。核实后替换为真实地址、重新创建容器并从 Grok 重新发起连接。当前支持一个预登记客户端及一个精确的 HTTPS 回调地址。若客户端只提供动态回环端口或自定义协议回调，需要单独适配。
+
+## 连接或重新连接 Grok Bot
+
+1. 升级前备份主库，将旧实例从 MCP 流量中移出。历史手工 Bearer 密钥在新版失效。管理员可在连接列表撤销历史记录，回退到旧镜像前尤其要核对，旧镜像仍可能接受未撤销的旧密钥。原有余额、工单、订阅和活动回执继续保存在原表中。
+2. 登录主站管理员账号，创建一个具名的 OAuth 连接，选择 Bot 需要的工具和截止日期。例如只验收渠道查询时，先选「查看渠道状态」(`channel_list`)。默认有效期 30 天，最长 90 天。每个账号最多保留 64 个未过期的 OAuth 连接。
+3. 在 Grok 的 **Connect apps → Add a custom connector → Remote HTTPS** 填入 `https://你的域名/mcp`，使用 OAuth，填写同一 Client ID 和已配置的 Client Secret。编辑旧连接器时，删除以前手工添加的 `Authorization` 请求头。
+4. 发起连接，浏览器将打开主站。核对站点域名、客户端、回调地址和工具明细，选择刚创建的连接并授权。第一次使用 `tools/list` 确认可见工具，再做一次只读查询。Grok 负责交换及续期；Bot 提示词里只写工具使用要求。
+5. 在 LemonHub 的连接列表撤销可停止后续调用。重新授权同一记录会替换该记录原有令牌，两个需要独立运行的连接器应使用各自的记录。连接到期后需要重新建立授权。变更客户端 ID、回调地址、客户端密钥或站点会话密钥后，原授权也需要重新确认。
 
 Grok 的连接器由同一 Grok 账号下的 Bot 共享。LemonHub 按连接凭证、所属管理员的当前身份和工具范围鉴权，审计记录也以凭据 ID 标识连接。仅新建一个 Bot 名称不能隔离后台权限。如果同账号的其他 Bot 不应拥有运营权限，请把运营连接器放在独立的 Grok 账号中。[Grok Bot 连接器说明](https://docs.x.ai/grok-bot/computer-and-apps)
 
@@ -25,7 +41,7 @@ Grok 的连接器由同一 Grok 账号下的 Bot 共享。LemonHub 按连接凭�
 
 ## 扩展后台管理
 
-需要管理模型目录、供应商、预填分组、订阅、分站状态或系统任务时，可单独签发「扩展后台 API（高权限）」凭据。它使用同一个 `/mcp` 地址和同一种 Bearer 头，无需提供管理员个人令牌。此凭据单独提供 `dashboard_admin_api` 工具，与前述逐项勾选的运营工具互斥。
+需要管理模型目录、供应商、预填分组、订阅、分站状态或系统任务时，可单独签发「扩展后台 API（高权限）」凭据。连接器使用同一个 `/mcp` 地址，在 OAuth 确认页面选择这项授权。此凭据单独提供 `dashboard_admin_api` 工具，与前述逐项勾选的运营工具互斥。
 
 1. 使用 `{"action":"list","filter":"subscription_plan"}` 列出当前账号可访问的套餐操作。目录返回参数说明和 `requires_revision`。可用 `offset`、`limit` 翻页。
 2. 使用 `{"action":"call","operation":"subscription_plan_list"}` 读取套餐及其 `revision`。下架套餐 42 时，使用 `{"action":"call","operation":"subscription_plan_set_status","path_params":"{\"id\":\"42\"}","body":"{\"enabled\":false}","base_revision":"<刚读到的 revision>"}`。`path_params`、`query`、`body` 均为 JSON 字符串，`base_revision` 是同级参数。
@@ -36,14 +52,14 @@ Grok 的连接器由同一 Grok 账号下的 Bot 共享。LemonHub 按连接凭�
 
 ## 临时活动
 
-主站站长可在「MCP 凭据 → 临时活动」按需配置一次活动。例如，某次问卷需要发放固定额度时，可按以下步骤办理。
+主站站长可在「MCP 连接 → 临时活动」按需配置一次活动。例如，某次问卷需要发放固定额度时，可按以下步骤办理。
 
 1. 从问卷平台取得可信的完成记录，将每个提交编号对应到已核实的主站账号 ID。先标记活动中已手动加过额度的人。同一活动中的每个账号和每份提交各只能兑现一次。
 2. 创建活动，填写截止时间和固定额度。`quota_units` 是**钱包内部整数单位**。如站点按美元显示，且 1 美元配置为 500,000 内部单位，显示金额 50 美元对应 25,000,000 内部单位。按站点实际配置确定“50 额度”的含义。
 3. 导入已核验的映射。站长也可用主站登录会话调用以下 JSON 接口。
    - `POST /api/mcp/survey-campaigns`，传入 `campaign_key`、`title`、`quota_units` 和以 Unix 秒表示的未来截止时间 `ends_at`。记录返回的活动 ID。
    - `POST /api/mcp/survey-campaigns/<活动ID>/evidence`，例如 `{"entries":[{"user_id":42,"submission_id":"form-001","previously_credited":false}]}`。每批最多 200 条；已手工发放的记录显式填 `true`。
-4. 在该活动内为 Bot 签发凭证，表单自动绑定活动 ID 和发奖权限 `survey_reward_grant`。处理截图工单时可一并勾选 `ticket_list`、`ticket_detail`、`ticket_attachment_read`、`ticket_reply` 和 `ticket_close`。Bot 用账号 ID 与提交编号申领。加款和领取状态同时提交，邮件和工单重复申请返回同一笔结果。先确认到账，再回复和关单。
+4. 在该活动内为 Bot 创建连接并完成 OAuth 授权，表单自动绑定活动 ID 和发奖权限 `survey_reward_grant`。处理截图工单时可一并勾选 `ticket_list`、`ticket_detail`、`ticket_attachment_read`、`ticket_reply` 和 `ticket_close`。Bot 用账号 ID 与提交编号申领。加款和领取状态同时提交，邮件和工单重复申请返回同一笔结果。先确认到账，再回复和关单。
 5. 客服邮箱通过 Bot 的邮箱连接器接入。奖励已入账、邮件发送和工单关闭属于不同系统的操作。遇到超时，用同一活动、账户和提交编号核对领取回执，再核对邮件线程或工单最新状态，接续未完成的步骤。LemonHub MCP 负责站内操作；邮件收件、原线程回复、Bot 的定时任务以及问卷平台的数据导出或同步，均由各自系统配置。只有截图、无法对应可信完成记录的申请应补充凭据。
 6. 到期自动结束，也可在临时活动中提前结束，或向 `POST /api/mcp/survey-campaigns/<活动ID>/end` 提交 `{}`。此后 MCP 停止列出和执行发奖工具，已入账的余额、领取回执和凭据上的日常权限保留。重复提交原创建请求不会重开已结束的活动。
 
@@ -51,7 +67,8 @@ Grok 的连接器由同一 Grok 账号下的 Bot 共享。LemonHub 按连接凭�
 
 ## 部署与审计
 
-- 在公网入口启用 HTTPS。反向代理转发 POST、Authorization、Content-Type、Accept 和 MCP 协议头。若代理终止 TLS，将代理地址或网段加入 `TRUSTED_PROXIES`，由代理覆盖设置 `X-Forwarded-Proto: https`。直接 HTTP 仅供回环地址上的本地开发使用。请勿在代理日志中记录 Authorization 或凭证创建响应。
+- 在公网入口启用 HTTPS。反向代理转发 POST、Authorization、Content-Type、Accept 和 MCP 协议头。若使用代理，将应用直接相连的可信代理地址或网段加入 `TRUSTED_PROXIES`。受信任的代理须覆盖设置唯一的 `X-Forwarded-Proto`，保留真实访客协议及主站 Host。即使代理使用 TLS 回源也须传递正确的原始协议。OAuth 签发地址和 MCP 资源都要求 HTTPS。在 CDN 和反向代理中，让 MCP、OAuth、授权确认页及相关 API 遵守 no-store，关闭授权查询串、Cookie、Authorization、令牌表单、响应正文及回调 Location 的日志采集。
+- 未提供令牌的 MCP POST 返回 HTTP 401 和带有资源元数据地址的 `WWW-Authenticate`。客户端通过 `/.well-known/oauth-protected-resource/mcp` 和 `/.well-known/oauth-authorization-server` 发现 `/mcp/oauth/authorize` 和 `/mcp/oauth/token`。授权请求携带资源完整 URL 和 S256 挑战。授权码最多可用 5 分钟，访问令牌最多 15 分钟。刷新会轮换访问及刷新令牌，复用已使用的有效刷新令牌会撤销该连接的整组令牌。连接器应串行刷新。
 - 单节点和多节点都使用无状态 Streamable HTTP；POST 返回 JSON。每个请求限一个 JSON-RPC 消息，最大 64 KiB。协议 GET/DELETE 返回 405。查询串、压缩请求体及不受信任的浏览器 Origin 会被拒绝。
 - Grok 这样的服务端客户端通常不发送浏览器 Origin。部署在回环地址的反向代理后，若代理保留公网 Host，请用现有 `SESSION_COOKIE_SECURE=true` 和 `SESSION_COOKIE_TRUSTED_URL=https://你的域名` 明确主站来源。只信任受控入口。
 - Bot 入口每实例持续放行 20 个有效请求/秒，突发最多 32 个。来源 IP 每分钟 240 次，每个账号跨凭据每分钟 120 次。每实例最多 16 个请求进入处理，鉴权后最多同时处理 8 个，每个管理员最多占 2 个。凭据及问卷管理入口另有 4 个并发名额，持续 4 次/秒，突发 8 次，每 IP 每分钟 120 次、每账号每分钟 60 次。

@@ -13,24 +13,30 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/modelcontextprotocol/go-sdk/auth"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/modelcontextprotocol/go-sdk/oauthex"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 type mcpBearerTransport struct {
-	secret string
+	token     string
+	transport http.RoundTripper
 }
 
 func (rt mcpBearerTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 	req := r.Clone(r.Context())
-	req.Header.Set("Authorization", "Bearer "+rt.secret)
-	return http.DefaultTransport.RoundTrip(req)
+	req.Header.Set("Authorization", "Bearer "+rt.token)
+	return rt.transport.RoundTrip(req)
 }
 
 func TestMCPRemoteCredentialLifecycle(t *testing.T) {
 	engine := setupLoginOriginRouter(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.Channel{}))
+	server := httptest.NewTLSServer(engine)
+	configureMCPOAuth(t, server.URL)
+	t.Cleanup(server.Close)
+	require.NoError(t, model.DB.AutoMigrate(&model.AuthFlow{}, &model.MCPCredential{}, &model.Channel{}))
 	owner := model.User{Username: "mcp-site-owner", Status: common.UserStatusEnabled, Role: common.RoleRootUser, AuthVersion: 1, AffCode: "mcp-owner"}
 	owner.SetAccessToken("mcp-router-personal-token")
 	require.NoError(t, model.DB.Create(&owner).Error)
@@ -38,7 +44,7 @@ func TestMCPRemoteCredentialLifecycle(t *testing.T) {
 	bundle, err := service.CreateLoginSession(owner.Id, "password", "127.0.0.1", "router test")
 	require.NoError(t, err)
 	panel := func(method, path, token, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r := httptest.NewRequest(method, server.URL+path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Authorization", "Bearer "+token)
 		w := httptest.NewRecorder()
@@ -53,24 +59,33 @@ func TestMCPRemoteCredentialLifecycle(t *testing.T) {
 	var issue struct {
 		Success bool
 		Data    struct {
-			Secret     string
 			Credential model.MCPCredential
 		}
 	}
 	require.NoError(t, common.Unmarshal(w.Body.Bytes(), &issue))
 	require.True(t, issue.Success)
-	require.NotEmpty(t, issue.Data.Secret)
+	require.Positive(t, issue.Data.Credential.ID)
+	assert.NotContains(t, w.Body.String(), `"secret"`)
 	assert.Contains(t, w.Header().Get("Cache-Control"), "no-store")
 	w = panel("GET", path, bundle.AccessToken, "")
-	assert.NotContains(t, w.Body.String(), issue.Data.Secret)
+	assert.NotContains(t, w.Body.String(), `"secret"`)
 	assert.Contains(t, w.Body.String(), "channel_list")
-	require.Equal(t, http.StatusUnauthorized, panel("GET", path, issue.Data.Secret, "").Code)
-	server := httptest.NewServer(engine)
-	defer server.Close()
+	handler, err := auth.NewAuthorizationCodeHandler(&auth.AuthorizationCodeHandlerConfig{
+		Client:              server.Client(),
+		PreregisteredClient: &oauthex.ClientCredentials{Issuer: server.URL, ClientID: mcpTestClientID},
+		RedirectURL:         mcpTestCallback,
+		RequestRefreshToken: true,
+		AuthorizationCodeFetcher: func(ctx context.Context, args *auth.AuthorizationArgs) (*auth.AuthorizationResult, error) {
+			callback := approveMCPBrowserGrant(t, engine, args.URL, bundle.AccessToken, issue.Data.Credential.ID)
+			params := callback.Query()
+			return &auth.AuthorizationResult{Code: params.Get("code"), State: params.Get("state"), Iss: params.Get("iss")}, nil
+		},
+	})
+	require.NoError(t, err)
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	client := mcp.NewClient(&mcp.Implementation{Name: "integration-test", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: mcpBearerTransport{issue.Data.Secret}}}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: server.Client(), OAuthHandler: handler}, nil)
 	require.NoError(t, err)
 	defer session.Close()
 	list, err := session.ListTools(ctx, nil)
@@ -94,13 +109,24 @@ func TestMCPRemoteCredentialLifecycle(t *testing.T) {
 	var log model.Log
 	require.NoError(t, model.LOG_DB.Where("content = ?", "MCP channel_list").First(&log).Error)
 	assert.Contains(t, log.Other, "credential_id")
-	assert.NotContains(t, log.Other, issue.Data.Secret)
+	tokenSource, err := handler.TokenSource(ctx)
+	require.NoError(t, err)
+	require.NotNil(t, tokenSource)
+	tokens, err := tokenSource.Token()
+	require.NoError(t, err)
+	require.NotEmpty(t, tokens.AccessToken)
+	require.NotEmpty(t, tokens.RefreshToken)
+	assert.NotContains(t, log.Other, tokens.AccessToken)
+	assert.NotContains(t, log.Other, tokens.RefreshToken)
+	require.Equal(t, http.StatusUnauthorized, panel("GET", path, tokens.AccessToken, "").Code)
 	require.Equal(t, http.StatusOK, panel("DELETE", path+strconv.Itoa(issue.Data.Credential.ID), bundle.AccessToken, "").Code)
-	_, err = session.ListTools(ctx, nil)
-	require.Error(t, err)
+	revoked := panel("POST", "/mcp", tokens.AccessToken, `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+	require.Equal(t, http.StatusUnauthorized, revoked.Code)
+	assert.Contains(t, revoked.Header().Get("WWW-Authenticate"), server.URL+"/.well-known/oauth-protected-resource/mcp")
 }
 
 func TestMCPTransportBoundary(t *testing.T) {
+	configureMCPOAuth(t, "https://main.example")
 	previousRedis := common.RedisEnabled
 	common.RedisEnabled = false
 	t.Cleanup(func() { common.RedisEnabled = previousRedis })
@@ -133,7 +159,10 @@ func TestMCPTransportBoundary(t *testing.T) {
 
 func TestMCPActivityToolsRequireAnActiveBoundCredential(t *testing.T) {
 	engine := setupLoginOriginRouter(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.MCPSurveyCampaign{}))
+	server := httptest.NewTLSServer(engine)
+	configureMCPOAuth(t, server.URL)
+	t.Cleanup(server.Close)
+	require.NoError(t, model.DB.AutoMigrate(&model.AuthFlow{}, &model.MCPCredential{}, &model.MCPSurveyCampaign{}))
 	owner := model.User{Username: "activity-owner", AffCode: "activity-owner", Status: common.UserStatusEnabled, Role: common.RoleRootUser, AuthVersion: 1}
 	require.NoError(t, model.DB.Create(&owner).Error)
 	ctx := t.Context()
@@ -142,7 +171,7 @@ func TestMCPActivityToolsRequireAnActiveBoundCredential(t *testing.T) {
 	campaign, err := model.CreateMCPSurveyCampaign(ctx, owner.Id, owner.AuthVersion, "temporary", "Temporary activity", 5, time.Now().Add(time.Hour).Unix())
 	require.NoError(t, err)
 	panel := func(method, path, body string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(method, path, strings.NewReader(body))
+		r := httptest.NewRequest(method, server.URL+path, strings.NewReader(body))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Authorization", "Bearer "+bundle.AccessToken)
 		w := httptest.NewRecorder()
@@ -168,14 +197,13 @@ func TestMCPActivityToolsRequireAnActiveBoundCredential(t *testing.T) {
 	issued := panel("POST", path, body)
 	require.Equal(t, http.StatusOK, issued.Code)
 	var result struct {
-		Data struct{ Secret string }
+		Data struct{ Credential model.MCPCredential }
 	}
 	require.NoError(t, common.Unmarshal(issued.Body.Bytes(), &result))
-	require.NotEmpty(t, result.Data.Secret)
-	server := httptest.NewServer(engine)
-	defer server.Close()
+	require.Positive(t, result.Data.Credential.ID)
+	access := exchangeMCPTestDelegation(t, &result.Data.Credential, owner, server.URL).AccessToken
 	client := mcp.NewClient(&mcp.Implementation{Name: "temporary bot", Version: "1"}, nil)
-	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: mcpBearerTransport{result.Data.Secret}}}, nil)
+	session, err := client.Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL + "/mcp", HTTPClient: &http.Client{Transport: mcpBearerTransport{access, server.Client().Transport}}}, nil)
 	require.NoError(t, err)
 	defer session.Close()
 	active, err := session.ListTools(ctx, nil)

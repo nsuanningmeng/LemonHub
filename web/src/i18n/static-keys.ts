@@ -131,6 +131,7 @@ export const STATIC_I18N_KEYS = [
   'Cleaned ticket data (tickets: {{deleted_tickets}}, messages: {{deleted_messages}}, files: {{deleted_files}}, attachment records: {{deleted_rows}}, failed files: {{failed_files}})',
   'Recorded affiliate cash payout for inviter {{inviter_id}} (quota: {{amount}}, payout: {{payout_id}})',
   'Issued MCP credential {{credential_id}}',
+  'Authorized OAuth access to MCP connection {{credential_id}}',
   'Requested revocation of MCP credential {{credential_id}}',
   'Configured survey campaign {{campaign_id}} with {{quota_units}} wallet units per user',
   'Imported survey evidence for campaign {{campaign_id}} (total records {{entries}})',

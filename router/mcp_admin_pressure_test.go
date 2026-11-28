@@ -15,17 +15,19 @@ import (
 
 func TestMCPPricingRebuildPressureRejectsBeforeMutating(t *testing.T) {
 	dest := setupLoginOriginRouter(t)
-	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}))
+	configureMCPOAuth(t, "https://main.example")
+	require.NoError(t, model.DB.AutoMigrate(&model.AuthFlow{}, &model.MCPCredential{}, &model.Model{}, &model.Vendor{}, &model.Channel{}, &model.Ability{}))
 	admin := model.User{Username: "catalog-pressure", Role: common.RoleAdminUser, Status: common.UserStatusEnabled, AuthVersion: 1, AffCode: "pressure"}
 	require.NoError(t, model.DB.Create(&admin).Error)
 	scopes := model.MCPToolScopes{model.MCPDashboardAPIScope}
-	secret, err := model.IssueMCPCredential(t.Context(), &model.MCPCredential{Name: "catalog", OwnerID: admin.Id, OwnerRole: admin.Role, OwnerAuthVersion: 1, Scopes: scopes}, scopes)
-	require.NoError(t, err)
+	credential := &model.MCPCredential{Name: "catalog", OwnerID: admin.Id, OwnerRole: admin.Role, OwnerAuthVersion: 1, Scopes: scopes}
+	require.NoError(t, model.CreateMCPOAuthDelegation(t.Context(), credential, scopes))
+	access := exchangeMCPTestDelegation(t, credential, admin, "https://main.example").AccessToken
 	source := gin.New()
 	var actor *gin.Context
 	source.POST("/mcp", middleware.MCPAuth(), func(c *gin.Context) { actor = c.Copy(); c.Status(http.StatusNoContent) })
-	req := httptest.NewRequest(http.MethodPost, "/mcp", nil)
-	req.Header.Set("Authorization", "Bearer "+secret)
+	req := httptest.NewRequest(http.MethodPost, "https://main.example/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+access)
 	w := httptest.NewRecorder()
 	source.ServeHTTP(w, req)
 	require.Equal(t, http.StatusNoContent, w.Code)

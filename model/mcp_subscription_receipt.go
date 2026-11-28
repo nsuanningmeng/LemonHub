@@ -65,13 +65,11 @@ func ApplyMCPSubscription(ctx context.Context, principal MCPCredential, operatio
 		if _, err := mcpOwner(lockForUpdate(tx), principal.OwnerID, principal.OwnerRole, principal.OwnerAuthVersion); err != nil {
 			return err
 		}
-		var credential MCPCredential
-		check := lockForUpdate(tx).Select("scopes", "survey_campaign_id", "expires_at").Where("id = ? AND owner_id = ? AND owner_role = ? AND owner_auth_version = ?",
-			principal.ID, principal.OwnerID, principal.OwnerRole, principal.OwnerAuthVersion).Limit(1).Find(&credential)
-		if check.Error != nil {
-			return check.Error
+		credential, err := principal.liveAccess(lockForUpdate(tx))
+		if err != nil {
+			return err
 		}
-		if check.RowsAffected != 1 || !credential.IsDashboardAPI() || credential.ExpiresAt <= common.GetTimestamp() {
+		if !credential.IsDashboardAPI() {
 			return ErrMCPCredentialInvalid
 		}
 		if err := lockForUpdate(tx).Where("owner_id = ? AND request_key = ?", principal.OwnerID, key).Take(&receipt).Error; err != nil {
@@ -81,6 +79,9 @@ func ApplyMCPSubscription(ctx context.Context, principal MCPCredential, operatio
 			return ErrMCPSubscriptionRequestConflict
 		}
 		if receipt.SubscriptionID > 0 || receipt.ResetCount > 0 {
+			if min(credential.ExpiresAt, credential.OAuthAccessExpiresAt) <= common.GetTimestamp() {
+				return ErrMCPCredentialInvalid
+			}
 			replay = true
 			return nil
 		}
@@ -104,10 +105,13 @@ func ApplyMCPSubscription(ctx context.Context, principal MCPCredential, operatio
 			}
 			receipt.ResetCount = result.ResetCount
 		}
-		if credential.ExpiresAt <= common.GetTimestamp() {
+		if err := tx.Model(&receipt).Select("subscription_id", "refresh_group", "plan_title", "reset_count").Updates(&receipt).Error; err != nil {
+			return err
+		}
+		if min(credential.ExpiresAt, credential.OAuthAccessExpiresAt) <= common.GetTimestamp() {
 			return ErrMCPCredentialInvalid
 		}
-		return tx.Model(&receipt).Select("subscription_id", "refresh_group", "plan_title", "reset_count").Updates(&receipt).Error
+		return nil
 	})
 	if err != nil {
 		return nil, false, err

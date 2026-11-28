@@ -23,6 +23,7 @@ import { toast } from 'sonner'
 import { clearAuthentication, isAuthBundle } from '@/lib/api'
 
 import { createOAuthFlow, logout, telegramLogin } from '../api'
+import { rememberMcpConsentReturn } from '../lib/mcp-consent-return'
 import {
   buildGitHubOAuthUrl,
   buildDiscordOAuthUrl,
@@ -68,6 +69,13 @@ export function useOAuthLogin(
     clearAuthentication()
   }
 
+  const startProviderLogin = async (provider: string) => {
+    await resetSession()
+    const state = await createOAuthFlow(provider, 'login')
+    await rememberMcpConsentReturn(redirectTo, state)
+    return state
+  }
+
   const handleGitHubLogin = async () => {
     if (!status?.github_client_id) return
     if (githubButtonDisabled) return
@@ -89,8 +97,7 @@ export function useOAuthLogin(
     }, 20000)
 
     try {
-      await resetSession()
-      const state = await createOAuthFlow('github', 'login')
+      const state = await startProviderLogin('github')
 
       const url = buildGitHubOAuthUrl(status.github_client_id, state)
       window.open(url, '_self')
@@ -110,8 +117,7 @@ export function useOAuthLogin(
 
     setIsLoading(true)
     try {
-      await resetSession()
-      const state = await createOAuthFlow('discord', 'login')
+      const state = await startProviderLogin('discord')
 
       const url = buildDiscordOAuthUrl(status.discord_client_id, state)
       window.open(url, '_self')
@@ -127,8 +133,7 @@ export function useOAuthLogin(
 
     setIsLoading(true)
     try {
-      await resetSession()
-      const state = await createOAuthFlow('oidc', 'login')
+      const state = await startProviderLogin('oidc')
 
       const url = buildOIDCOAuthUrl(
         status.oidc_authorization_endpoint,
@@ -148,8 +153,7 @@ export function useOAuthLogin(
 
     setIsLoading(true)
     try {
-      await resetSession()
-      const state = await createOAuthFlow('linuxdo', 'login')
+      const state = await startProviderLogin('linuxdo')
 
       const url = buildLinuxDOOAuthUrl(status.linuxdo_client_id, state)
       window.open(url, '_self')
@@ -212,8 +216,7 @@ export function useOAuthLogin(
 
     setIsLoading(true)
     try {
-      await resetSession()
-      const state = await createOAuthFlow(provider.slug, 'login')
+      const state = await startProviderLogin(provider.slug)
 
       const redirectUri = `${window.location.origin}/oauth/${provider.slug}`
       const url = new URL(provider.authorization_endpoint)

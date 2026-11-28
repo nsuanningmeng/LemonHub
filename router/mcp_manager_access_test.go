@@ -31,6 +31,7 @@ func TestMCPBrowserManagementRoleMatrix(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := setupLoginOriginRouter(t)
+			configureMCPOAuth(t, "https://main.example")
 			require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}, &model.MCPSurveyCampaign{}, &model.MCPSurveyEvidence{}, &model.CasbinRule{}))
 			actor := model.User{Username: tc.name, AffCode: tc.name, Role: tc.role, SiteId: tc.site, Status: common.UserStatusEnabled, AuthVersion: 1}
 			require.NoError(t, model.DB.Create(&actor).Error)

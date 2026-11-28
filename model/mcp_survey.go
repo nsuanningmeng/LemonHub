@@ -218,7 +218,7 @@ func ImportMCPSurveyEvidence(ctx context.Context, campaignID, actorID int, authV
 func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID int, submissionID string) (*MCPSurveyEvidence, int, bool, error) {
 	hash, err := surveySubmissionHash(submissionID)
 	if err != nil || userID <= 0 || !credential.Allows(mcpGrantScope) || credential.OwnerRole != common.RoleRootUser ||
-		credential.ID <= 0 || credential.SurveyCampaignID <= 0 || credential.SecretHash == "" {
+		credential.ID <= 0 || credential.SurveyCampaignID <= 0 || credential.accessProof == "" {
 		return nil, 0, false, ErrSurveyUnavailable
 	}
 	campaignID, actorID := credential.SurveyCampaignID, credential.OwnerID
@@ -232,15 +232,11 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 		if _, err := mcpOwner(lockForUpdate(tx), actorID, common.RoleRootUser, credential.OwnerAuthVersion); err != nil {
 			return err
 		}
-		var current MCPCredential
-		lookup := lockForUpdate(tx).Select("id", "scopes", "expires_at", "survey_grant_ends_at").
-			Where("id = ? AND secret_hash = ? AND owner_id = ? AND owner_role = ? AND owner_auth_version = ? AND survey_campaign_id = ?",
-				credential.ID, credential.SecretHash, actorID, common.RoleRootUser, credential.OwnerAuthVersion, campaignID).
-			Limit(1).Find(&current)
-		if lookup.Error != nil {
-			return lookup.Error
+		current, err := credential.liveAccess(lockForUpdate(tx))
+		if err != nil {
+			return err
 		}
-		if lookup.RowsAffected == 0 || !current.Allows(mcpGrantScope) || current.Allows(MCPDashboardAPIScope) || current.ExpiresAt <= common.GetTimestamp() {
+		if !current.Allows(mcpGrantScope) || current.Allows(MCPDashboardAPIScope) {
 			return ErrSurveyUnavailable
 		}
 		if err := lockForUpdate(tx).First(&campaign, campaignID).Error; err != nil {
@@ -249,7 +245,7 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 		if !campaign.active(common.GetTimestamp()) || current.SurveyGrantEndsAt != campaign.EndsAt {
 			return ErrSurveyUnavailable
 		}
-		lookup = lockForUpdate(tx).Where("campaign_id = ? AND user_id = ? AND submission_hash = ?", campaignID, userID, hash).Limit(1).Find(&row)
+		lookup := lockForUpdate(tx).Where("campaign_id = ? AND user_id = ? AND submission_hash = ?", campaignID, userID, hash).Limit(1).Find(&row)
 		if lookup.Error != nil {
 			return lookup.Error
 		}
@@ -258,7 +254,7 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 		}
 		if row.Status == SurveyRewardManual || row.Status == SurveyRewardCredited {
 			now := common.GetTimestamp()
-			if !campaign.active(now) || current.ExpiresAt <= now {
+			if !campaign.active(now) || min(current.ExpiresAt, current.OAuthAccessExpiresAt) <= now {
 				return ErrSurveyUnavailable
 			}
 			return nil
@@ -284,7 +280,7 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 		}
 		row.Status, row.SettledBy, row.CredentialID = SurveyRewardCredited, actorID, current.ID
 		now := common.GetTimestamp()
-		if !campaign.active(now) || current.ExpiresAt <= now {
+		if !campaign.active(now) || min(current.ExpiresAt, current.OAuthAccessExpiresAt) <= now {
 			return ErrSurveyUnavailable
 		}
 		newCredit = true

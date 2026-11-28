@@ -17,8 +17,8 @@ func TestMCPSubscriptionReceiptsPreserveEntitlementsAndSubsequentUsage(t *testin
 	target := createSubscriptionOrderSnapshotTestUser(t, "starter")
 	plan := createSubscriptionOrderSnapshotTestPlan(t, 0)
 	cred := MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "operator", Scopes: MCPToolScopes{MCPDashboardAPIScope}}
-	_, err := IssueMCPCredential(t.Context(), &cred, []string{MCPDashboardAPIScope})
-	require.NoError(t, err)
+	issueMCPTestAccess(t, &cred, []string{MCPDashboardAPIScope})
+	var err error
 	assignKey, resetKey := uuid.NewString(), uuid.NewString()
 	type delivery struct {
 		receipt *MCPSubscriptionReceipt
@@ -78,8 +78,7 @@ func TestMCPSubscriptionReceiptsPreserveEntitlementsAndSubsequentUsage(t *testin
 	_, _, err = ApplyMCPSubscription(t.Context(), cred, MCPSubscriptionReset, resetKey, target.Id, plan.Id, false)
 	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
 	replacement := MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "replacement", Scopes: MCPToolScopes{MCPDashboardAPIScope}}
-	_, err = IssueMCPCredential(t.Context(), &replacement, []string{MCPDashboardAPIScope})
-	require.NoError(t, err)
+	issueMCPTestAccess(t, &replacement, []string{MCPDashboardAPIScope})
 	repeated, replay, err := ApplyMCPSubscription(t.Context(), replacement, MCPSubscriptionReset, resetKey, target.Id, plan.Id, false)
 	require.NoError(t, err)
 	assert.True(t, replay)

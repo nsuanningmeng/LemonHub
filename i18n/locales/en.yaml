@@ -25,6 +25,7 @@ common.batch_too_many: "Too many items in batch request, maximum is {{.Max}}"
 
 # MCP management messages
 mcp.admin_session_required: "Sign in as a main-site administrator to manage MCP credentials."
+mcp.oauth_not_configured: "OAuth client registration is not configured."
 mcp.survey_inactive: "This campaign is inactive."
 mcp.survey_deadline_required: "A campaign end time is required."
 mcp.survey_conflict: "The campaign or survey evidence conflicts with an existing record."

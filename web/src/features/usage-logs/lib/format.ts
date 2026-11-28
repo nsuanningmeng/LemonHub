@@ -474,6 +474,8 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'subscription.plan_update': 'Updated a subscription plan',
   'subscription.bind': 'Bound a subscription',
   // MCP management
+  'mcp.oauth.authorize':
+    'Authorized OAuth access to MCP connection {{credential_id}}',
   'mcp.credential.issue': 'Issued MCP credential {{credential_id}}',
   'mcp.credential.revoke_request':
     'Requested revocation of MCP credential {{credential_id}}',

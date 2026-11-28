@@ -31,6 +31,7 @@ const (
 // MCP management messages
 const (
 	MsgMCPAdminSessionRequired      = "mcp.admin_session_required"
+	MsgMCPOAuthNotConfigured        = "mcp.oauth_not_configured"
 	MsgMCPSurveyInactive            = "mcp.survey_inactive"
 	MsgMCPSurveyDeadlineRequired    = "mcp.survey_deadline_required"
 	MsgMCPSurveyConflict            = "mcp.survey_conflict"
