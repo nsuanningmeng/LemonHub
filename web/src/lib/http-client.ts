@@ -181,7 +181,15 @@ api.interceptors.response.use(
         toast.error(t('Session expired!'))
       }
     } else if (!skipErrorHandler) {
-      const messageKey = getServerErrorMessageKey(error)
+      const emptyMcpRateLimit =
+        status === 429 &&
+        (error.response.data === '' || error.response.data == null) &&
+        /^\/api\/(?:mcp-credentials|mcp\/survey-campaigns)(?:\/|$)/.test(
+          config?.url ?? ''
+        )
+      const messageKey = emptyMcpRateLimit
+        ? 'Too many requests'
+        : getServerErrorMessageKey(error)
       const message = messageKey
         ? t(messageKey)
         : error?.response?.data?.message ||

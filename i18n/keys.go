@@ -28,6 +28,26 @@ const (
 	MsgBatchTooMany      = "common.batch_too_many"
 )
 
+// MCP management messages
+const (
+	MsgMCPAdminSessionRequired      = "mcp.admin_session_required"
+	MsgMCPSurveyInactive            = "mcp.survey_inactive"
+	MsgMCPSurveyDeadlineRequired    = "mcp.survey_deadline_required"
+	MsgMCPSurveyConflict            = "mcp.survey_conflict"
+	MsgMCPSurveyUnavailable         = "mcp.survey_unavailable"
+	MsgMCPSurveyInvalid             = "mcp.survey_invalid"
+	MsgMCPAuthorizationChanged      = "mcp.authorization_changed"
+	MsgMCPAuthenticationUnavailable = "mcp.authentication_unavailable"
+	MsgMCPCredentialListFailed      = "mcp.credential_list_failed"
+	MsgMCPCredentialCreateFailed    = "mcp.credential_create_failed"
+	MsgMCPCredentialRevokeFailed    = "mcp.credential_revoke_failed"
+	MsgMCPCredentialName            = "mcp.credential_name"
+	MsgMCPCredentialExpiry          = "mcp.credential_expiry"
+	MsgMCPCredentialScopes          = "mcp.credential_scopes"
+	MsgMCPCredentialCampaign        = "mcp.credential_campaign"
+	MsgMCPCredentialLimit           = "mcp.credential_limit"
+)
+
 // Auth middleware messages
 const (
 	MsgAuthNotLoggedIn           = "auth.not_logged_in"

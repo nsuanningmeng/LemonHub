@@ -114,7 +114,7 @@ func TestMCPCredentialCannotDelegateUnavailableToolsOrUnboundSurvey(t *testing.T
 	credential.OwnerRole = common.RoleRootUser
 	_, err = IssueMCPCredential(t.Context(), &credential, tools)
 	require.ErrorIs(t, err, ErrMCPCampaign)
-	campaign := MCPSurveyCampaign{CampaignKey: "alpha", Title: "Alpha", QuotaUnits: 2, CreatedBy: owner.Id}
+	campaign := MCPSurveyCampaign{CampaignKey: "alpha", Title: "Alpha", QuotaUnits: 2, CreatedBy: owner.Id, EndsAt: common.GetTimestamp() + 3600}
 	require.NoError(t, DB.Create(&campaign).Error)
 	credential.SurveyCampaignID = 0
 	_, err = IssueMCPCredential(t.Context(), &credential, tools)

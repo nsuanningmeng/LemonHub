@@ -407,6 +407,31 @@ describe('HTTP requests stay within their original authentication session', () =
 })
 
 describe('HTTP error notifications', () => {
+  test.each([
+    ['/api/mcp-credentials/', '', 'Too many requests'],
+    ['/api/mcp/survey-campaigns/12/end', '', 'Too many requests'],
+    [
+      '/api/mcp-credentials/',
+      { message: 'Please retry later' },
+      'Please retry later',
+    ],
+    ['/api/rewards/summary', '', 'HTTP 429'],
+  ] as const)(
+    'reports rate limiting at %s with response %j',
+    async (url, data, message) => {
+      const notify = vi.spyOn(toast, 'error')
+      network.mockImplementationOnce(async (config) => {
+        throw new AxiosError('HTTP 429', 'ERR_BAD_REQUEST', config, undefined, {
+          ...response(config, data),
+          status: 429,
+        })
+      })
+
+      await expect(api.get(url)).rejects.toBeInstanceOf(AxiosError)
+      expect(notify).toHaveBeenCalledWith(message)
+    }
+  )
+
   test('aborting an in-flight query rejects without showing an error notification', async () => {
     const notify = vi.spyOn(toast, 'error')
     const controller = new AbortController()

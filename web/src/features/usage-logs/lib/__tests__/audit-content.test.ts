@@ -32,6 +32,36 @@ type AuditCase = [
 
 const cases: AuditCase[] = [
   [
+    'mcp.credential.issue',
+    { credential_id: 37 },
+    '签发 MCP 凭据 37',
+    'Issued MCP credential 37',
+  ],
+  [
+    'mcp.credential.revoke_request',
+    { credential_id: 37 },
+    '申请撤销 MCP 凭据 37',
+    'Requested revocation of MCP credential 37',
+  ],
+  [
+    'mcp.survey.campaign',
+    { campaign_id: 8, quota_units: 500 },
+    '设置问卷活动 8，每位用户奖励 500 个钱包内部额度单位',
+    'Configured survey campaign 8 with 500 wallet units per user',
+  ],
+  [
+    'mcp.survey.evidence_import',
+    { campaign_id: 8, entries: 4 },
+    '为问卷活动 8 导入核验记录，共 4 条',
+    'Imported survey evidence for campaign 8 (total records 4)',
+  ],
+  [
+    'mcp.survey.end',
+    { campaign_id: 8 },
+    '结束问卷活动 8',
+    'Ended survey campaign 8',
+  ],
+  [
     'user.request_body_record',
     {
       state: 'Enabled',

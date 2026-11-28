@@ -60,7 +60,7 @@ var mcpSurveyGrant = mcpTool{
 }
 
 func mcpTools() []mcpTool {
-	return slices.Concat(mcpManagementTools, mcpTicketTools, []mcpTool{mcpSurveyGrant, mcpDashboardAdminTool})
+	return slices.Concat(mcpManagementTools, mcpTicketTools, []mcpTool{mcpDashboardAdminTool})
 }
 
 func (t mcpTool) permitted(ctx context.Context, userID, role int) bool {
@@ -252,11 +252,22 @@ func mcpServerForRequest(actor *gin.Context, cred *model.MCPCredential, method, 
 	if method != "tools/list" && method != "tools/call" {
 		return server
 	}
-	for _, t := range mcpTools() {
+	tools := mcpTools()
+	if cred.SurveyCampaignID > 0 || requestedTool == mcpSurveyGrant.Name {
+		tools = append(tools, mcpSurveyGrant)
+	}
+	for _, t := range tools {
 		if method == "tools/call" && t.Name != requestedTool {
 			continue
 		}
-		if !cred.Allows(t.Name) || !t.permitted(actor.Request.Context(), actor.GetInt("id"), actor.GetInt("role")) {
+		allowed := cred.Allows(t.Name) && t.permitted(actor.Request.Context(), actor.GetInt("id"), actor.GetInt("role"))
+		if allowed && t.Name == mcpSurveyGrant.Name {
+			// Only the bound activity needs a primary database lookup. A lookup
+			// failure hides the tool and leaves the credential's daily tools usable.
+			active, err := model.MCPSurveyCampaignActive(actor.Request.Context(), cred.SurveyCampaignID)
+			allowed = err == nil && active
+		}
+		if !allowed {
 			if method == "tools/call" {
 				recordMCPCall(actor, cred, t.Name, nil, false)
 			}

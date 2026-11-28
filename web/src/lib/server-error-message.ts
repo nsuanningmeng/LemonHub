@@ -17,6 +17,32 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 const serverErrorMessageKeys = {
+  'mcp.admin_session_required':
+    'Sign in as a main-site administrator to manage MCP credentials.',
+  'common.invalid_id': 'Invalid ID',
+  'common.invalid_params': 'Invalid parameters',
+  'common.forbidden': 'Permission denied',
+  'common.operation_failed': 'Operation failed',
+  'mcp.survey_inactive': 'This campaign is inactive.',
+  'mcp.survey_deadline_required': 'A campaign end time is required.',
+  'mcp.survey_conflict':
+    'The campaign or survey evidence conflicts with an existing record.',
+  'mcp.survey_unavailable': 'The campaign or eligible account is unavailable.',
+  'mcp.survey_invalid': 'The campaign details or survey evidence are invalid.',
+  'mcp.authorization_changed': 'Your account permissions have changed.',
+  'mcp.authentication_unavailable':
+    'Authentication is temporarily unavailable.',
+  'mcp.credential_list_failed': 'Could not load MCP credentials.',
+  'mcp.credential_create_failed': 'Could not create the MCP credential.',
+  'mcp.credential_revoke_failed': 'Could not revoke the MCP credential.',
+  'mcp.credential_name':
+    'Use 1 to 80 printable characters for the credential name.',
+  'mcp.credential_expiry':
+    'Choose a credential expiration time within the next 90 days.',
+  'mcp.credential_scopes': 'Select permitted MCP tools without duplicates.',
+  'mcp.credential_campaign':
+    'A reward credential requires an active campaign and root access.',
+  'mcp.credential_limit': 'The MCP credential limit has been reached.',
   AUTH_SESSION_LIMIT:
     'Too many active login sessions. On a device where you are already signed in, open Login sessions and use “Sign out other sessions” to revoke them. If you cannot access a signed-in device, reset your password to sign out all sessions.',
   AUTH_SESSION_ISSUANCE_LIMIT:

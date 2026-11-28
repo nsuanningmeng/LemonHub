@@ -29,7 +29,7 @@ var (
 	ErrMCPName              = errors.New("credential name must contain 1 to 80 printable characters")
 	ErrMCPScopes            = errors.New("choose distinct, permitted MCP tools")
 	ErrMCPExpiry            = errors.New("credential expiration must be in the next 90 days")
-	ErrMCPCampaign          = errors.New("a survey reward credential requires an existing campaign and root access")
+	ErrMCPCampaign          = errors.New("a survey reward credential requires an active campaign and root access")
 	ErrMCPCredentialLimit   = errors.New("credential limit reached")
 )
 
@@ -58,15 +58,19 @@ type MCPCredential struct {
 	Name             string        `json:"name" gorm:"type:varchar(80);not null"`
 	Scopes           MCPToolScopes `json:"scopes" gorm:"type:text;not null"`
 	SurveyCampaignID int           `json:"survey_campaign_id,omitempty" gorm:"not null"`
-	CreatedAt        int64         `json:"created_at" gorm:"autoCreateTime"`
-	ExpiresAt        int64         `json:"expires_at" gorm:"type:bigint;not null"`
-	SecretHash       string        `json:"-" gorm:"type:char(64);uniqueIndex;not null"`
-	OwnerRole        int           `json:"-" gorm:"not null"`
-	OwnerAuthVersion int64         `json:"-" gorm:"type:bigint;not null"`
+	// Legacy credentials have no deadline binding. Only newly issued credentials
+	// can grant rewards when their campaign is explicitly activated.
+	SurveyGrantEndsAt int64  `json:"-" gorm:"type:bigint"`
+	CreatedAt         int64  `json:"created_at" gorm:"autoCreateTime"`
+	ExpiresAt         int64  `json:"expires_at" gorm:"type:bigint;not null"`
+	SecretHash        string `json:"-" gorm:"type:char(64);uniqueIndex;not null"`
+	OwnerRole         int    `json:"-" gorm:"not null"`
+	OwnerAuthVersion  int64  `json:"-" gorm:"type:bigint;not null"`
 }
 
 func (credential *MCPCredential) Allows(name string) bool {
-	return credential != nil && slices.Contains(credential.Scopes, name)
+	return credential != nil && slices.Contains(credential.Scopes, name) &&
+		(name != mcpGrantScope || credential.SurveyGrantEndsAt > common.GetTimestamp())
 }
 
 func (credential *MCPCredential) IsDashboardAPI() bool {
@@ -155,7 +159,7 @@ func IssueMCPCredential(ctx context.Context, credential *MCPCredential, availabl
 		}
 	}
 
-	canGrant := credential.Allows(mcpGrantScope)
+	canGrant := slices.Contains(credential.Scopes, mcpGrantScope)
 	if (canGrant && (credential.OwnerRole != common.RoleRootUser || credential.SurveyCampaignID <= 0)) || (!canGrant && credential.SurveyCampaignID != 0) {
 		return "", ErrMCPCampaign
 	}
@@ -166,19 +170,21 @@ func IssueMCPCredential(ctx context.Context, credential *MCPCredential, availabl
 	}
 	secret := mcpSecretPrefix + random
 	credential.SecretHash = hex.EncodeToString(common.Sha256Raw([]byte(secret)))
+	credential.SurveyGrantEndsAt = 0
 	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := mcpOwner(lockForUpdate(tx), credential.OwnerID, credential.OwnerRole, credential.OwnerAuthVersion); err != nil {
 			return err
 		}
 		if canGrant {
 			var campaign MCPSurveyCampaign
-			err := tx.Select("id").First(&campaign, credential.SurveyCampaignID).Error
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrMCPCampaign
-			}
-			if err != nil {
+			if err := lockForUpdate(tx).Select("ends_at", "closed_at").Where("id = ?", credential.SurveyCampaignID).
+				Limit(1).Find(&campaign).Error; err != nil {
 				return err
 			}
+			if !campaign.active(common.GetTimestamp()) {
+				return ErrMCPCampaign
+			}
+			credential.SurveyGrantEndsAt = campaign.EndsAt
 		}
 		if err := tx.Where("owner_id = ? AND expires_at <= ?", credential.OwnerID, now).Delete(&MCPCredential{}).Error; err != nil {
 			return err
@@ -190,7 +196,13 @@ func IssueMCPCredential(ctx context.Context, credential *MCPCredential, availabl
 		if count >= mcpMaxOwnerKeys {
 			return ErrMCPCredentialLimit
 		}
-		return tx.Create(credential).Error
+		if err := tx.Create(credential).Error; err != nil {
+			return err
+		}
+		if canGrant && !credential.Allows(mcpGrantScope) {
+			return ErrMCPCampaign
+		}
+		return nil
 	})
 	if err != nil {
 		return "", err
@@ -217,7 +229,7 @@ func RevalidateMCPCredential(ctx context.Context, credential *MCPCredential) err
 	}
 	if current.ID != credential.ID || current.OwnerID != credential.OwnerID || current.OwnerRole != credential.OwnerRole ||
 		current.OwnerAuthVersion != credential.OwnerAuthVersion || current.SurveyCampaignID != credential.SurveyCampaignID ||
-		!slices.Equal(current.Scopes, credential.Scopes) {
+		current.SurveyGrantEndsAt != credential.SurveyGrantEndsAt || !slices.Equal(current.Scopes, credential.Scopes) {
 		return ErrMCPCredentialInvalid
 	}
 	return nil

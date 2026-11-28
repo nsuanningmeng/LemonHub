@@ -35,6 +35,7 @@ import {
   type McpCredentialRequest,
 } from './mcp-credential-form'
 import { McpSurveySetup } from './mcp-survey-setup'
+import { McpToolLabel } from './mcp-tool-label'
 
 type Credential = {
   id: number
@@ -59,6 +60,7 @@ export function McpCredentialsDialog(props: {
   const queryKey = ['mcp-credentials', props.ownerId]
   const issuing = useRef(false)
   const [secret, setSecret] = useState('')
+  const [activityMode, setActivityMode] = useState(false)
   const [target, setTarget] = useState<Credential>()
   const [revoking, setRevoking] = useState(false)
   const query = useQuery({
@@ -73,6 +75,7 @@ export function McpCredentialsDialog(props: {
     },
     retry: false,
   })
+  const showActivities = props.canManageSurveys && activityMode
   const endpoint = new URL('/mcp', window.location.origin).href
   const refresh = () => client.invalidateQueries({ queryKey })
 
@@ -167,13 +170,29 @@ export function McpCredentialsDialog(props: {
         )}
         {query.isSuccess && (
           <>
-            {!secret && (
+            {!secret && !showActivities && (
               <McpCredentialForm
                 tools={query.data.available_tools}
                 onCreate={create}
               />
             )}
-            {props.canManageSurveys && !secret && <McpSurveySetup />}
+            {!secret && props.canManageSurveys && (
+              <Button
+                variant='outline'
+                size='sm'
+                onClick={() => {
+                  if (!issuing.current) setActivityMode(!activityMode)
+                }}
+              >
+                {showActivities ? t('Back') : t('Temporary activities')}
+              </Button>
+            )}
+            {!secret && showActivities && (
+              <McpSurveySetup
+                tools={query.data.available_tools}
+                onCreate={create}
+              />
+            )}
             <section className='space-y-2'>
               <h3 className='text-sm font-medium'>{t('Issued credentials')}</h3>
               {query.data.credentials.length === 0 && (
@@ -197,21 +216,26 @@ export function McpCredentialsDialog(props: {
                         ),
                       })}
                     </p>
-                    {!!credential.survey_campaign_id && (
+                    {showActivities && !!credential.survey_campaign_id && (
                       <p>
                         {t('Survey campaign ID')} ·{' '}
                         {credential.survey_campaign_id}
                       </p>
                     )}
-                    {credential.scopes.includes(dashboardApiScope) ? (
-                      <p className='font-semibold'>
-                        {t('Extended dashboard API access (high privilege)')}
-                      </p>
-                    ) : (
-                      <p className='font-mono text-xs break-all'>
-                        {credential.scopes.join(', ')}
-                      </p>
-                    )}
+                    <ul className='space-y-1 text-sm'>
+                      {credential.scopes.map((tool) => (
+                        <li
+                          key={tool}
+                          className={
+                            tool === dashboardApiScope
+                              ? 'font-semibold'
+                              : undefined
+                          }
+                        >
+                          <McpToolLabel tool={tool} />
+                        </li>
+                      ))}
+                    </ul>
                   </div>
                   <Button
                     size='sm'

@@ -26,27 +26,21 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-export const dashboardApiScope = 'dashboard_admin_api'
+import { McpToolLabel } from './mcp-tool-label'
 
-const credentialForm = z
-  .object({
-    name: z.string().trim().min(1).max(80),
-    days: z.number().int().min(1).max(90),
-    scopes: z
-      .array(z.string())
-      .min(1)
-      .refine(
-        (scopes) => !scopes.includes(dashboardApiScope) || scopes.length === 1
-      ),
-    campaign: z.string(),
-  })
-  .refine(
-    (values) =>
-      !values.scopes.includes('survey_reward_grant') ||
-      (/^[1-9]\d*$/.test(values.campaign) &&
-        Number.isSafeInteger(Number(values.campaign))),
-    { path: ['campaign'] }
-  )
+export const dashboardApiScope = 'dashboard_admin_api'
+const surveyRewardScope = 'survey_reward_grant'
+
+const credentialForm = z.object({
+  name: z.string().trim().min(1).max(80),
+  days: z.number().int().min(1).max(90),
+  scopes: z
+    .array(z.string())
+    .min(1)
+    .refine(
+      (scopes) => !scopes.includes(dashboardApiScope) || scopes.length === 1
+    ),
+})
 
 type Fields = z.infer<typeof credentialForm>
 
@@ -58,26 +52,26 @@ export type McpCredentialRequest = {
 }
 
 export function McpCredentialForm(props: {
+  campaignId?: number
   tools: string[]
   onCreate: (request: McpCredentialRequest) => Promise<void>
 }) {
   const { t } = useTranslation()
   const form = useForm<Fields>({
     resolver: zodResolver(credentialForm),
-    defaultValues: { name: '', days: 30, scopes: [], campaign: '' },
+    defaultValues: {
+      name: '',
+      days: 30,
+      scopes: props.campaignId ? [surveyRewardScope] : [],
+    },
     mode: 'onChange',
   })
-  const scopes = form.watch('scopes')
-  const needsCampaign = scopes.includes('survey_reward_grant')
-
   async function create(fields: Fields) {
     await props.onCreate({
       name: fields.name,
       scopes: fields.scopes,
       expires_at: Math.floor(Date.now() / 1000) + fields.days * 86400,
-      ...(fields.scopes.includes('survey_reward_grant') && {
-        survey_campaign_id: Number(fields.campaign),
-      }),
+      ...(props.campaignId && { survey_campaign_id: props.campaignId }),
     })
   }
 
@@ -117,12 +111,21 @@ export function McpCredentialForm(props: {
           render={({ field }) => (
             <>
               <div className='grid max-h-44 grid-cols-1 gap-2 overflow-auto px-1 py-1 sm:grid-cols-2'>
+                {!!props.campaignId && (
+                  <label className='flex items-center gap-2 text-sm'>
+                    <Checkbox checked disabled />
+                    <McpToolLabel tool={surveyRewardScope} />
+                  </label>
+                )}
                 {props.tools
-                  .filter((tool) => tool !== dashboardApiScope)
+                  .filter(
+                    (tool) =>
+                      tool !== dashboardApiScope && tool !== surveyRewardScope
+                  )
                   .map((tool) => (
                     <label
                       key={tool}
-                      className='flex items-center gap-2 font-mono text-xs break-all'
+                      className='flex items-center gap-2 text-sm break-words'
                     >
                       <Checkbox
                         checked={field.value.includes(tool)}
@@ -136,11 +139,11 @@ export function McpCredentialForm(props: {
                           )
                         }}
                       />
-                      {tool}
+                      <McpToolLabel tool={tool} />
                     </label>
                   ))}
               </div>
-              {props.tools.includes(dashboardApiScope) && (
+              {!props.campaignId && props.tools.includes(dashboardApiScope) && (
                 <div className='border-destructive/40 space-y-1.5 rounded-lg border p-3'>
                   <label className='flex items-center gap-2 text-sm font-semibold'>
                     <Checkbox
@@ -150,7 +153,7 @@ export function McpCredentialForm(props: {
                         field.onChange(checked ? [dashboardApiScope] : [])
                       }
                     />
-                    {t('Extended dashboard API access (high privilege)')}
+                    <McpToolLabel tool={dashboardApiScope} />
                   </label>
                   <p id='mcp-dashboard-access-details' className='text-sm'>
                     {t(
@@ -163,18 +166,6 @@ export function McpCredentialForm(props: {
           )}
         />
       </fieldset>
-      {needsCampaign && (
-        <div className='space-y-1.5'>
-          <Label htmlFor='mcp-campaign'>{t('Survey campaign ID')}</Label>
-          <Input
-            id='mcp-campaign'
-            inputMode='numeric'
-            pattern='[1-9][0-9]*'
-            required
-            {...form.register('campaign')}
-          />
-        </div>
-      )}
       <Button
         type='submit'
         disabled={!form.formState.isValid || form.formState.isSubmitting}

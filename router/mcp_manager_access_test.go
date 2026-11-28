@@ -7,8 +7,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/stretchr/testify/assert"
@@ -77,16 +79,29 @@ func TestMCPBrowserManagementRoleMatrix(t *testing.T) {
 				want = http.StatusOK
 			}
 			const campaign = "/api/mcp/survey-campaigns"
-			res := request("POST", campaign, `{"campaign_key":"roles","title":"roles","quota_units":10}`)
+			endsAt := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
+			res := request("POST", campaign, `{"campaign_key":"roles","title":"roles","quota_units":10,"ends_at":`+endsAt+`}`)
 			require.Equal(t, want, res.Code)
-			evidence := request("POST", campaign+"/1/evidence", `{"entries":[{"user_id":1,"submission_id":"completed","previously_credited":false}]}`)
+			const entries = `{"entries":[{"user_id":1,"submission_id":"completed","previously_credited":false}]}`
+			evidence := request("POST", campaign+"/1/evidence", entries)
 			require.Equal(t, want, evidence.Code)
+			end := request("POST", campaign+"/1/end", `{}`)
+			require.Equal(t, want, end.Code)
 			if tc.survey {
-				for _, response := range []*httptest.ResponseRecorder{res, evidence} {
+				for _, response := range []*httptest.ResponseRecorder{res, evidence, end} {
 					var result struct{ Success bool }
 					require.NoError(t, common.Unmarshal(response.Body.Bytes(), &result))
 					require.True(t, result.Success, response.Body.String())
 				}
+				afterEnd := request("POST", campaign+"/1/evidence", entries)
+				require.Equal(t, http.StatusOK, afterEnd.Code)
+				var refused struct {
+					Success bool
+					Code    string
+				}
+				require.NoError(t, common.Unmarshal(afterEnd.Body.Bytes(), &refused))
+				assert.False(t, refused.Success)
+				assert.Equal(t, i18n.MsgMCPSurveyInactive, refused.Code)
 			}
 		})
 	}
@@ -106,12 +121,14 @@ func (body *mcpManagementBody) Read(p []byte) (int, error) {
 }
 
 func TestMCPManagementRevalidatesAfterReceivingBody(t *testing.T) {
+	endsAt := strconv.FormatInt(time.Now().Add(time.Hour).Unix(), 10)
 	for _, tc := range []struct {
 		name, path, data string
 		revokeSession    bool
 	}{
 		{"logout during credential request", "/api/mcp-credentials/", `{"name":"read","scopes":["usage_logs"]}`, true},
-		{"demotion during campaign request", "/api/mcp/survey-campaigns", `{"campaign_key":"invalid","title":"invalid","quota_units":10}`, false},
+		{"demotion during campaign request", "/api/mcp/survey-campaigns", `{"campaign_key":"invalid","title":"invalid","quota_units":10,"ends_at":` + endsAt + `}`, false},
+		{"logout during campaign end request", "/api/mcp/survey-campaigns/1/end", `{}`, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			engine := setupLoginOriginRouter(t)

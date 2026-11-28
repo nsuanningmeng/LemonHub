@@ -473,6 +473,15 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'subscription.plan_create': 'Created a subscription plan',
   'subscription.plan_update': 'Updated a subscription plan',
   'subscription.bind': 'Bound a subscription',
+  // MCP management
+  'mcp.credential.issue': 'Issued MCP credential {{credential_id}}',
+  'mcp.credential.revoke_request':
+    'Requested revocation of MCP credential {{credential_id}}',
+  'mcp.survey.campaign':
+    'Configured survey campaign {{campaign_id}} with {{quota_units}} wallet units per user',
+  'mcp.survey.evidence_import':
+    'Imported survey evidence for campaign {{campaign_id}} (total records {{entries}})',
+  'mcp.survey.end': 'Ended survey campaign {{campaign_id}}',
   // Logs
   'log.clear': 'Cleared historical logs',
   'log.cleanup_start': 'Log cleanup task started.',

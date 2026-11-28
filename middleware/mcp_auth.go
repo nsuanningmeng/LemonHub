@@ -9,6 +9,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -24,7 +25,10 @@ func MCPBrowserAdminSession() gin.HandlerFunc {
 		if !session || identity.UserID != c.GetInt("id") || !found || site != 0 || GetRequestSiteId(c) != 0 ||
 			(role != common.RoleAdminUser && role != common.RoleRootUser) ||
 			common.GetContextKeyInt(c, constant.ContextKeyUserStatus) != common.UserStatusEnabled {
-			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "message": "a main-site administrator login session is required"})
+			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{
+				"success": false, "code": i18n.MsgMCPAdminSessionRequired,
+				"message": i18n.Translate(i18n.ParseAcceptLanguage(c.GetHeader("Accept-Language")), i18n.MsgMCPAdminSessionRequired),
+			})
 			return
 		}
 		c.Next()

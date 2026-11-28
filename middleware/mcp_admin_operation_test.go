@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -14,6 +15,7 @@ import (
 )
 
 func TestMCPAdminDelegationRequiresALiveRouteBoundPrincipal(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	setupDashboardAuthMiddlewareTest(t)
 	require.NoError(t, model.DB.AutoMigrate(&model.MCPCredential{}))
 	admin := &model.User{Username: "delegate", Password: "unused", Role: common.RoleAdminUser, AuthVersion: 1}

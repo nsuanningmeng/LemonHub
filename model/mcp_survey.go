@@ -38,6 +38,22 @@ type MCPSurveyCampaign struct {
 	QuotaUnits  int    `json:"quota_units" gorm:"type:bigint;not null"`
 	CreatedBy   int    `json:"created_by" gorm:"not null"`
 	CreatedAt   int64  `json:"created_at" gorm:"type:bigint;not null"`
+	EndsAt      int64  `json:"ends_at" gorm:"type:bigint"`
+	ClosedAt    int64  `json:"closed_at,omitempty" gorm:"type:bigint"`
+}
+
+func (campaign *MCPSurveyCampaign) active(now int64) bool {
+	return campaign.ClosedAt == 0 && campaign.EndsAt > now
+}
+
+// Discovery fails closed for missing campaigns and legacy campaigns without a deadline.
+func MCPSurveyCampaignActive(ctx context.Context, id int) (bool, error) {
+	if id <= 0 {
+		return false, nil
+	}
+	var campaign MCPSurveyCampaign
+	lookup := DB.WithContext(ctx).Select("ends_at", "closed_at").Where("id = ?", id).Limit(1).Find(&campaign)
+	return lookup.Error == nil && campaign.active(common.GetTimestamp()), lookup.Error
 }
 
 // The evidence row is the durable award ledger. Neither member of the verified
@@ -62,30 +78,65 @@ type SurveyEvidenceInput struct {
 	PreviouslyCredited *bool  `json:"previously_credited"`
 }
 
-func CreateMCPSurveyCampaign(ctx context.Context, actorID int, authVersion int64, key, title string, quotaUnits int) (*MCPSurveyCampaign, error) {
+func CreateMCPSurveyCampaign(ctx context.Context, actorID int, authVersion int64, key, title string, quotaUnits int, endsAt int64) (*MCPSurveyCampaign, error) {
 	title = strings.TrimSpace(title)
 	if actorID <= 0 || !surveyCampaignKey.MatchString(key) || title == "" || utf8.RuneCountInString(title) > 120 ||
-		strings.IndexFunc(title, unicode.IsControl) >= 0 || quotaUnits <= 0 || quotaUnits > common.MaxWalletQuota {
+		strings.IndexFunc(title, unicode.IsControl) >= 0 || quotaUnits <= 0 || quotaUnits > common.MaxWalletQuota || endsAt <= 0 {
 		return nil, ErrSurveyInvalid
 	}
-	campaign := MCPSurveyCampaign{CampaignKey: key, Title: title, QuotaUnits: quotaUnits, CreatedBy: actorID}
+	campaign := MCPSurveyCampaign{CampaignKey: key, Title: title, QuotaUnits: quotaUnits, CreatedBy: actorID, EndsAt: endsAt}
 	var stored MCPSurveyCampaign
 	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := mcpOwner(lockForUpdate(tx), actorID, common.RoleRootUser, authVersion); err != nil {
 			return err
 		}
-		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&campaign).Error; err != nil {
-			return err
+		if endsAt > common.GetTimestamp() {
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&campaign).Error; err != nil {
+				return err
+			}
 		}
 		if err := lockForUpdate(tx).Where("campaign_key = ?", key).First(&stored).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrSurveyInvalid
+			}
 			return err
 		}
 		if stored.Title != title || stored.QuotaUnits != quotaUnits || stored.CreatedBy != actorID {
 			return ErrSurveyConflict
 		}
-		return nil
+		if stored.EndsAt == endsAt {
+			return nil
+		}
+		// An explicit deadline can activate a pre-upgrade campaign once, using
+		// its original evidence and paid receipts. No dated campaign can reopen.
+		if stored.EndsAt != 0 || stored.ClosedAt != 0 {
+			return ErrSurveyConflict
+		}
+		if endsAt <= common.GetTimestamp() {
+			return ErrSurveyInvalid
+		}
+		return tx.Model(&stored).Update("ends_at", endsAt).Error
 	})
 	return &stored, err
+}
+
+func EndMCPSurveyCampaign(ctx context.Context, actorID int, authVersion int64, campaignID int) error {
+	if campaignID <= 0 {
+		return ErrSurveyInvalid
+	}
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if _, err := mcpOwner(lockForUpdate(tx), actorID, common.RoleRootUser, authVersion); err != nil {
+			return err
+		}
+		var campaign MCPSurveyCampaign
+		if err := lockForUpdate(tx).First(&campaign, campaignID).Error; err != nil {
+			return err
+		}
+		if campaign.ClosedAt != 0 {
+			return nil
+		}
+		return tx.Model(&campaign).Update("closed_at", common.GetTimestamp()).Error
+	})
 }
 
 func surveySubmissionHash(submission string) (string, error) {
@@ -110,6 +161,9 @@ func ImportMCPSurveyEvidence(ctx context.Context, campaignID, actorID int, authV
 		var campaign MCPSurveyCampaign
 		if err := lockForUpdate(tx).First(&campaign, campaignID).Error; err != nil {
 			return err
+		}
+		if !campaign.active(common.GetTimestamp()) {
+			return ErrSurveyUnavailable
 		}
 		for _, entry := range entries {
 			hash, err := surveySubmissionHash(entry.SubmissionID)
@@ -154,6 +208,9 @@ func ImportMCPSurveyEvidence(ctx context.Context, campaignID, actorID int, authV
 				return ErrSurveyConflict
 			}
 		}
+		if !campaign.active(common.GetTimestamp()) {
+			return ErrSurveyUnavailable
+		}
 		return nil
 	})
 }
@@ -176,7 +233,7 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 			return err
 		}
 		var current MCPCredential
-		lookup := lockForUpdate(tx).Select("id", "scopes", "expires_at").
+		lookup := lockForUpdate(tx).Select("id", "scopes", "expires_at", "survey_grant_ends_at").
 			Where("id = ? AND secret_hash = ? AND owner_id = ? AND owner_role = ? AND owner_auth_version = ? AND survey_campaign_id = ?",
 				credential.ID, credential.SecretHash, actorID, common.RoleRootUser, credential.OwnerAuthVersion, campaignID).
 			Limit(1).Find(&current)
@@ -186,8 +243,11 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 		if lookup.RowsAffected == 0 || !current.Allows(mcpGrantScope) || current.Allows(MCPDashboardAPIScope) || current.ExpiresAt <= common.GetTimestamp() {
 			return ErrSurveyUnavailable
 		}
-		if err := tx.First(&campaign, campaignID).Error; err != nil {
+		if err := lockForUpdate(tx).First(&campaign, campaignID).Error; err != nil {
 			return err
+		}
+		if !campaign.active(common.GetTimestamp()) || current.SurveyGrantEndsAt != campaign.EndsAt {
+			return ErrSurveyUnavailable
 		}
 		lookup = lockForUpdate(tx).Where("campaign_id = ? AND user_id = ? AND submission_hash = ?", campaignID, userID, hash).Limit(1).Find(&row)
 		if lookup.Error != nil {
@@ -197,6 +257,10 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 			return ErrSurveyUnavailable
 		}
 		if row.Status == SurveyRewardManual || row.Status == SurveyRewardCredited {
+			now := common.GetTimestamp()
+			if !campaign.active(now) || current.ExpiresAt <= now {
+				return ErrSurveyUnavailable
+			}
 			return nil
 		}
 		if row.Status != SurveyRewardEligible {
@@ -207,9 +271,6 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 		}
 
 		row.SettledAt = common.GetTimestamp()
-		if current.ExpiresAt <= row.SettledAt {
-			return ErrSurveyUnavailable
-		}
 		result := tx.Model(&row).Where("status = ?", SurveyRewardEligible).
 			Updates(map[string]any{"status": SurveyRewardCredited, "settled_at": row.SettledAt, "settled_by": actorID, "credential_id": current.ID})
 		if result.Error != nil {
@@ -222,6 +283,10 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 			return err
 		}
 		row.Status, row.SettledBy, row.CredentialID = SurveyRewardCredited, actorID, current.ID
+		now := common.GetTimestamp()
+		if !campaign.active(now) || current.ExpiresAt <= now {
+			return ErrSurveyUnavailable
+		}
 		newCredit = true
 		return nil
 	})

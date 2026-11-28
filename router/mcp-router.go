@@ -26,5 +26,6 @@ func registerMCPRoutes(engine *gin.Engine) {
 
 	surveys := admin.Group("/mcp/survey-campaigns", middleware.RootAuth(), middleware.MCPBrowserAdminSession(), adminOwnerRate, adminActive, middleware.JSONLoginOriginGuard(), middleware.UserCriticalRateLimit("mcp-survey"))
 	surveys.POST("", controller.CreateMCPSurveyCampaign)
+	surveys.POST("/:id/end", controller.EndMCPSurveyCampaign)
 	surveys.POST("/:id/evidence", controller.ImportMCPSurveyEvidence)
 }

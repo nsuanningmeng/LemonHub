@@ -8,11 +8,14 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestMCPBrowserAdminSessionRequiresLiveMainSiteDashboardIdentity(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	for _, tc := range []struct {
 		name      string
 		role      int
@@ -72,6 +75,7 @@ func TestMCPAuthRejectsOtherCredentialSources(t *testing.T) {
 }
 
 func TestMCPMainSiteCredentialsCannotBeUsedOnResolvedSubsite(t *testing.T) {
+	require.NoError(t, i18n.Init())
 	for name, guard := range map[string]gin.HandlerFunc{"management": MCPBrowserAdminSession(), "tools": MCPAuth()} {
 		t.Run(name, func(t *testing.T) {
 			engine := gin.New()

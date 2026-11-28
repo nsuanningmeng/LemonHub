@@ -5,10 +5,12 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
 )
@@ -20,10 +22,11 @@ func validateMCPManager(c *gin.Context) bool {
 	if err == nil {
 		return true
 	}
+	c.Abort()
 	if errors.Is(err, model.ErrMCPCredentialInvalid) {
-		c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"success": false, "message": "account authorization has changed"})
+		writeMCPManagementError(c, http.StatusForbidden, i18n.MsgMCPAuthorizationChanged)
 	} else {
-		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": "authentication unavailable"})
+		writeMCPManagementError(c, http.StatusServiceUnavailable, i18n.MsgMCPAuthenticationUnavailable)
 	}
 	return false
 }
@@ -35,7 +38,7 @@ func ListMCPCredentials(c *gin.Context) {
 	ownerID, role := c.GetInt("id"), c.GetInt("role")
 	credentials, err := model.ListMCPCredentials(c.Request.Context(), ownerID)
 	if err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "could not list MCP credentials"})
+		writeMCPManagementError(c, http.StatusInternalServerError, i18n.MsgMCPCredentialListFailed)
 		return
 	}
 	common.ApiSuccess(c, gin.H{"credentials": credentials, "available_tools": MCPAllowedTools(c.Request.Context(), ownerID, role)})
@@ -51,7 +54,7 @@ func CreateMCPCredential(c *gin.Context) {
 	// Read the entire bounded document so trailing or oversized data is rejected.
 	data, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, 16<<10))
 	if err != nil || common.UnmarshalUniqueObject(data, &req) != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid MCP credential request"})
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgInvalidParams)
 		return
 	}
 	if !validateMCPManager(c) {
@@ -67,15 +70,28 @@ func CreateMCPCredential(c *gin.Context) {
 		ExpiresAt:        req.ExpiresAt,
 		SurveyCampaignID: req.SurveyCampaignID,
 	}
-	secret, err := model.IssueMCPCredential(c.Request.Context(), credential, MCPAllowedTools(c.Request.Context(), ownerID, role))
+	available := MCPAllowedTools(c.Request.Context(), ownerID, role)
+	if role == common.RoleRootUser && req.SurveyCampaignID > 0 && slices.Contains(req.Scopes, mcpSurveyGrant.Name) {
+		// Issuance validates the campaign under the same transaction as the credential.
+		available = append(available, mcpSurveyGrant.Name)
+	}
+	secret, err := model.IssueMCPCredential(c.Request.Context(), credential, available)
 	if err != nil {
 		switch {
-		case errors.Is(err, model.ErrMCPName), errors.Is(err, model.ErrMCPExpiry), errors.Is(err, model.ErrMCPScopes), errors.Is(err, model.ErrMCPCampaign), errors.Is(err, model.ErrMCPCredentialLimit):
-			c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": err.Error()})
+		case errors.Is(err, model.ErrMCPName):
+			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialName)
+		case errors.Is(err, model.ErrMCPExpiry):
+			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialExpiry)
+		case errors.Is(err, model.ErrMCPScopes):
+			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialScopes)
+		case errors.Is(err, model.ErrMCPCampaign):
+			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialCampaign)
+		case errors.Is(err, model.ErrMCPCredentialLimit):
+			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialLimit)
 		case errors.Is(err, model.ErrMCPCredentialInvalid):
-			c.JSON(http.StatusForbidden, gin.H{"success": false, "message": "account authorization has changed"})
+			writeMCPManagementError(c, http.StatusForbidden, i18n.MsgMCPAuthorizationChanged)
 		default:
-			c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "could not create MCP credential"})
+			writeMCPManagementError(c, http.StatusInternalServerError, i18n.MsgMCPCredentialCreateFailed)
 		}
 		return
 	}
@@ -86,14 +102,14 @@ func CreateMCPCredential(c *gin.Context) {
 func RevokeMCPCredential(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil || id <= 0 {
-		c.JSON(http.StatusBadRequest, gin.H{"success": false, "message": "invalid credential ID"})
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgInvalidId)
 		return
 	}
 	if !validateMCPManager(c) {
 		return
 	}
 	if err := model.RevokeMCPCredential(c.Request.Context(), c.GetInt("id"), id); err != nil {
-		c.JSON(http.StatusInternalServerError, gin.H{"success": false, "message": "could not revoke MCP credential"})
+		writeMCPManagementError(c, http.StatusInternalServerError, i18n.MsgMCPCredentialRevokeFailed)
 		return
 	}
 	recordManageAudit(c, "mcp.credential.revoke_request", map[string]any{"credential_id": id})

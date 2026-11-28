@@ -16,19 +16,38 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
 import { McpSurveySetup } from '../mcp-survey-setup'
 
-test('creating a fixed reward campaign supplies its ID for evidence import', async () => {
-  const post = vi
-    .spyOn(api, 'post')
-    .mockResolvedValue({ data: { success: true, data: { id: 17 } } })
-  render(<McpSurveySetup />)
-  fireEvent.click(screen.getByText('Survey reward setup'))
+function renderSetup() {
+  render(<McpSurveySetup tools={['ticket_detail']} onCreate={vi.fn()} />)
+}
+
+function selectCampaign(id: string) {
+  fireEvent.change(screen.getByLabelText('Survey campaign ID'), {
+    target: { value: id },
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Use campaign' }))
+}
+
+test('creating a fixed reward campaign requires a future deadline and selects it for evidence import', async () => {
+  const localEnd = '2099-02-15T17:30'
+  const endsAt = new Date(localEnd).valueOf() / 1000
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { id: 17, ends_at: endsAt } },
+  })
+  renderSetup()
+  fireEvent.click(screen.getByText('Create campaign', { selector: 'summary' }))
   fireEvent.change(screen.getByLabelText('Campaign key'), {
     target: { value: 'winter-26' },
   })
@@ -38,30 +57,85 @@ test('creating a fixed reward campaign supplies its ID for evidence import', asy
   const amount = screen.getByLabelText(
     'Fixed reward per user (internal wallet units)'
   )
-  fireEvent.change(amount, { target: { value: '9007199254740992' } })
+  const deadline = screen.getByLabelText('Campaign end time')
   const button = screen.getByRole('button', { name: 'Create campaign' })
+  fireEvent.change(amount, { target: { value: '25' } })
   expect(button).toBeDisabled()
+  fireEvent.change(deadline, { target: { value: localEnd } })
+  await waitFor(() => expect(button).toBeEnabled())
+  fireEvent.change(amount, { target: { value: '9007199254740992' } })
+  await waitFor(() => expect(button).toBeDisabled())
   fireEvent.change(amount, { target: { value: '25' } })
   await waitFor(() => expect(button).toBeEnabled())
+  fireEvent.change(deadline, { target: { value: '2000-01-01T00:00' } })
+  await waitFor(() => expect(button).toBeDisabled())
+  fireEvent.change(deadline, { target: { value: localEnd } })
+  await waitFor(() => expect(button).toBeEnabled())
   fireEvent.click(button)
-  expect(await screen.findByRole('status')).toHaveTextContent('17')
-  expect(screen.getByLabelText('Survey campaign ID')).toHaveValue('17')
+  expect(await screen.findByText(/Survey campaign ID.*17/)).toBeVisible()
+  expect(screen.getByLabelText('Verified records (JSON)')).toBeVisible()
   expect(post).toHaveBeenCalledWith('/api/mcp/survey-campaigns', {
     campaign_key: 'winter-26',
     title: 'Winter survey',
     quota_units: 25,
+    ends_at: endsAt,
   })
+  fireEvent.click(screen.getByRole('button', { name: 'Change campaign' }))
+  fireEvent.click(screen.getByText('Create campaign', { selector: 'summary' }))
+  expect(screen.getByLabelText('Campaign end time')).toHaveValue('')
+  expect(screen.getByLabelText('Campaign key')).toHaveValue('')
 })
+
+test.each([
+  { reason: 'expired', ends_at: 946684800, closed_at: 0 },
+  { reason: 'closed early', ends_at: 4102444800, closed_at: 946684800 },
+])(
+  'does not offer credentials when campaign creation returns a $reason record',
+  async (result) => {
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        success: true,
+        data: { id: 21, ends_at: result.ends_at, closed_at: result.closed_at },
+      },
+    })
+    renderSetup()
+    fireEvent.click(
+      screen.getByText('Create campaign', { selector: 'summary' })
+    )
+    fireEvent.change(screen.getByLabelText('Campaign key'), {
+      target: { value: 'prior-activity' },
+    })
+    fireEvent.change(screen.getByLabelText('Title'), {
+      target: { value: 'Prior activity' },
+    })
+    fireEvent.change(
+      screen.getByLabelText('Fixed reward per user (internal wallet units)'),
+      { target: { value: '25' } }
+    )
+    fireEvent.change(screen.getByLabelText('Campaign end time'), {
+      target: { value: '2099-02-15T17:30' },
+    })
+    const create = screen.getByRole('button', { name: 'Create campaign' })
+    await waitFor(() => expect(create).toBeEnabled())
+    fireEvent.click(create)
+    expect(await screen.findByRole('status')).toHaveTextContent(
+      'Campaign 21 ended'
+    )
+    expect(
+      screen.queryByRole('button', { name: 'Create MCP credential' })
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByLabelText('Verified records (JSON)')
+    ).not.toBeInTheDocument()
+  }
+)
 
 test('import rejects unverified payment status and preserves explicit manual credits', async () => {
   const post = vi
     .spyOn(api, 'post')
     .mockResolvedValue({ data: { success: true } })
-  render(<McpSurveySetup />)
-  fireEvent.click(screen.getByText('Survey reward setup'))
-  fireEvent.change(screen.getByLabelText('Survey campaign ID'), {
-    target: { value: '17' },
-  })
+  renderSetup()
+  selectCampaign('17')
   const input = screen.getByLabelText('Verified records (JSON)')
   const submit = screen.getByRole('button', { name: 'Import verified records' })
   const incomplete = { user_id: 9, submission_id: 'S1' }
@@ -88,11 +162,8 @@ test('preserves raw account numbers for backend integer validation without round
   const post = vi
     .spyOn(api, 'post')
     .mockResolvedValue({ data: { success: false } })
-  render(<McpSurveySetup />)
-  fireEvent.click(screen.getByText('Survey reward setup'))
-  fireEvent.change(screen.getByLabelText('Survey campaign ID'), {
-    target: { value: '17' },
-  })
+  renderSetup()
+  selectCampaign('17')
   const text =
     '[{"user_id":9.00000000000000001,"submission_id":"S3","previously_credited":false}]'
   const input = screen.getByLabelText('Verified records (JSON)')
@@ -108,4 +179,25 @@ test('preserves raw account numbers for backend integer validation without round
     )
   )
   expect(input).toHaveValue(text)
+})
+
+test('ending an existing campaign sends its ID only after confirmation and leaves the operator at the picker', async () => {
+  const post = vi
+    .spyOn(api, 'post')
+    .mockResolvedValue({ data: { success: true } })
+  renderSetup()
+  selectCampaign('19')
+  fireEvent.click(screen.getByRole('button', { name: 'End campaign' }))
+  expect(post).not.toHaveBeenCalled()
+  const confirmation = await screen.findByRole('alertdialog')
+  fireEvent.click(
+    within(confirmation).getByRole('button', { name: 'End campaign' })
+  )
+  await waitFor(() =>
+    expect(post).toHaveBeenCalledWith('/api/mcp/survey-campaigns/19/end', {})
+  )
+  expect(await screen.findByLabelText('Survey campaign ID')).toBeVisible()
+  expect(
+    screen.queryByLabelText('Verified records (JSON)')
+  ).not.toBeInTheDocument()
 })
