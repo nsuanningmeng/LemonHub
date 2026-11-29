@@ -1,14 +1,41 @@
-# AGENTS.md — Project Conventions for new-api
+# AGENTS.md — Project Conventions for LemonHub
 
 DO NOT send optional commentary
 
 ## Overview
 
-This is an AI API gateway/proxy built with Go. It aggregates 40+ upstream AI providers (OpenAI, Claude, Gemini, Azure, AWS Bedrock, etc.) behind a unified API, with user management, billing, rate limiting, and an admin dashboard.
+LemonHub is a Go-based fork of new-api. It aggregates 40+ upstream AI providers behind a unified API and adds multi-tenant reseller sites, referral commissions, support tickets, and email campaigns. The root Go module retains the `github.com/QuantumNous/new-api` import path.
+
+## 开发与交付流程
+
+### 日常开发
+
+- 从用户实际使用的页面或 API 追到服务、数据库和后台任务。先确认受影响的主站与子站、角色权限、旧客户端省略字段时的行为，以及已有记录在新版中的含义。
+- 按功能拆分改动，每批验证一个可观察的结果。修复缺陷时先用定向回归复现，再检查修复后的结果。涉及余额、订阅或奖励时，同时核对账本与余额在重复请求、并发和事务回滚后的值。提交结果不确定时先对账，避免重放产生第二笔入账或退款。
+- 对资金、权限、迁移及跨模块改动安排独立复核，沿实际调用链检查失败路径。修复发现的问题后，重跑受影响用例。交付说明写清测试范围、跳过项及仍需验证的环境。
+
+### 本地验证
+
+| 改动范围 | 验证方式 |
+| --- | --- |
+| Go 后端 | 先运行受影响包的 `go test`。日常回归可用 `make test`，它覆盖根模块中除 `main` 外的包及独立的 `relaykit`。完整回归先在仓库根目录运行 `make build-web` 生成内嵌资源，再运行 `GOWORK=off go test ./...` 和 `GOWORK=off go vet ./...`。 |
+| `relaykit/` 或其对外接口 | 在 `relaykit/` 目录分别运行 `GOWORK=off go test ./...`、`GOWORK=off go vet ./...` 和 `GOWORK=off go build ./...`。 |
+| Web 前端 | 在 `web/` 按锁文件安装（`bun install --frozen-lockfile`），运行 `bun run test <测试文件>`、`bun run typecheck`，对改动文件检查 lint 和格式。只格式化涉及的文件。跨功能改动或发布前运行 `bun run test` 和 `bun run build`。组件交互和浏览器验证见 [前端规范](web/AGENTS.md)。 |
+
+### 上游选择性同步
+
+从最近一次同步记录取得已审查的上游 SHA，固定本次目标 SHA，逐提交对照 LemonHub 的实现。在 `docs/` 记录每项的处置及理由，包括完整或部分移植、本地已有等效实现、推迟或跳过。
+
+按子系统移植、测试和复核，重点核对子站权限、钱包与订阅结算、已保存的定价。上游修复依赖实验性插件时，先检查能否将所需行为移植到本地原生适配器。涉及语言文件时逐键合并，保留本地译文。可参考[逐提交处置记录](docs/upstream-sync-2026-10-23.md)。
+
+### 数据升级与发布
+
+- 涉及启动迁移或持久化兼容性时，用含代表性旧数据的数据库验证升级和重复启动。用 MySQL 8.2 验收应用镜像升级时，在隔离环境中用原数据库镜像和卷重建容器，再将备份恢复到新卷。逐阶段比对主库及独立日志库的旧行、字段值、索引和预期 DDL，并实际使用旧凭据登录或调用 API。生产停机预算需在真实规模的克隆库上单独测量。参见 [MySQL 升级验收记录](docs/mysql82-release-v0.5.6-2026-10-24.md) 和 [生产升级手册](docs/mysql82-production-upgrade.md)。
+- 执行发布任务时，从上一正式标签复核完整差异，在 `.github/release-notes/<tag>.md` 写明用户可见变化和升级影响。完整 CI 由 PR 事件或手动触发。核对通过 CI 的提交 SHA，将主分支快进到该提交，再创建并推送新的附注标签。等待 Release 和镜像工作流结束，核对发布附件及 `linux/amd64`、`linux/arm64` 镜像清单。生产部署按单独的部署任务执行。参见 [发布审查记录](docs/release-review-v0.5.6.md)。
 
 ## Tech Stack
 
-- **Backend**: Go 1.22+, Gin web framework, GORM v2 ORM
+- **Backend**: Go version pinned in `go.mod` and `relaykit/go.mod`, Gin web framework, GORM v2 ORM
 - **Frontend**: React 19, TypeScript, Rsbuild, Base UI, Tailwind CSS
 - **Databases**: SQLite, MySQL, PostgreSQL (all three must be supported)
 - **Cache**: Redis (go-redis) + in-memory cache
@@ -32,7 +59,7 @@ common/        — Shared utilities (JSON, crypto, Redis, env, rate-limit, etc.)
 dto/           — Data transfer objects (request/response structs)
 constant/      — Constants (API types, channel types, context keys)
 types/         — Type definitions (relay formats, file sources, errors)
-i18n/          — Backend internationalization (go-i18n, en/zh)
+i18n/          — Backend internationalization (go-i18n, en/zh-CN/zh-TW)
 oauth/         — OAuth provider implementations
 pkg/           — Internal packages (cachex, ionet)
 web/           — Frontend (React 19, Rsbuild, Base UI, Tailwind)
@@ -43,11 +70,11 @@ web/           — Frontend (React 19, Rsbuild, Base UI, Tailwind)
 
 ### Backend (`i18n/`)
 - Library: `nicksnyder/go-i18n/v2`
-- Languages: en, zh
+- Languages: en, zh-CN, zh-TW
 
 ### Frontend (`web/src/i18n/`)
 - Library: `i18next` + `react-i18next` + `i18next-browser-languagedetector`
-- Languages: en (base), zh (fallback), zh-TW, fr, ru, ja, vi
+- Locale files: en (fallback), zh, zh-TW, fr, ru, ja, vi
 - Translation files: `web/src/i18n/locales/{lang}.json` — flat JSON, keys are English source strings
 - Usage: `useTranslation()` hook, call `t('English key')` in components
 - CLI tools: `bun run i18n:sync` (from `web/`)
