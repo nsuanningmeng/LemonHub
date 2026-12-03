@@ -36,10 +36,13 @@ export async function previewMcpConsent(request: string, signal: AbortSignal) {
   return data.data
 }
 
+export type McpConsentDecision =
+  | { approve: true; credential_id: number; credential_revision: string }
+  | { approve: false }
+
 export async function submitMcpConsent(
   request: string,
-  approve: boolean,
-  credentialId: number | undefined,
+  decision: McpConsentDecision,
   registeredUri: string
 ) {
   const { data } = await api.post<{
@@ -47,11 +50,7 @@ export async function submitMcpConsent(
     data?: { redirect_uri: string }
   }>(
     '/api/mcp/oauth/consent',
-    {
-      request,
-      approve,
-      ...(approve && { credential_id: credentialId }),
-    },
+    { request, ...decision },
     { skipErrorHandler: true }
   )
   if (!data.success || !data.data?.redirect_uri) {

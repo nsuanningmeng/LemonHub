@@ -28,6 +28,10 @@ var commonFalseVal string
 var logKeyCol string
 var logGroupCol string
 
+func init() {
+	initCol()
+}
+
 func initCol() {
 	// init common column names
 	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
@@ -311,6 +315,9 @@ func migrateDB() error {
 		&MCPSurveyCampaign{},
 		&MCPSurveyEvidence{},
 		&MCPSubscriptionReceipt{},
+		&MCPAPIKeyCreateReceipt{},
+		&MCPRedemptionReceipt{},
+		&mcpAccountArchiveMigration{},
 		&AuthFlow{},
 		&ExternalIdentityClaim{},
 		&PasskeyCredential{},
@@ -359,6 +366,9 @@ func migrateDB() error {
 		&AuthzRole{},
 	)
 	if err != nil {
+		return err
+	}
+	if err := archiveMCPOrphanAccounts(DB); err != nil {
 		return err
 	}
 	if err := retireLegacyMCPSecrets(DB); err != nil {
@@ -452,6 +462,9 @@ func migrateDBFast() error {
 		{&MCPSurveyCampaign{}, "MCPSurveyCampaign"},
 		{&MCPSurveyEvidence{}, "MCPSurveyEvidence"},
 		{&MCPSubscriptionReceipt{}, "MCPSubscriptionReceipt"},
+		{&MCPAPIKeyCreateReceipt{}, "MCPAPIKeyCreateReceipt"},
+		{&MCPRedemptionReceipt{}, "MCPRedemptionReceipt"},
+		{&mcpAccountArchiveMigration{}, "MCPAccountArchiveMigration"},
 		{&AuthFlow{}, "AuthFlow"},
 		{&ExternalIdentityClaim{}, "ExternalIdentityClaim"},
 		{&PasskeyCredential{}, "PasskeyCredential"},
@@ -521,6 +534,9 @@ func migrateDBFast() error {
 		if err != nil {
 			return err
 		}
+	}
+	if err := archiveMCPOrphanAccounts(DB); err != nil {
+		return err
 	}
 	if err := retireLegacyMCPSecrets(DB); err != nil {
 		return err

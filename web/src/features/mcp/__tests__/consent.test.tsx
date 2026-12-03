@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -37,6 +37,7 @@ const preview = {
 }
 const active = {
   id: 3,
+  revision: 'a'.repeat(64),
   name: 'Support operations',
   oauth_enabled: true,
   scopes: ['ticket_detail'],
@@ -47,11 +48,13 @@ afterEach(() => useAuthStore.getState().auth.reset())
 
 function renderConsent(role: number, handle: string = request) {
   useAuthStore.getState().auth.setUser({ id: 11, username: 'operator', role })
+  const client = new QueryClient()
   render(
-    <QueryClientProvider client={new QueryClient()}>
+    <QueryClientProvider client={client}>
       <McpConsent request={handle} />
     </QueryClientProvider>
   )
+  return client
 }
 
 function consentApis() {
@@ -63,6 +66,8 @@ function consentApis() {
           active,
           { ...active, id: 4, name: 'Legacy', oauth_enabled: false },
           { ...active, id: 5, name: 'Expired', expires_at: 1 },
+          { ...active, id: 6, name: 'Missing revision', revision: undefined },
+          { ...active, id: 7, name: 'Invalid revision', revision: 'invalid' },
         ],
         available_tools: active.scopes,
         oauth_client_id: preview.client_id,
@@ -118,12 +123,66 @@ test('shows the registered client and grants only the explicitly selected active
   await user.click(approve)
   expect(post).toHaveBeenLastCalledWith(
     '/api/mcp/oauth/consent',
-    { request, approve: true, credential_id: active.id },
+    {
+      request,
+      approve: true,
+      credential_id: active.id,
+      credential_revision: active.revision,
+    },
     expect.any(Object)
   )
   expect(await screen.findByRole('alert')).toHaveTextContent(
     'Authorization could not be completed'
   )
+})
+
+test('requires an explicit new selection when the shared management query changes', async () => {
+  const { get, post } = consentApis()
+  const user = userEvent.setup()
+  const client = renderConsent(ROLE.ADMIN)
+  const radio = await screen.findByRole('radio', { name: active.name })
+  await user.click(radio)
+  const approve = screen.getByRole('button', { name: 'Authorize' })
+  expect(approve).toBeEnabled()
+
+  const next = { ...active, revision: 'b'.repeat(64), scopes: ['ticket_list'] }
+  const queryKey = ['mcp-credentials', 11]
+  const records = (item: typeof active) => ({
+    credentials: [item],
+    available_tools: item.scopes,
+    oauth_client_id: preview.client_id,
+    oauth_resource: preview.resource,
+  })
+  get.mockResolvedValue({ data: { success: true, data: records(next) } })
+  await user.click(
+    screen.getByRole('button', { name: 'Manage MCP connections' })
+  )
+  await screen.findByRole('dialog')
+  await act(() => client.invalidateQueries({ queryKey }))
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(
+    await screen.findByText(
+      'This connection changed. Select it again to review its current permissions.'
+    )
+  ).toBeVisible()
+  expect(radio).not.toBeChecked()
+  expect(approve).toBeDisabled()
+  expect(post).toHaveBeenCalledTimes(1)
+
+  // A reappearing old cache entry cannot restore a discarded choice.
+  await act(async () => {
+    client.setQueryData(queryKey, records(active))
+  })
+  expect(approve).toBeDisabled()
+  await act(async () => {
+    client.setQueryData(queryKey, records(next))
+  })
+  await user.click(radio)
+  expect(await screen.findByText('List support tickets')).toBeVisible()
+  expect(approve).toBeEnabled()
 })
 
 test('allows denial without choosing a connection and handles an expired decision', async () => {
@@ -150,8 +209,17 @@ test('accepts the registered HTTPS callback with its original query and OAuth re
     data: { success: true, data: { redirect_uri: next } },
   })
   expect(
-    (await submitMcpConsent(request, true, active.id, preview.redirect_uri))
-      .href
+    (
+      await submitMcpConsent(
+        request,
+        {
+          approve: true,
+          credential_id: active.id,
+          credential_revision: active.revision,
+        },
+        preview.redirect_uri
+      )
+    ).href
   ).toBe(next)
 })
 
@@ -166,6 +234,14 @@ test.each([
     data: { success: true, data: { redirect_uri: next } },
   })
   await expect(
-    submitMcpConsent(request, true, active.id, preview.redirect_uri)
+    submitMcpConsent(
+      request,
+      {
+        approve: true,
+        credential_id: active.id,
+        credential_revision: active.revision,
+      },
+      preview.redirect_uri
+    )
   ).rejects.toThrow()
 })

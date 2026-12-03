@@ -35,6 +35,9 @@ const serverErrorMessageKeys = {
     'Authentication is temporarily unavailable.',
   'mcp.credential_list_failed': 'Could not load MCP credentials.',
   'mcp.credential_create_failed': 'Could not create the MCP credential.',
+  'mcp.credential_changed':
+    'This connection changed. Reload its settings before saving.',
+  'mcp.credential_update_failed': 'Could not update the MCP connection.',
   'mcp.credential_revoke_failed': 'Could not revoke the MCP credential.',
   'mcp.credential_name':
     'Use 1 to 80 printable characters for the credential name.',
@@ -44,6 +47,18 @@ const serverErrorMessageKeys = {
   'mcp.credential_campaign':
     'A reward credential requires an active campaign and root access.',
   'mcp.credential_limit': 'The MCP credential limit has been reached.',
+  'token.quota_conflict':
+    'The API key balance changed. Refresh before trying again.',
+  'token.cache_unconfirmed':
+    'API key settings were saved, but the cache refresh could not be confirmed. Refresh to check the current settings.',
+  'redemption.edit_unavailable':
+    'A used code cannot be edited. A refunded code cannot be reactivated, and a purchased code retains its original face value.',
+  'redemption.increase_face_value':
+    'Increase the face value per code. Its procurement cost rounds to zero at the current price.',
+  'redemption.void_before_delete':
+    'Void this purchased code to refund its procurement cost before deleting it.',
+  'redemption.already_refunded':
+    'This code’s procurement cost has already been refunded.',
   AUTH_SESSION_LIMIT:
     'Too many active login sessions. On a device where you are already signed in, open Login sessions and use “Sign out other sessions” to revoke them. If you cannot access a signed-in device, reset your password to sign out all sessions.',
   AUTH_SESSION_ISSUANCE_LIMIT:

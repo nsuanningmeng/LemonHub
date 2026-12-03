@@ -28,8 +28,9 @@ func TestMCPAdminDelegationRequiresALiveRouteBoundPrincipal(t *testing.T) {
 	require.NoError(t, model.DB.Create(session).Error)
 	binding := model.MCPOAuthBinding{
 		ClientID: cfg.ClientID, RedirectURI: cfg.RedirectURI, Resource: cfg.Issuer + "/mcp",
-		CodeChallenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
-		SessionID:     session.SID, SessionVersion: session.Version,
+		CredentialRevision: credential.Revision,
+		CodeChallenge:      "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+		SessionID:          session.SID, SessionVersion: session.Version,
 		ConsentRequest: strings.Repeat("A", 43), ConsentExpiresAt: common.GetTimestamp() + 600,
 	}
 	code, err := model.AuthorizeMCPOAuth(t.Context(), admin.Id, admin.Role, admin.AuthVersion, credential.ID, binding)

@@ -239,3 +239,36 @@ func TestMCPOAuthSQLiteUpgradeKeepsLegacyDelegationsAndUniqueTokenDigests(t *tes
 		})
 	}
 }
+
+func TestMCPOAuthSQLiteUpgradeKeepsAnActiveConnectionEditable(t *testing.T) {
+	owner := setupMCPCredentialTest(t)
+	ctx := t.Context()
+	cred := MCPCredential{OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Name: "live", Scopes: MCPToolScopes{"usage_logs"}}
+	access := issueMCPTestAccess(t, &cred, cred.Scopes)
+	binding := mcpTestBinding(t, &cred)
+	manager := MCPManagerSession{OwnerID: owner.Id, Role: owner.Role, AuthVersion: owner.AuthVersion, SessionID: binding.SessionID, SessionVersion: binding.SessionVersion}
+	// The previous OAuth schema already stored live tokens but had no edit generation.
+	require.NoError(t, DB.Exec("ALTER TABLE mcp_credentials DROP COLUMN edit_version").Error)
+	name := "renamed"
+	for pass := range 2 {
+		require.NoError(t, prepareMCPOAuthSQLiteColumns(DB))
+		require.NoError(t, DB.AutoMigrate(&MCPCredential{}))
+		require.NoError(t, retireLegacyMCPSecrets(DB))
+		rows, err := ListMCPCredentials(ctx, owner.Id)
+		require.NoError(t, err)
+		require.Len(t, rows, 1)
+		require.NotEmpty(t, rows[0].Revision)
+		resolved, _, err := ResolveMCPOAuthAccess(ctx, access, mcpOAuthTestResource)
+		require.NoError(t, err)
+		require.Equal(t, cred.ID, resolved.ID)
+		if pass == 0 {
+			updated, reauthorize, err := UpdateMCPOAuthDelegation(ctx, manager, cred.ID, MCPCredentialEdit{BaseRevision: rows[0].Revision, Name: &name}, nil)
+			require.NoError(t, err)
+			require.False(t, reauthorize)
+			assert.Equal(t, cred.ID, updated.ID)
+		} else {
+			assert.Equal(t, name, rows[0].Name)
+			assert.Equal(t, cred.Scopes, rows[0].Scopes)
+		}
+	}
+}

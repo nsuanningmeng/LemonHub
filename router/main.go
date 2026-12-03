@@ -3,6 +3,7 @@ package router
 import (
 	"net/http"
 	"os"
+	"path"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -57,8 +58,11 @@ func SetRouter(router *gin.Engine, assets WebAssets) {
 // to dashboard scripts or forward its query string to an external frontend.
 func rejectUnmatchedMCPEndpoint(c *gin.Context) bool {
 	var allow string
-	path := strings.TrimRight(c.Request.URL.Path, "/")
-	switch path {
+	// A frontend router or proxy can normalize dot segments, repeated slashes
+	// and case. Keep both spellings on the issuer before considering a redirect.
+	rawPath := strings.ToLower(c.Request.URL.Path)
+	cleanPath := path.Clean(rawPath)
+	switch cleanPath {
 	case "/mcp-consent", "/mcp/oauth/authorize":
 		allow = "GET"
 	case "/mcp/oauth/token":
@@ -68,9 +72,15 @@ func rejectUnmatchedMCPEndpoint(c *gin.Context) bool {
 	case "/.well-known/oauth-protected-resource/mcp", "/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server":
 		allow = "GET, OPTIONS"
 	default:
-		if path != "/mcp/oauth" && !strings.HasPrefix(path, "/mcp/oauth/") &&
-			path != "/api/mcp" && !strings.HasPrefix(path, "/api/mcp/") &&
-			path != "/api/mcp-credentials" && !strings.HasPrefix(path, "/api/mcp-credentials/") {
+		reserved := false
+		for _, prefix := range []string{"/mcp", "/mcp-consent", "/api/mcp", "/api/mcp-credentials",
+			"/.well-known/oauth-protected-resource", "/.well-known/oauth-authorization-server"} {
+			if cleanPath == prefix || strings.HasPrefix(cleanPath, prefix+"/") || strings.HasPrefix(rawPath, prefix+"/") {
+				reserved = true
+				break
+			}
+		}
+		if !reserved {
 			return false
 		}
 	}

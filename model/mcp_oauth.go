@@ -29,7 +29,7 @@ var pkceVerifierPattern = regexp.MustCompile(`^[a-zA-Z0-9._~-]{43,128}$`)
 
 type MCPOAuthBinding struct {
 	ClientID, RedirectURI, Resource, CodeChallenge string
-	SessionID, ConsentRequest                      string
+	SessionID, ConsentRequest, CredentialRevision  string
 	ConsentExpiresAt                               int64
 	SessionVersion                                 int64
 }
@@ -120,6 +120,12 @@ func AuthorizeMCPOAuth(ctx context.Context, ownerID, role int, authVersion int64
 		now = common.GetTimestamp()
 		if check.RowsAffected == 0 || min(cred.ExpiresAt, session.ExpiresAt, binding.ConsentExpiresAt) <= now {
 			return ErrMCPCredentialInvalid
+		}
+		// Approval applies only to the delegation shown to this browser. Check
+		// the locked row before replacing a pending code or active token family.
+		if len(binding.CredentialRevision) != 2*sha256.Size ||
+			!hmac.Equal([]byte(binding.CredentialRevision), []byte(cred.ManagementRevision())) {
+			return ErrMCPRecordChanged
 		}
 		res := tx.Model(&cred).Updates(map[string]any{
 			"oauth_delegation_hash": cred.delegationDigest(cfg),
@@ -328,6 +334,26 @@ func (credential *MCPCredential) liveAccess(db *gorm.DB) (*MCPCredential, error)
 		return nil, ErrMCPCredentialInvalid
 	}
 	return current, nil
+}
+
+// Hold the operator and the delegated tool grant through a management write.
+// Callers check the access deadline again before committing the transaction.
+func lockMCPToolGrant(tx *gorm.DB, credential *MCPCredential, scope string) (*MCPCredential, error) {
+	if credential == nil || credential.ID <= 0 || !credential.Allows(scope) {
+		return nil, ErrMCPCredentialInvalid
+	}
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		// SQLite has no SELECT FOR UPDATE. Take the writer lock before reading
+		// the grant so rotation or revocation cannot race a deferred snapshot.
+		if err := tx.Model(&MCPCredential{}).Where("id = ?", credential.ID).
+			UpdateColumn("oauth_enabled", gorm.Expr("oauth_enabled")).Error; err != nil {
+			return nil, err
+		}
+	}
+	if _, err := mcpOwner(lockForUpdate(tx), credential.OwnerID, credential.OwnerRole, credential.OwnerAuthVersion); err != nil {
+		return nil, err
+	}
+	return credential.liveAccess(lockForUpdate(tx))
 }
 
 func RevalidateMCPCredential(ctx context.Context, credential *MCPCredential) error {

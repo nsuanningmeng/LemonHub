@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, KeyRound, Settings2, WalletCards } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm, type SubmitErrorHandler } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -100,6 +100,7 @@ export function ApiKeysMutateDrawer({
   const { t } = useTranslation()
   const isUpdate = !!currentRow
   const currentRowId = currentRow?.id
+  const originalQuota = useRef(0)
   const { triggerRefresh } = useApiKeys()
   const [isSubmitting, setIsSubmitting] = useState(false)
   const [advancedOpen, setAdvancedOpen] = useState(false)
@@ -215,6 +216,7 @@ export function ApiKeysMutateDrawer({
     if (initializedTarget === target) return
     if (isUpdate && currentRow) {
       if (apiKeyData?.success && apiKeyData.data) {
+        originalQuota.current = apiKeyData.data.remain_quota
         form.reset(
           transformApiKeyToFormDefaults(
             apiKeyData.data,
@@ -281,16 +283,23 @@ export function ApiKeysMutateDrawer({
       const basePayload = transformFormDataToPayload(data)
 
       if (isUpdate && currentRow) {
+        const defaults = form.formState.defaultValues
+        const keepStoredBalance =
+          data.unlimited_quota ||
+          (originalQuota.current >= 0 &&
+            data.remain_quota_dollars === defaults?.remain_quota_dollars)
         const result = await updateApiKey({
           ...basePayload,
           id: currentRow.id,
+          expected_remain_quota: originalQuota.current,
+          remain_quota: keepStoredBalance
+            ? originalQuota.current
+            : basePayload.remain_quota,
         })
         if (result.success) {
           toast.success(t(SUCCESS_MESSAGES.API_KEY_UPDATED))
           onOpenChange(false)
           triggerRefresh()
-        } else {
-          toast.error(result.message || t(ERROR_MESSAGES.UPDATE_FAILED))
         }
       } else {
         // Create mode - handle batch creation

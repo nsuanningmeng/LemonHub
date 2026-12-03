@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 func validateMCPManager(c *gin.Context) bool {
@@ -40,6 +42,12 @@ func ListMCPCredentials(c *gin.Context) {
 	if err != nil {
 		writeMCPManagementError(c, http.StatusInternalServerError, i18n.MsgMCPCredentialListFailed)
 		return
+	}
+	authVersion := c.GetInt64("auth_version")
+	for i := range credentials {
+		if credentials[i].OwnerRole != role || credentials[i].OwnerAuthVersion != authVersion {
+			credentials[i].Revision = ""
+		}
 	}
 	data := gin.H{"credentials": credentials, "available_tools": MCPAllowedTools(c.Request.Context(), ownerID, role)}
 	if config, ok := common.GetMCPOAuthConfig(); ok {
@@ -86,26 +94,83 @@ func CreateMCPCredential(c *gin.Context) {
 	}
 	err = model.CreateMCPOAuthDelegation(c.Request.Context(), credential, available)
 	if err != nil {
-		switch {
-		case errors.Is(err, model.ErrMCPName):
-			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialName)
-		case errors.Is(err, model.ErrMCPExpiry):
-			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialExpiry)
-		case errors.Is(err, model.ErrMCPScopes):
-			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialScopes)
-		case errors.Is(err, model.ErrMCPCampaign):
-			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialCampaign)
-		case errors.Is(err, model.ErrMCPCredentialLimit):
-			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialLimit)
-		case errors.Is(err, model.ErrMCPCredentialInvalid):
-			writeMCPManagementError(c, http.StatusForbidden, i18n.MsgMCPAuthorizationChanged)
-		default:
-			writeMCPManagementError(c, http.StatusInternalServerError, i18n.MsgMCPCredentialCreateFailed)
-		}
+		writeMCPCredentialError(c, err, i18n.MsgMCPCredentialCreateFailed)
 		return
 	}
 	recordManageAudit(c, "mcp.credential.issue", map[string]any{"credential_id": credential.ID})
 	common.ApiSuccess(c, gin.H{"credential": credential})
+}
+
+func UpdateMCPCredential(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	if err != nil || id <= 0 {
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgInvalidId)
+		return
+	}
+	var fields map[string]json.RawMessage
+	body, valid := readMCPOAuthBody(c, "application/json", 16<<10)
+	if !valid || common.UnmarshalUniqueObject(body, &fields) != nil {
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgInvalidParams)
+		return
+	}
+	for key, value := range fields {
+		if (key != "base_revision" && key != "name" && key != "scopes" && key != "expires_at") || common.GetJsonType(value) == "null" {
+			writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgInvalidParams)
+			return
+		}
+	}
+	var edit model.MCPCredentialEdit
+	if common.Unmarshal(body, &edit) != nil {
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgInvalidParams)
+		return
+	}
+	if !validateMCPManager(c) {
+		return
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 5*time.Second)
+	defer cancel()
+	manager := model.MCPManagerSession{OwnerID: c.GetInt("id"), Role: c.GetInt("role"), AuthVersion: c.GetInt64("auth_version"),
+		SessionID: c.GetString("session_id"), SessionVersion: c.GetInt64("session_version")}
+	var available []string
+	if edit.Scopes != nil {
+		available = MCPAllowedTools(ctx, manager.OwnerID, manager.Role)
+		if manager.Role == common.RoleRootUser {
+			// The model admits the activity tool only on its original bound delegation.
+			available = append(available, mcpSurveyGrant.Name)
+		}
+	}
+	credential, reauthorize, err := model.UpdateMCPOAuthDelegation(ctx, manager, id, edit, available)
+	if err != nil {
+		writeMCPCredentialError(c, err, i18n.MsgMCPCredentialUpdateFailed)
+		return
+	}
+	recordManageAudit(c, "mcp.credential.update", map[string]any{"credential_id": id, "reauthorization_required": reauthorize})
+	common.ApiSuccess(c, gin.H{"credential": credential, "reauthorization_required": reauthorize})
+}
+
+func writeMCPCredentialError(c *gin.Context, err error, fallback string) {
+	switch {
+	case errors.Is(err, model.ErrMCPCredentialEdit):
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgInvalidParams)
+	case errors.Is(err, model.ErrMCPRecordChanged):
+		writeMCPManagementError(c, http.StatusConflict, i18n.MsgMCPCredentialChanged)
+	case errors.Is(err, gorm.ErrRecordNotFound):
+		writeMCPManagementError(c, http.StatusNotFound, i18n.MsgNotFound)
+	case errors.Is(err, model.ErrMCPName):
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialName)
+	case errors.Is(err, model.ErrMCPExpiry):
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialExpiry)
+	case errors.Is(err, model.ErrMCPScopes):
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialScopes)
+	case errors.Is(err, model.ErrMCPCampaign):
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialCampaign)
+	case errors.Is(err, model.ErrMCPCredentialLimit):
+		writeMCPManagementError(c, http.StatusBadRequest, i18n.MsgMCPCredentialLimit)
+	case errors.Is(err, model.ErrMCPCredentialInvalid):
+		writeMCPManagementError(c, http.StatusForbidden, i18n.MsgMCPAuthorizationChanged)
+	default:
+		writeMCPManagementError(c, http.StatusInternalServerError, fallback)
+	}
 }
 
 func RevokeMCPCredential(c *gin.Context) {

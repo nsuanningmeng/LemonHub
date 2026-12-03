@@ -1,6 +1,7 @@
 package model
 
 import (
+	"context"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -63,6 +64,10 @@ func TestTokenUpdateSynchronouslyNarrowsPreheatedAutoGroupsCache(t *testing.T) {
 // cacheSetTokenForTest 以测试身份写入完整 token 缓存（含额度字段），
 // 模拟“已水合”的缓存状态。
 func cacheSetTokenForTest(token Token) error {
-	_, err := cacheInitToken(token)
+	snapshot, err := common.RDB.Time(context.Background()).Result()
+	if err != nil {
+		return err
+	}
+	_, err = cacheInitToken(token, snapshot)
 	return err
 }

@@ -50,7 +50,8 @@ func exchangeMCPTestDelegation(t *testing.T, credential *model.MCPCredential, ow
 		ClientID: mcpTestClientID, RedirectURI: mcpTestCallback,
 		Resource: issuer + "/mcp", CodeChallenge: oauth2.S256ChallengeFromVerifier(verifier),
 		SessionID: identity.SessionID, SessionVersion: identity.SessionVersion,
-		ConsentRequest: oauth2.GenerateVerifier(), ConsentExpiresAt: time.Now().Add(10 * time.Minute).Unix(),
+		CredentialRevision: credential.Revision,
+		ConsentRequest:     oauth2.GenerateVerifier(), ConsentExpiresAt: time.Now().Add(10 * time.Minute).Unix(),
 	}
 	code, err := model.AuthorizeMCPOAuth(t.Context(), owner.Id, owner.Role, owner.AuthVersion, credential.ID, binding)
 	require.NoError(t, err)
@@ -122,6 +123,7 @@ func approveMCPBrowserGrant(t *testing.T, engine *gin.Engine, authorizeURL, logi
 	assert.Equal(t, "mcp", display.Data["scope"])
 
 	params["credential_id"], params["approve"] = credentialID, true
+	params["credential_revision"] = browserMCPGrantRevision(t, engine, issuer, login, credentialID)
 	result := mcpOAuthConsentRequest(t, engine, issuer+"/api/mcp/oauth/consent", issuer, login, flow.cookie, params)
 	require.Equal(t, http.StatusOK, result.Code)
 	var approval struct {
@@ -250,7 +252,8 @@ func TestMCPOAuthConsentRequiresSameBrowserOperatorAndOwnedDelegation(t *testing
 	}
 	flow := beginMCPBrowserGrant(t, engine, issuer+"/mcp/oauth/authorize?"+form.Encode())
 	target := issuer + "/api/mcp/oauth/consent"
-	approve := map[string]any{"request": flow.handle, "credential_id": credential.ID, "approve": true}
+	approve := map[string]any{"request": flow.handle, "credential_id": credential.ID, "approve": true,
+		"credential_revision": browserMCPGrantRevision(t, engine, issuer, login.AccessToken, credential.ID)}
 	for _, rejected := range []struct {
 		name, origin, login string
 		cookie              *http.Cookie
@@ -338,10 +341,14 @@ func TestMCPOAuthConsentPageStaysOnTheIssuer(t *testing.T) {
 			assert.Empty(t, wrongMethod.Header().Get("Location"))
 			assert.Contains(t, wrongMethod.Header().Get("Cache-Control"), "no-store")
 			assert.NotContains(t, wrongMethod.Body.String(), "placeholder")
-			unknown := request(issuer + "/mcp/oauth/unknown?code=placeholder")
-			assert.Equal(t, http.StatusNotFound, unknown.Code)
-			assert.Empty(t, unknown.Header().Get("Location"))
-			assert.Contains(t, unknown.Header().Get("Cache-Control"), "no-store")
+			for _, path := range []string{"/mcp/oauth/unknown", "/mcp/other", "/mcp-consent/other", "/MCP/other", "/api//mcp-credentials/other", "/mcp/../other",
+				"/.well-known/oauth-protected-resource/other", "/.well-known/oauth-authorization-server/other"} {
+				unknown := request(issuer + path + "?code=placeholder")
+				assert.Equal(t, http.StatusNotFound, unknown.Code, path)
+				assert.Empty(t, unknown.Header().Get("Location"), path)
+				assert.Contains(t, unknown.Header().Get("Cache-Control"), "no-store", path)
+				assert.NotContains(t, unknown.Body.String(), "/analytics.js", path)
+			}
 			// The login provider callback namespace still belongs to the dashboard.
 			for _, path := range []string{"/oauth/authorize?code=login", "/oauth?code=login", "/sign-in?redirect=%2Fmcp-consent", "/otp", "/user/reset?token=reset"} {
 				callback := request(issuer + path)

@@ -172,6 +172,9 @@ func GetUserCache(userId int) (*UserBase, error) {
 			// balance if a quota fence appeared after the database read.
 			return nil, fmt.Errorf("%w: failed to populate user %d cache: %v", ErrQuotaCacheUnavailable, userId, err)
 		}
+		// Hydration preserves an existing live wallet. Return that balance
+		// (and recheck the auth/settlement fences) on the first read as well.
+		return cacheGetUserBase(userId)
 	}
 	return user.ToBaseUser(), nil
 }

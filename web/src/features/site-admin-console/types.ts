@@ -28,6 +28,7 @@ export { type WalletLog }
 
 export interface ApiResponse<T = unknown> {
   success: boolean
+  code?: string
   message?: string
   data?: T
 }
@@ -70,10 +71,11 @@ export const redemptionSchema = z.object({
   site_id: z.number(),
   user_id: z.number(),
   key: z.string(),
-  status: z.number(), // 1 enabled, 2 used, 3 disabled
+  status: z.number(), // 1 enabled, 2 disabled, 3 used
   name: z.string(),
   quota: z.number(),
   cost_amount: z.number(), // 厘
+  can_void: z.boolean().optional(),
   created_time: z.number(),
   redeemed_time: z.number(),
   used_user_id: z.number(),

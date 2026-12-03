@@ -85,9 +85,16 @@ var mcpManagementTools = []mcpTool{
 		Required:   []string{"id", "base_revision"}, Run: mcpUpdateUser,
 	},
 	{
-		Name: "usage_logs", ReadOnly: true, Description: "List consumption and error records, newest first. Includes billing and request metadata only. Time range is inclusive and limited to 31 days.",
+		Name: "usage_logs", ReadOnly: true, Description: "List consumption and error metadata, newest first. Filter by an exact gateway request_id or errors_only. Use usage_error_detail if authorized for diagnostics. Time range is inclusive and limited to 31 days.",
 		Properties: mcpUsageParams(true, true),
 		Required:   []string{"start", "end"}, Run: mcpListUsageLogs,
+	},
+	{
+		Name: "usage_error_detail", ReadOnly: true, Description: "Read safe diagnostics and retry status of an error by log_id alone, or by exact gateway request_id, start and end (Unix seconds, inclusive, up to 31 days) and optional channel_id. ClickHouse uses the request_id mode. Returns up to ten attempts.",
+		Properties: map[string]mcpParam{
+			"log_id": mcpManagementID, "request_id": {Type: "string", MaxLength: 64}, "channel_id": mcpManagementID,
+			"start": {Type: "integer", Minimum: 1}, "end": {Type: "integer", Minimum: 1},
+		}, Run: mcpUsageErrorDetail,
 	},
 	{
 		Name: "usage_summary", ReadOnly: true, Description: "Total billed internal quota, normalized token count and request count for consumption records in an inclusive time range up to 31 days. quota and tokens are exact decimal strings.",
@@ -121,6 +128,8 @@ func mcpUsageParams(limit, offset bool) map[string]mcpParam {
 	}
 	if offset {
 		props["offset"] = mcpManagementOffset
+		props["request_id"] = mcpParam{Type: "string", MaxLength: 64, Description: "Exact gateway request ID."}
+		props["errors_only"] = mcpParam{Type: "boolean", Description: "Return only error attempts."}
 	}
 	return props
 }
@@ -416,6 +425,13 @@ func mcpListUsageLogs(c *gin.Context, args map[string]any) (any, error) {
 	if err != nil {
 		return nil, err
 	}
+	if id, present := args["request_id"].(string); present {
+		if !model.ValidMCPLogRequestID(id) {
+			return nil, mcpError("Supply a valid exact gateway request ID.")
+		}
+		filter.RequestID = id
+	}
+	filter.ErrorsOnly, _ = args["errors_only"].(bool)
 	offset, limit := mcpPageArgs(args)
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
@@ -424,6 +440,28 @@ func mcpListUsageLogs(c *gin.Context, args map[string]any) (any, error) {
 		return nil, mcpError("A request ID or model on this page exceeds the 1 KiB limit. Use the dashboard.")
 	}
 	return rows, err
+}
+
+func mcpUsageErrorDetail(c *gin.Context, args map[string]any) (any, error) {
+	id, _ := args["log_id"].(int)
+	filter := model.MCPUsageFilter{SiteScope: middleware.EffectiveSiteScope(c)}
+	filter.RequestID, _ = args["request_id"].(string)
+	filter.Start, _ = args["start"].(int)
+	filter.End, _ = args["end"].(int)
+	filter.ChannelID, _ = args["channel_id"].(int)
+	if id > 0 && len(args) != 1 {
+		return nil, mcpError("Use log_id alone or request_id with its time range.")
+	}
+	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
+	defer cancel()
+	page, err := filter.ErrorDetails(ctx, id)
+	switch {
+	case errors.Is(err, model.ErrMCPLogLookup):
+		return nil, mcpError("Supply log_id alone, or an exact gateway request_id and a time range of at most 31 days. ClickHouse requires the request_id and time range.")
+	case errors.Is(err, model.ErrMCPListTextTooLarge):
+		return nil, mcpError("A request ID exceeds the 1 KiB limit. Use the dashboard.")
+	}
+	return page, err
 }
 
 // LIMIT bounds the result of GROUP BY but not the input rows. Keep report

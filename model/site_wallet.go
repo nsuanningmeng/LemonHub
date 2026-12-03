@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"math"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -81,13 +82,13 @@ func AddSiteWallet(tx *gorm.DB, siteId int, amount int64, logType int, relatedId
 		return errors.New("入账金额必须为正")
 	}
 	res := tx.Model(&Site{}).
-		Where("id = ?", siteId).
+		Where("id = ? AND wallet_balance <= ?", siteId, math.MaxInt64-amount).
 		Update("wallet_balance", gorm.Expr("wallet_balance + ?", amount))
 	if res.Error != nil {
 		return res.Error
 	}
 	if res.RowsAffected == 0 {
-		return errors.New("子站不存在")
+		return errors.New("子站不存在或钱包余额将超过上限")
 	}
 	balanceAfter, err := lockedWalletBalance(tx, siteId)
 	if err != nil {

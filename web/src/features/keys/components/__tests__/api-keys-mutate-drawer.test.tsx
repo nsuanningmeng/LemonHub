@@ -27,6 +27,8 @@ import {
 import { useState } from 'react'
 import { afterEach, describe, expect, test, vi } from 'vitest'
 
+import { parseQuotaFromDollars, quotaUnitsToDollars } from '@/lib/format'
+
 import type { ApiKey } from '../../types'
 
 const { createInstance } = await import('i18next')
@@ -443,7 +445,7 @@ describe('API key required group selection', () => {
         name: 'existing-key',
         key: 'masked-key',
         status: 1,
-        remain_quota: 0,
+        remain_quota: 73,
         used_quota: 0,
         unlimited_quota: true,
         expired_time: -1,
@@ -480,6 +482,77 @@ describe('API key required group selection', () => {
         id: 42,
         name: 'existing-key',
         group: 'vip',
+        remain_quota: 73,
+        expected_remain_quota: 73,
+      })
+    }
+  )
+
+  test.each([
+    {
+      unlimited: false,
+      saved: 73,
+      amount: undefined,
+      description: 'enabling unlimited quota',
+    },
+    {
+      unlimited: true,
+      saved: 73,
+      amount: undefined,
+      description: 'returning to finite quota',
+    },
+    {
+      unlimited: true,
+      saved: 73,
+      amount: 3,
+      description: 'entering a new finite amount',
+    },
+    {
+      unlimited: true,
+      saved: -73,
+      amount: undefined,
+      description: 'switching a negative unlimited balance to finite quota',
+    },
+  ])(
+    'submits the expected balance when $description',
+    async ({ unlimited, saved, amount }) => {
+      const existingKey: ApiKey = {
+        id: 37,
+        name: 'operations-key',
+        key: 'masked',
+        status: 1,
+        remain_quota: saved,
+        used_quota: 4,
+        unlimited_quota: unlimited,
+        expired_time: -1,
+        created_time: 1,
+        accessed_time: 0,
+        group: 'default',
+        auto_groups: null,
+        cross_group_retry: false,
+        model_limits_enabled: false,
+        model_limits: '',
+        allow_ips: '',
+      }
+      const updates: Array<Record<string, unknown>> = []
+      installApiFixtures([], existingKey, updates)
+      await renderCreateDrawer(existingKey)
+      fireEvent.click(screen.getByRole('switch', { name: 'Unlimited Quota' }))
+      if (unlimited) {
+        const balance = screen.getByRole<HTMLInputElement>('spinbutton')
+        expect(balance).toHaveValue(quotaUnitsToDollars(Math.max(0, saved)))
+        if (amount !== undefined) changeInput(balance, String(amount))
+      }
+      fireEvent.click(findButton('Save changes', true))
+      await waitFor(() => expect(updates).toHaveLength(1))
+      expect(updates[0]).toMatchObject({
+        id: existingKey.id,
+        expected_remain_quota: existingKey.remain_quota,
+        remain_quota:
+          amount === undefined
+            ? Math.max(0, saved)
+            : parseQuotaFromDollars(amount),
+        unlimited_quota: !unlimited,
       })
     }
   )

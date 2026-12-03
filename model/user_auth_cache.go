@@ -51,7 +51,7 @@ func writeUserCache(user *UserBase, includeQuota bool) error {
 }
 
 func writeUserCacheUnderQuotaFence(user *UserBase, includeQuota bool, quotaFenceToken string) error {
-	return writeUserCacheWithTaskBillingFences(user, includeQuota, quotaFenceToken, nil)
+	return writeUserCacheWithTaskBillingFences(context.Background(), user, includeQuota, quotaFenceToken, nil)
 }
 
 func writeUserCacheUnderTaskBillingFences(
@@ -60,10 +60,11 @@ func writeUserCacheUnderTaskBillingFences(
 	fenceValues []string,
 	releaseTaskFences bool,
 ) error {
-	return writeUserCacheWithTaskBillingFences(user, includeQuota, "", fenceValues, releaseTaskFences)
+	return writeUserCacheWithTaskBillingFences(context.Background(), user, includeQuota, "", fenceValues, releaseTaskFences)
 }
 
 func writeUserCacheWithTaskBillingFences(
+	ctx context.Context,
 	user *UserBase,
 	includeQuota bool,
 	quotaFenceToken string,
@@ -152,7 +153,7 @@ return 1`
 		args = append(args, fenceValue)
 	}
 	args = append(args, common.GetUUID(), user.CacheExpiresAt, mac)
-	result, err := common.RDB.Eval(context.Background(), script,
+	result, err := common.RDB.Eval(ctx, script,
 		[]string{
 			getUserCacheKey(user.Id), getUserAuthFenceKey(user.Id), getUserAuthVersionKey(user.Id),
 			getUserQuotaUncertaintyKey(user.Id), getTaskBillingUserQuotaFenceKey(user.Id),
@@ -202,6 +203,10 @@ func getUserAuthVersionFloorContext(ctx context.Context, userId int) (int64, err
 // hash must have expired; a committed update is promoted separately to a
 // permanent monotonic version floor.
 func SetUserAuthVersionFence(userId int, authVersion int64) error {
+	return setUserAuthVersionFence(context.Background(), userId, authVersion)
+}
+
+func setUserAuthVersionFence(ctx context.Context, userId int, authVersion int64) error {
 	if !common.RedisEnabled {
 		return nil
 	}
@@ -219,13 +224,17 @@ elseif redis.call('TTL', KEYS[1]) < 0 then
   redis.call('EXPIRE', KEYS[1], ARGV[2])
 end
 return 1`
-	return common.RDB.Eval(context.Background(), script, []string{getUserAuthFenceKey(userId)}, authVersion, userAuthFenceTTLSeconds()).Err()
+	return common.RDB.Eval(ctx, script, []string{getUserAuthFenceKey(userId)}, authVersion, userAuthFenceTTLSeconds()).Err()
 }
 
 // publishCommittedUserAuthVersion records the durable lower bound used to
 // reject an arbitrarily delayed cache fill after a committed security change.
 // It also removes this transaction's now-obsolete pending fence.
 func publishCommittedUserAuthVersion(userId int, authVersion int64) error {
+	return publishCommittedUserAuthVersionContext(context.Background(), userId, authVersion)
+}
+
+func publishCommittedUserAuthVersionContext(ctx context.Context, userId int, authVersion int64) error {
 	if !common.RedisEnabled {
 		return nil
 	}
@@ -243,7 +252,7 @@ if pending > 0 and pending <= incoming then
   redis.call('DEL', KEYS[2])
 end
 return 1`
-	return common.RDB.Eval(context.Background(), script,
+	return common.RDB.Eval(ctx, script,
 		[]string{getUserAuthVersionKey(userId), getUserAuthFenceKey(userId)}, authVersion,
 	).Err()
 }
@@ -266,7 +275,7 @@ func IncrementUserAuthVersionWithTx(tx *gorm.DB, userId int) (int64, error) {
 			current = 1
 		}
 		next := current + 1
-		if err := SetUserAuthVersionFence(userId, next); err != nil {
+		if err := setUserAuthVersionFence(tx.Statement.Context, userId, next); err != nil {
 			return 0, err
 		}
 		result := tx.Unscoped().Model(&User{}).
@@ -301,34 +310,41 @@ func BumpUserAuthVersion(userId int) (int64, error) {
 
 // PublishUserAuthCache signs current database metadata without changing quota.
 func PublishUserAuthCache(userId int) error {
+	return publishUserAuthCache(DB, userId)
+}
+
+func publishUserAuthCache(db *gorm.DB, userId int) error {
 	if !common.RedisEnabled {
 		return nil
 	}
 	if userId <= 0 {
 		return fmt.Errorf("invalid user id")
 	}
-	authoritative, err := GetUserById(userId, false)
-	if err != nil {
+	// Select the fields signed by UserBase. The independently maintained
+	// quota and unrelated profile data are not needed for a metadata refresh.
+	ctx := db.Statement.Context
+	query := db.Model(&User{}).Select("id", "site_id", "username", "group", "email", "setting", "role", "status", "auth_version").
+		Where("id = ?", userId).Session(&gorm.Session{})
+	var current User
+	if err := query.First(&current).Error; err != nil {
 		return err
 	}
 	// Same-version profile/group changes can race. Re-read after publishing
 	// so a delayed writer repairs newer metadata that it may have replaced.
 	for range 3 {
-		if err := updateUserCache(*authoritative); err != nil {
+		if err := writeUserCacheWithTaskBillingFences(ctx, current.ToBaseUser(), false, "", nil); err != nil {
 			return err
 		}
-		verified, err := GetUserById(userId, false)
-		if err != nil {
+		var verified User
+		if err := query.First(&verified).Error; err != nil {
 			return err
 		}
-		previousBase, verifiedBase := authoritative.ToBaseUser(), verified.ToBaseUser()
-		previousBase.Quota, verifiedBase.Quota = 0, 0
-		if *previousBase == *verifiedBase {
+		if *current.ToBaseUser() == *verified.ToBaseUser() {
 			return nil
 		}
-		authoritative = verified
+		current = verified
 	}
-	if err := updateUserCache(*authoritative); err != nil {
+	if err := writeUserCacheWithTaskBillingFences(ctx, current.ToBaseUser(), false, "", nil); err != nil {
 		return err
 	}
 	return fmt.Errorf("user metadata changed repeatedly during cache refresh")

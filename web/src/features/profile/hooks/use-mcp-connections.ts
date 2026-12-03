@@ -23,10 +23,24 @@ import { api } from '@/lib/api'
 export type McpConnection = {
   id: number
   name: string
+  revision?: string
   oauth_enabled: boolean
   scopes: string[]
   expires_at: number
   survey_campaign_id?: number
+}
+
+export type ActiveMcpConnection = McpConnection & { revision: string }
+
+export function isActiveMcpConnection(
+  connection: McpConnection
+): connection is ActiveMcpConnection {
+  return (
+    connection.oauth_enabled &&
+    typeof connection.revision === 'string' &&
+    /^[a-f0-9]{64}$/.test(connection.revision) &&
+    connection.expires_at > Date.now() / 1000
+  )
 }
 
 type ConnectionList = {

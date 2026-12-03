@@ -22,6 +22,7 @@ func TestMCPManagementMalformedPathsNeverRedirectCredentials(t *testing.T) {
 	engine := setupLoginOriginRouter(t)
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodGet, "/api/mcp-credentials"}, {http.MethodPost, "/api/mcp-credentials"},
+		{http.MethodPatch, "/api/mcp-credentials/1"}, {http.MethodPatch, "/api/mcp-credentials/1/"},
 		{http.MethodDelete, "/api/mcp-credentials/1/"},
 		{http.MethodPost, "/api/mcp/survey-campaigns/"}, {http.MethodPost, "/api/mcp/survey-campaigns/1/end/"},
 		{http.MethodPost, "/api/mcp/survey-campaigns/1/evidence/"},
@@ -129,6 +130,7 @@ func TestMCPBrowserManagementRoleMatrix(t *testing.T) {
 			issued := request("POST", path, `{"name":"read","scopes":["usage_logs"]}`)
 			require.Equal(t, want, issued.Code)
 			id := 1
+			revision := strings.Repeat("a", 64)
 			if tc.mcp {
 				var result struct {
 					Success bool
@@ -138,6 +140,19 @@ func TestMCPBrowserManagementRoleMatrix(t *testing.T) {
 				require.True(t, result.Success)
 				require.Positive(t, result.Data.Credential.ID)
 				id = result.Data.Credential.ID
+				revision = result.Data.Credential.Revision
+			}
+			edited := request("PATCH", path+strconv.Itoa(id), `{"name":"renamed","base_revision":"`+revision+`"}`)
+			require.Equal(t, want, edited.Code, edited.Body.String())
+			if tc.mcp {
+				var result struct {
+					Success bool
+					Data    struct{ Credential model.MCPCredential }
+				}
+				require.NoError(t, common.Unmarshal(edited.Body.Bytes(), &result))
+				require.True(t, result.Success)
+				assert.Equal(t, "renamed", result.Data.Credential.Name)
+				assert.Equal(t, id, result.Data.Credential.ID)
 			}
 			assert.Equal(t, want, request("DELETE", path+strconv.Itoa(id), "").Code)
 			want = http.StatusForbidden

@@ -332,6 +332,7 @@ func EditMCPUserProfile(ctx context.Context, operatorRole, siteScope, id int, di
 }
 
 type MCPUsageLog struct {
+	ID               int    `json:"id,omitempty"`
 	RequestID        string `json:"request_id"`
 	SiteID           int    `json:"site_id"`
 	UserID           int    `json:"user_id"`
@@ -350,6 +351,8 @@ type MCPUsageFilter struct {
 	UserID     int
 	ChannelID  int
 	Model      string
+	RequestID  string
+	ErrorsOnly bool
 }
 
 func (filter MCPUsageFilter) query(ctx context.Context) *gorm.DB {
@@ -378,7 +381,22 @@ func (filter MCPUsageFilter) Logs(ctx context.Context, offset, limit int) ([]MCP
 	sqlite := common.UsingLogDatabase(common.DatabaseTypeSQLite)
 	columns := "site_id, user_id, channel_id, created_at, type, quota, prompt_tokens, completion_tokens, " +
 		mcpListTextColumn("request_id", sqlite) + ", " + mcpListTextColumn("model_name", sqlite)
-	err := filter.query(ctx).Where("type IN ?", []int{LogTypeConsume, LogTypeError}).
+	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		columns = "id, " + columns
+	}
+	query := filter.query(ctx)
+	if filter.RequestID != "" {
+		if !ValidMCPLogRequestID(filter.RequestID) {
+			return nil, ErrMCPLogLookup
+		}
+		query = matchMCPLogRequestID(query, filter.RequestID)
+	}
+	if filter.ErrorsOnly {
+		query = query.Where("type = ?", LogTypeError)
+	} else {
+		query = query.Where("type IN ?", []int{LogTypeConsume, LogTypeError})
+	}
+	err := query.
 		Select(columns).
 		Order(order).Offset(offset).Limit(limit).Find(&rows).Error
 	if err != nil {

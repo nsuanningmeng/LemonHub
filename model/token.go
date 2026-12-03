@@ -1,13 +1,16 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 )
 
 type Token struct {
@@ -356,15 +359,34 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		}
 		// Don't return error - fall through to DB
 	}
+	// Use the cache server's clock at both ends of the database read. A
+	// stalled reader must not re-enable a key after its mutation fences expire.
+	var snapshotAt time.Time
+	if common.RedisEnabled {
+		snapshotAt, err = common.RDB.Time(context.Background()).Result()
+		if err != nil {
+			return nil, ErrQuotaCacheUnavailable
+		}
+	}
 	token = &Token{}
-	if err = DB.Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
+	if err = DB.Session(&gorm.Session{Logger: logger.Discard}).Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
 		return nil, err
 	}
 	if common.RedisEnabled {
-		// 用数据库快照初始化或修复鉴权元数据；保留已有配额及其 generation，
-		// 避免旧快照覆盖 Redis 中已被原子预扣的余额。初始化失败不影响本次读取。
-		if _, cacheErr := cacheInitToken(*token); cacheErr != nil {
-			common.SysLog("failed to init token cache: " + cacheErr.Error())
+		// Repair preserves live quota counters. An authenticated read must use
+		// those counters even on the first request after a cache repair.
+		if initialized, cacheErr := cacheInitToken(*token, snapshotAt); cacheErr != nil {
+			return nil, fmt.Errorf("%w: could not verify token cache", ErrQuotaCacheUnavailable)
+		} else if initialized == tokenCacheEditRecoveryNeeded {
+			if err := recoverTokenEditFence(token); err != nil {
+				return nil, err
+			}
+			// Recovery can wait for a newer SQL state. Discard this snapshot.
+			return nil, ErrQuotaCacheUnavailable
+		} else if initialized == tokenCacheSnapshotExpired || initialized == tokenCacheEditInProgress {
+			return nil, ErrQuotaCacheUnavailable
+		} else if !fromDB && initialized == 2 {
+			return cacheGetTokenByKey(key)
 		}
 	}
 	return token, nil
@@ -376,7 +398,92 @@ func (token *Token) Insert() error {
 	return err
 }
 
-// Update Make sure your token's fields is completed, because this will update non-zero values
+var ErrUserTokenLimit = errors.New("account API key limit reached")
+var ErrTokenUpdateCacheUnconfirmed = errors.New("API key settings were saved but their cache refresh could not be confirmed; read the current state")
+var ErrTokenQuotaChanged = errors.New("API key balance changed")
+
+// writeOwnedTokenFields saves only validated metadata on the locked target.
+// A caller can paste a secret into a name or restriction; prevent failed
+// writes and debug traces from reflecting these parameters.
+func writeOwnedTokenFields(tx *gorm.DB, id, owner int, token *Token, fields []string) error {
+	err := tx.Session(&gorm.Session{Logger: logger.Discard}).Model(&Token{}).
+		Where("id = ? AND user_id = ?", id, owner).Select(fields).Updates(token).Error
+	if err != nil {
+		return ErrDatabase
+	}
+	return nil
+}
+
+// The MCP and dashboard create paths both serialize per-owner limits on the
+// same account row. Insert only after all validation and permission checks.
+func insertOwnedTokenLocked(tx *gorm.DB, token *Token) error {
+	var count int64
+	if err := tx.Model(&Token{}).Where("user_id = ?", token.UserId).Count(&count).Error; err != nil {
+		return err
+	}
+	if count >= int64(operation_setting.GetMaxUserTokens()) {
+		return ErrUserTokenLimit
+	}
+	// The generated relay secret is bound to this INSERT. Hide driver values
+	// from both verbose SQL logging and errors returned to callers.
+	if err := tx.Session(&gorm.Session{Logger: logger.Discard}).Create(token).Error; err != nil {
+		return ErrDatabase
+	}
+	return nil
+}
+
+func CreateOwnedToken(ctx context.Context, token *Token) error {
+	if token == nil || token.UserId <= 0 {
+		return ErrTokenInvalid
+	}
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&User{}).Where("id = ?", token.UserId).UpdateColumn("status", gorm.Expr("status")).Error; err != nil {
+				return err
+			}
+		}
+		var owner User
+		if err := lockForUpdate(tx).Select("id").Where("id = ? AND status = ?", token.UserId, common.UserStatusEnabled).Take(&owner).Error; err != nil {
+			return err
+		}
+		return insertOwnedTokenLocked(tx, token)
+	})
+}
+
+// UpdateOwnedToken edits a current, owner-bound token snapshot and persists
+// only the columns selected by the dashboard operation.
+func UpdateOwnedToken(ctx context.Context, id, owner int, edit func(*Token) ([]string, error)) (*Token, error) {
+	if id <= 0 || owner <= 0 {
+		return nil, gorm.ErrRecordNotFound
+	}
+	var current Token
+	err := updateTokenMetadata(ctx, func(tx *gorm.DB, fence func(*Token) error) error {
+		query := tx.Model(&Token{}).Where("id = ? AND user_id = ?", id, owner)
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			// Acquire the SQLite writer lock before checking eligibility or balance.
+			if err := query.Session(&gorm.Session{}).UpdateColumn("status", gorm.Expr("status")).Error; err != nil {
+				return err
+			}
+		}
+		if err := lockForUpdate(query).Take(&current).Error; err != nil {
+			return err
+		}
+		previous := current
+		fields, err := edit(&current)
+		if err != nil {
+			return err
+		}
+		if err := fence(&previous); err != nil {
+			return err
+		}
+		return writeOwnedTokenFields(tx, id, owner, &current, fields)
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &current, nil
+}
+
 func (token *Token) Update() (err error) {
 	// 写库前失效缓存并设置 fence，防止并发读者把过期快照重新写回缓存。
 	if cacheErr := invalidateTokenCacheForMutation(token.Key); cacheErr != nil {

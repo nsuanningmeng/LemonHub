@@ -44,6 +44,12 @@ const cases: AuditCase[] = [
     'Issued MCP credential 37',
   ],
   [
+    'mcp.credential.update',
+    { credential_id: 37 },
+    '已更新 MCP 连接 37',
+    'Updated MCP connection 37',
+  ],
+  [
     'mcp.credential.revoke_request',
     { credential_id: 37 },
     '申请撤销 MCP 凭据 37',

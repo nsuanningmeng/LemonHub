@@ -2,6 +2,7 @@ package controller
 
 import (
 	"errors"
+	"math"
 	"net/http"
 	"strconv"
 	"unicode/utf8"
@@ -17,26 +18,50 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+var errRedemptionCostBelowMinimum = errors.New("positive procurement cost rounds to zero")
+
+func redemptionErrorResponse(c *gin.Context, key string) {
+	c.JSON(http.StatusOK, gin.H{"success": false, "code": key, "message": common.TranslateMessage(c, key)})
+}
+
+func redemptionCostErrorKey(err error) string {
+	if errors.Is(err, errRedemptionCostBelowMinimum) {
+		return i18n.MsgRedemptionIncreaseFaceValue
+	}
+	return i18n.MsgInvalidParams
+}
+
 // calcRedemptionCostMilli computes a sub-site's procurement cost (in 厘) for ONE
 // redemption code of the given quota face value at the site's discount rate:
 //
 //	face元 = quota / QuotaPerUnit (USD) × Price (CNY/USD)
 //	cost厘 = face元 × 1000 × discountRate / 10000
 //
-// Returns 0 when pricing is unconfigured (Price<=0) or inputs are non-positive, in which
-// case generation is free (no wallet debit). decimal keeps the money math exact.
-func calcRedemptionCostMilli(quota int, discountRate int) int64 {
-	if quota <= 0 || discountRate <= 0 || operation_setting.Price <= 0 || common.QuotaPerUnit <= 0 {
-		return 0
+// Unconfigured pricing is free. An unrepresentable configured price must fail
+// before procurement so the debit always matches the refundable per-code cost.
+func calcRedemptionCostMilli(quota int, discountRate int) (int64, error) {
+	price, unit := operation_setting.Price, common.QuotaPerUnit
+	if quota < 1 || quota > common.MaxWalletQuota || math.IsNaN(price) || math.IsInf(price, 0) || math.IsNaN(unit) || math.IsInf(unit, 0) {
+		return 0, model.ErrRedemptionAmountOutOfRange
 	}
-	faceMilli := decimal.NewFromInt(int64(quota)).
-		Div(decimal.NewFromFloat(common.QuotaPerUnit)).
-		Mul(decimal.NewFromFloat(operation_setting.Price)).
-		Mul(decimal.NewFromInt(1000))
-	cost := faceMilli.
+	if discountRate < 0 || price < 0 || unit < 0 {
+		return 0, model.ErrRedemptionAmountOutOfRange
+	}
+	if discountRate == 0 || price == 0 || unit == 0 {
+		return 0, nil
+	}
+	cost := decimal.NewFromInt(int64(quota)).
+		Mul(decimal.NewFromFloat(price)).
+		Mul(decimal.NewFromInt(1000)).
 		Mul(decimal.NewFromInt(int64(discountRate))).
-		Div(decimal.NewFromInt(int64(model.DiscountRateBase)))
-	return cost.Round(0).IntPart()
+		DivRound(decimal.NewFromFloat(unit).Mul(decimal.NewFromInt(model.DiscountRateBase)), 0)
+	if cost.IsZero() {
+		return 0, errRedemptionCostBelowMinimum
+	}
+	if cost.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
+		return 0, model.ErrRedemptionAmountOutOfRange
+	}
+	return cost.IntPart(), nil
 }
 
 func GetAllRedemptions(c *gin.Context) {
@@ -106,7 +131,7 @@ func AddRedemption(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgRedemptionCountPositive)
 		return
 	}
-	if redemption.Count > 100 {
+	if redemption.Count > model.MaxRedemptionBatchSize {
 		common.ApiErrorI18n(c, i18n.MsgRedemptionCountMax)
 		return
 	}
@@ -120,10 +145,18 @@ func AddRedemption(c *gin.Context) {
 	siteId := middleware.GetRequestSiteId(c)
 	var costPerCode int64
 	if site := middleware.GetRequestSite(c); site != nil {
-		costPerCode = calcRedemptionCostMilli(redemption.Quota, site.DiscountRate)
+		costPerCode, err = calcRedemptionCostMilli(redemption.Quota, site.DiscountRate)
+		if err != nil {
+			redemptionErrorResponse(c, redemptionCostErrorKey(err))
+			return
+		}
 	}
 	keys, err := model.GenerateRedemptions(siteId, c.GetInt("id"), redemption.Name, redemption.Quota, redemption.Count, redemption.ExpiredTime, costPerCode)
 	if err != nil {
+		if errors.Is(err, model.ErrRedemptionAmountOutOfRange) {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
 		if errors.Is(err, model.ErrInsufficientWalletBalance) {
 			common.ApiErrorMsg(c, "子站钱包余额不足，无法生成兑换码")
 			return
@@ -151,6 +184,10 @@ func AddRedemption(c *gin.Context) {
 func DeleteRedemption(c *gin.Context) {
 	id, _ := strconv.Atoi(c.Param("id"))
 	err := model.DeleteRedemptionById(id)
+	if errors.Is(err, model.ErrRedemptionNeedsRefund) {
+		redemptionErrorResponse(c, i18n.MsgRedemptionVoidBeforeDelete)
+		return
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -173,6 +210,10 @@ func VoidRedemption(c *gin.Context) {
 		return
 	}
 	if err := model.VoidRedemption(id, middleware.EffectiveSiteScope(c), c.GetInt("id")); err != nil {
+		if errors.Is(err, model.ErrRedemptionAlreadyRefunded) {
+			redemptionErrorResponse(c, i18n.MsgRedemptionAlreadyRefunded)
+			return
+		}
 		common.ApiErrorMsg(c, err.Error())
 		return
 	}
@@ -181,32 +222,32 @@ func VoidRedemption(c *gin.Context) {
 }
 
 func UpdateRedemption(c *gin.Context) {
-	statusOnly := c.Query("status_only")
+	statusOnly := c.Query("status_only") != ""
 	redemption := model.Redemption{}
 	err := c.ShouldBindJSON(&redemption)
 	if err != nil {
 		common.ApiError(c, err)
 		return
 	}
-	cleanRedemption, err := model.GetRedemptionById(redemption.Id)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if statusOnly == "" {
+	if !statusOnly {
+		if utf8.RuneCountInString(redemption.Name) == 0 || utf8.RuneCountInString(redemption.Name) > 20 {
+			common.ApiErrorI18n(c, i18n.MsgRedemptionNameLength)
+			return
+		}
+		if redemption.Quota <= 0 || redemption.Quota > common.MaxWalletQuota {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
 		if valid, msg := validateExpiredTime(c, redemption.ExpiredTime); !valid {
 			c.JSON(http.StatusOK, gin.H{"success": false, "message": msg})
 			return
 		}
-		// If you add more fields, please also update redemption.Update()
-		cleanRedemption.Name = redemption.Name
-		cleanRedemption.Quota = redemption.Quota
-		cleanRedemption.ExpiredTime = redemption.ExpiredTime
 	}
-	if statusOnly != "" {
-		cleanRedemption.Status = redemption.Status
+	cleanRedemption, err := model.EditRedemption(c.Request.Context(), redemption, middleware.EffectiveSiteScope(c), statusOnly)
+	if errors.Is(err, model.ErrRedemptionEditUnavailable) {
+		redemptionErrorResponse(c, i18n.MsgRedemptionEditUnavailable)
+		return
 	}
-	err = cleanRedemption.Update()
 	if err != nil {
 		common.ApiError(c, err)
 		return

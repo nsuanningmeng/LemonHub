@@ -45,10 +45,13 @@ test('returns from site SSO to a new consent document before granting the select
       expires_at: expires,
     },
   }
+  const firstRevision = 'a'.repeat(64)
+  const nextRevision = 'b'.repeat(64)
   const credentials = [
     {
       id: 7,
       name: 'Support',
+      revision: firstRevision,
       oauth_enabled: true,
       scopes: ['ticket_detail'],
       expires_at: expires,
@@ -123,13 +126,22 @@ test('returns from site SSO to a new consent document before granting the select
       case '/api/mcp-credentials/':
         data = {
           credentials,
-          available_tools: ['ticket_detail'],
+          available_tools: ['ticket_detail', 'ticket_list'],
           oauth_client_id: 'grok',
           oauth_resource: resource,
         }
         break
       case '/api/mcp/oauth/consent':
         decisions.push(req.postDataJSON())
+        if (decisions.length === 1) {
+          credentials[0].revision = nextRevision
+          credentials[0].scopes = ['ticket_list']
+          await route.fulfill({
+            status: 409,
+            json: { error: 'credential_changed' },
+          })
+          return
+        }
         data = { redirect_uri: `${callback}?code=issued&state=agent-state` }
         break
     }
@@ -139,7 +151,9 @@ test('returns from site SSO to a new consent document before granting the select
   await page.goto(path)
   await page.getByRole('button', { name: 'Continue with OIDC' }).click()
   await page.waitForURL(`${site}${path}`, { waitUntil: 'domcontentloaded' })
-  await expect(page.getByText('Signed in as operator')).toBeVisible()
+  await expect(page.getByText('Signed in as operator')).toBeVisible({
+    timeout: 15_000,
+  })
   const approve = page.getByRole('button', { name: 'Authorize' })
   await expect(approve).toBeDisabled()
   await page.getByRole('radio', { name: 'Support' }).check()
@@ -147,9 +161,39 @@ test('returns from site SSO to a new consent document before granting the select
   expect(consentDocuments).toBe(2)
   expect(decisions).toEqual([])
   await approve.click()
+  await expect(
+    page.getByText(
+      'This connection changed. Select it again to review its current permissions.'
+    )
+  ).toBeVisible()
+  await expect(approve).toBeDisabled()
+  const connection = page.getByRole('radio', { name: 'Support' })
+  await expect(connection).not.toBeChecked()
+  expect(decisions).toEqual([
+    {
+      request: handle,
+      approve: true,
+      credential_id: 7,
+      credential_revision: firstRevision,
+    },
+  ])
+  await connection.check()
+  await expect(page.getByText('List support tickets')).toBeVisible()
+  await approve.click()
   await expect(page).toHaveURL(`${callback}?code=issued&state=agent-state`)
   expect(decisions).toEqual([
-    { request: handle, approve: true, credential_id: 7 },
+    {
+      request: handle,
+      approve: true,
+      credential_id: 7,
+      credential_revision: firstRevision,
+    },
+    {
+      request: handle,
+      approve: true,
+      credential_id: 7,
+      credential_revision: nextRevision,
+    },
   ])
   expect(callbackReferrer).toBeUndefined()
 })
@@ -174,7 +218,7 @@ test('loads a fresh sign-in document from the public site and preserves the same
   const signIn = page
     .getByRole('link', { name: 'Sign in', exact: true })
     .first()
-  await expect(signIn).toBeVisible()
+  await expect(signIn).toBeVisible({ timeout: 15_000 })
   // A script loaded in the public document must lose access to sign-in inputs.
   await page.evaluate(() =>
     document.documentElement.setAttribute('data-public-document', 'true')

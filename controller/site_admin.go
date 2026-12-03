@@ -8,9 +8,11 @@ import (
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -161,6 +163,10 @@ func SiteAdminGetRedemptions(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if err := model.SetRedemptionVoidEligibility(c.Request.Context(), siteId, redemptions); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	pageInfo.SetTotal(int(total))
 	pageInfo.SetItems(redemptions)
 	common.ApiSuccess(c, pageInfo)
@@ -178,6 +184,10 @@ func SiteAdminSearchRedemptions(c *gin.Context) {
 	pageInfo := common.GetPageQuery(c)
 	redemptions, total, err := model.SearchRedemptions(keyword, status, pageInfo.GetStartIdx(), pageInfo.GetPageSize(), siteId)
 	if err != nil {
+		common.ApiError(c, err)
+		return
+	}
+	if err := model.SetRedemptionVoidEligibility(c.Request.Context(), siteId, redemptions); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -202,6 +212,10 @@ func SiteAdminAddRedemption(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if !operation_setting.IsPaymentComplianceConfirmed() {
+		common.ApiErrorI18n(c, i18n.MsgPaymentComplianceRequired)
+		return
+	}
 	var req siteAdminRedemptionRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		common.ApiError(c, err)
@@ -211,7 +225,7 @@ func SiteAdminAddRedemption(c *gin.Context) {
 		common.ApiErrorMsg(c, "兑换码名称长度必须为 1-20 个字符")
 		return
 	}
-	if req.Count < 1 || req.Count > 100 {
+	if req.Count < 1 || req.Count > model.MaxRedemptionBatchSize {
 		common.ApiErrorMsg(c, "数量必须在 1-100 之间")
 		return
 	}
@@ -228,9 +242,17 @@ func SiteAdminAddRedemption(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	cost := calcRedemptionCostMilli(req.Quota, site.DiscountRate)
+	cost, err := calcRedemptionCostMilli(req.Quota, site.DiscountRate)
+	if err != nil {
+		redemptionErrorResponse(c, redemptionCostErrorKey(err))
+		return
+	}
 	keys, err := model.GenerateRedemptions(siteId, c.GetInt("id"), req.Name, req.Quota, req.Count, req.ExpiredTime, cost)
 	if err != nil {
+		if errors.Is(err, model.ErrRedemptionAmountOutOfRange) {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
 		if errors.Is(err, model.ErrInsufficientWalletBalance) {
 			common.ApiErrorMsg(c, "子站钱包余额不足，无法生成兑换码")
 			return
@@ -260,6 +282,10 @@ func SiteAdminVoidRedemption(c *gin.Context) {
 		return
 	}
 	if err := model.VoidRedemption(id, siteId, c.GetInt("id")); err != nil {
+		if errors.Is(err, model.ErrRedemptionAlreadyRefunded) {
+			redemptionErrorResponse(c, i18n.MsgRedemptionAlreadyRefunded)
+			return
+		}
 		common.ApiErrorMsg(c, err.Error())
 		return
 	}

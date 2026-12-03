@@ -477,6 +477,7 @@ const AUDIT_TEMPLATES: Record<string, string> = {
   'mcp.oauth.authorize':
     'Authorized OAuth access to MCP connection {{credential_id}}',
   'mcp.credential.issue': 'Issued MCP credential {{credential_id}}',
+  'mcp.credential.update': 'Updated MCP connection {{credential_id}}',
   'mcp.credential.revoke_request':
     'Requested revocation of MCP credential {{credential_id}}',
   'mcp.survey.campaign':

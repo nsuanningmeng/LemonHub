@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
@@ -17,6 +18,86 @@ import (
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
 )
+
+func TestRedemptionProcurementPrice(t *testing.T) {
+	oldPrice, oldUnit := operation_setting.Price, common.QuotaPerUnit
+	t.Cleanup(func() { operation_setting.Price, common.QuotaPerUnit = oldPrice, oldUnit })
+	for _, tc := range []struct {
+		name                string
+		quota, discount     int
+		price, quotaPerUnit float64
+		want                int64
+		wantErr             bool
+	}{
+		{"discounted purchase", 500000, 8000, 7.3, 500000, 5840, false},
+		{"half milli rounds up", 1, model.DiscountRateBase, 1, 2000, 1, false},
+		{"below half a mill cannot be purchased", 1, model.DiscountRateBase, 1, 3000, 0, true},
+		{"disabled price", 50, model.DiscountRateBase, 0, 500000, 0, false},
+		{"zero procurement rate", 50, 0, 7.3, 500000, 0, false},
+		{"wide ledger cost", common.MaxWalletQuota, model.DiscountRateBase, 1, 1, 9007199254740991000, false},
+		{"outside ledger range", common.MaxWalletQuota, model.DiscountRateBase, 2, 1, 0, true},
+		{"nonfinite price", 50, model.DiscountRateBase, math.Inf(1), 500000, 0, true},
+		{"nonfinite conversion", 50, model.DiscountRateBase, 7.3, math.NaN(), 0, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			operation_setting.Price, common.QuotaPerUnit = tc.price, tc.quotaPerUnit
+			got, err := calcRedemptionCostMilli(tc.quota, tc.discount)
+			if tc.wantErr {
+				require.Error(t, err)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestRedemptionSubSiteCreationRejectsUnconfirmedOrTooSmallPurchase(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	raw, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, raw.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Site{}, &model.SiteDomain{}, &model.User{}, &model.Redemption{}, &model.SiteWalletLog{}))
+	previousDB := model.DB
+	model.DB = db
+	t.Cleanup(func() { model.DB = previousDB })
+	oldPrice, oldUnits := operation_setting.Price, common.QuotaPerUnit
+	operation_setting.Price, common.QuotaPerUnit = 1, 3000
+	t.Cleanup(func() { operation_setting.Price, common.QuotaPerUnit = oldPrice, oldUnits })
+	site := model.Site{Name: "sub-site test", DiscountRate: model.DiscountRateBase, WalletBalance: 100, Status: model.SiteStatusNormal}
+	require.NoError(t, db.Create(&site).Error)
+	confirmPaymentComplianceForTest(t)
+	payment := operation_setting.GetPaymentSetting()
+	for _, confirmed := range []bool{false, true} {
+		payment.ComplianceConfirmed = confirmed
+		w := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(w)
+		c.Request = httptest.NewRequest(http.MethodPost, "/api/site-admin/redemption/", strings.NewReader(`{"name":"gift","quota":1,"count":100}`))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set("role", common.RoleSubSiteAdmin)
+		c.Set("operator_site_id", site.Id)
+		c.Set("id", 1)
+		SiteAdminAddRedemption(c)
+		var response struct {
+			Success       bool
+			Code, Message string
+		}
+		require.NoError(t, common.Unmarshal(w.Body.Bytes(), &response))
+		assert.False(t, response.Success)
+		if confirmed {
+			assert.Equal(t, i18n.MsgRedemptionIncreaseFaceValue, response.Code)
+		} else {
+			assert.Equal(t, common.TranslateMessage(c, i18n.MsgPaymentComplianceRequired), response.Message)
+		}
+	}
+	var count int64
+	require.NoError(t, db.Model(&model.Redemption{}).Count(&count).Error)
+	assert.Zero(t, count)
+	balance, err := model.GetSiteWalletBalance(site.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 100, balance)
+}
 
 func TestSiteTopupCostMilliRejectsUnrepresentableCost(t *testing.T) {
 	for _, test := range []struct {

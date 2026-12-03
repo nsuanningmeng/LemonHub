@@ -37,8 +37,18 @@ func mcpTestBinding(t *testing.T, cred *MCPCredential) MCPOAuthBinding {
 	s := UserSession{SID: uuid.NewString(), UserID: cred.OwnerID, Version: 1, UserAuthVersion: cred.OwnerAuthVersion, Status: UserSessionStatusActive, LoginMethod: "password", ExpiresAt: common.GetTimestamp() + 3600}
 	require.NoError(t, DB.AutoMigrate(&UserSession{}, &AuthFlow{}))
 	require.NoError(t, DB.Create(&s).Error)
+	list, err := ListMCPCredentials(t.Context(), cred.OwnerID)
+	require.NoError(t, err)
+	var revision string
+	for _, row := range list {
+		if row.ID == cred.ID {
+			revision = row.Revision
+			break
+		}
+	}
+	require.NotEmpty(t, revision)
 	return MCPOAuthBinding{ClientID: "bot", RedirectURI: "https://bot.example/callback", Resource: mcpOAuthTestResource,
-		CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), SessionID: s.SID, SessionVersion: s.Version, ConsentRequest: base64.RawURLEncoding.EncodeToString(nonce[:]), ConsentExpiresAt: common.GetTimestamp() + 600}
+		CredentialRevision: revision, CodeChallenge: base64.RawURLEncoding.EncodeToString(sum[:]), SessionID: s.SID, SessionVersion: s.Version, ConsentRequest: base64.RawURLEncoding.EncodeToString(nonce[:]), ConsentExpiresAt: common.GetTimestamp() + 600}
 }
 
 func issueMCPTestAccess(t *testing.T, cred *MCPCredential, scopes []string) string {
@@ -136,6 +146,44 @@ func TestMCPOAuthConsentRequiresLiveBrowserAndOwner(t *testing.T) {
 	require.NoError(t, DB.Model(&cred).Update("oauth_enabled", nil).Error)
 	_, err = AuthorizeMCPOAuth(ctx, user.Id, user.Role, user.AuthVersion, cred.ID, binding)
 	require.ErrorIs(t, err, ErrMCPCredentialInvalid)
+}
+
+func TestMCPOAuthApprovalRequiresCurrentDelegationRevision(t *testing.T) {
+	owner := setupMCPCredentialTest(t)
+	ctx := t.Context()
+	cred := MCPCredential{Name: "support", OwnerID: owner.Id, OwnerRole: owner.Role, OwnerAuthVersion: owner.AuthVersion, Scopes: MCPToolScopes{"user_lookup"}}
+	existingAccess := issueMCPTestAccess(t, &cred, cred.Scopes)
+	prompt := mcpTestBinding(t, &cred)
+	for _, revision := range []string{"", strings.Repeat("x", 64)} {
+		attempt := prompt
+		attempt.CredentialRevision = revision
+		code, err := AuthorizeMCPOAuth(ctx, owner.Id, owner.Role, owner.AuthVersion, cred.ID, attempt)
+		require.ErrorIs(t, err, ErrMCPRecordChanged)
+		assert.Empty(t, code)
+	}
+	// A failed consent must not replace the existing OAuth connection.
+	_, _, err := ResolveMCPOAuthAccess(ctx, existingAccess, prompt.Resource)
+	require.NoError(t, err)
+
+	expanded := MCPToolScopes{"user_lookup", "redemption_create"}
+	require.NoError(t, DB.Model(&cred).Update("scopes", expanded).Error)
+	code, err := AuthorizeMCPOAuth(ctx, owner.Id, owner.Role, owner.AuthVersion, cred.ID, prompt)
+	require.ErrorIs(t, err, ErrMCPRecordChanged)
+	assert.Empty(t, code)
+	// Rereading the current grant allows the browser to confirm its new tool
+	// set using the same pending consent request.
+	list, err := ListMCPCredentials(ctx, owner.Id)
+	require.NoError(t, err)
+	require.Len(t, list, 1)
+	require.NotEqual(t, prompt.CredentialRevision, list[0].Revision)
+	prompt.CredentialRevision = list[0].Revision
+	code, err = AuthorizeMCPOAuth(ctx, owner.Id, owner.Role, owner.AuthVersion, cred.ID, prompt)
+	require.NoError(t, err)
+	pair, err := ExchangeMCPOAuthCode(ctx, code, mcpOAuthTestVerifier, prompt.ClientID, prompt.RedirectURI, prompt.Resource)
+	require.NoError(t, err)
+	resolved, _, err := ResolveMCPOAuthAccess(ctx, pair.AccessToken, prompt.Resource)
+	require.NoError(t, err)
+	assert.Equal(t, expanded, resolved.Scopes)
 }
 
 func TestMCPOAuthTokenAndDelegationExpiry(t *testing.T) {

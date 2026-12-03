@@ -1,14 +1,23 @@
 package model
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
 
 	"gorm.io/gorm"
+)
+
+const MaxRedemptionBatchSize = 100
+
+var (
+	ErrRedemptionAmountOutOfRange = errors.New("redemption amount or batch is out of range")
+	ErrRedemptionAlreadyRefunded  = errors.New("redemption code has already been refunded")
 )
 
 // GenerateRedemptions creates `count` redemption codes for a site inside a single
@@ -18,13 +27,11 @@ import (
 // inseparable. Main-site codes (siteId = 0) are free (no wallet). Each code records its
 // own cost_amount so a later void can refund exactly the原路 amount.
 func GenerateRedemptions(siteId, userId int, name string, quota, count int, expiredTime int64, costPerCode int64) ([]string, error) {
-	if count <= 0 {
-		return nil, errors.New("数量必须为正")
+	if siteId < 0 || userId <= 0 || (siteId == 0 && costPerCode != 0) || count < 1 || count > MaxRedemptionBatchSize || quota < 1 || quota > common.MaxWalletQuota ||
+		costPerCode < 0 || costPerCode > math.MaxInt64/int64(count) {
+		return nil, ErrRedemptionAmountOutOfRange
 	}
-	if costPerCode < 0 {
-		return nil, errors.New("成本不能为负")
-	}
-	keys := make([]string, 0, count)
+	var records []Redemption
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		if siteId > 0 && costPerCode > 0 {
 			total := costPerCode * int64(count)
@@ -32,38 +39,89 @@ func GenerateRedemptions(siteId, userId int, name string, quota, count int, expi
 				return err
 			}
 		}
-		now := common.GetTimestamp()
-		for i := 0; i < count; i++ {
-			key := common.GetUUID()
-			r := &Redemption{
-				SiteId:      siteId,
-				UserId:      userId,
-				Name:        name,
-				Key:         key,
-				Status:      common.RedemptionCodeStatusEnabled,
-				Quota:       quota,
-				CostAmount:  costPerCode,
-				CreatedTime: now,
-				ExpiredTime: expiredTime,
-			}
-			if err := tx.Create(r).Error; err != nil {
-				return err
-			}
-			keys = append(keys, key)
-		}
-		return nil
+		var err error
+		records, err = generateRedemptionsTx(tx, siteId, userId, name, quota, count, expiredTime, costPerCode)
+		return err
 	})
 	if err != nil {
 		return nil, err
 	}
+	keys := make([]string, len(records))
+	for i, record := range records {
+		keys[i] = record.Key
+	}
 	return keys, nil
 }
 
+func generateRedemptionsTx(tx *gorm.DB, siteID, userID int, name string, quota, count int, expiredTime, costPerCode int64) ([]Redemption, error) {
+	now := common.GetTimestamp()
+	records := make([]Redemption, count)
+	inserts := redemptionSecretDB(tx)
+	for i := range records {
+		records[i] = Redemption{
+			SiteId: siteID, UserId: userID, Name: name, Key: common.GetUUID(),
+			Status: common.RedemptionCodeStatusEnabled, Quota: quota, CostAmount: costPerCode,
+			CreatedTime: now, ExpiredTime: expiredTime,
+		}
+		if err := inserts.Create(&records[i]).Error; err != nil {
+			return nil, sanitizeDBError(err)
+		}
+	}
+	return records, nil
+}
+
+// A historical dashboard edit could restore a refunded code's enabled status.
+// Its original wallet ledger entry remains authoritative.
+func (r *Redemption) hasProcurementRefund(tx *gorm.DB) (bool, error) {
+	if r.SiteId <= 0 || r.CostAmount <= 0 {
+		return false, nil
+	}
+	var count int64
+	err := tx.Model(&SiteWalletLog{}).Where("site_id = ? AND type = ? AND related_id = ?",
+		r.SiteId, WalletLogTypeRedemptionVoid, "redemption:"+strconv.Itoa(r.Id)).Count(&count).Error
+	return count != 0, err
+}
+
+// SetRedemptionVoidEligibility annotates a sub-site operator's page in one
+// indexed ledger lookup. A previously refunded purchase stays ineligible even
+// if an older release mistakenly restored its enabled status.
+func SetRedemptionVoidEligibility(ctx context.Context, siteID int, rows []*Redemption) error {
+	purchases := make(map[string]*Redemption)
+	var keys []string
+	for _, r := range rows {
+		r.CanVoid = new(bool)
+		if r.SiteId != siteID || siteID <= 0 || r.RedeemedTime != 0 || r.UsedUserId != 0 {
+			continue
+		}
+		paid := r.CostAmount > 0
+		*r.CanVoid = r.Status == common.RedemptionCodeStatusEnabled || (paid && r.Status == common.RedemptionCodeStatusDisabled)
+		if !paid || !*r.CanVoid {
+			continue
+		}
+		key := "redemption:" + strconv.Itoa(r.Id)
+		purchases[key] = r
+		keys = append(keys, key)
+	}
+	if len(keys) == 0 {
+		return nil
+	}
+	var refunded []string
+	if err := DB.WithContext(ctx).Model(&SiteWalletLog{}).Where("site_id = ? AND type = ? AND related_id IN ?", siteID, WalletLogTypeRedemptionVoid, keys).
+		Distinct().Pluck("related_id", &refunded).Error; err != nil {
+		return err
+	}
+	for _, key := range refunded {
+		if row := purchases[key]; row != nil {
+			*row.CanVoid = false
+		}
+	}
+	return nil
+}
+
 // VoidRedemption disables an UNUSED redemption code and refunds its cost_amount back to
-// the owning sub-site's wallet (flow type=3), atomically. Only codes in the Enabled
-// state can be voided. siteScope (an EffectiveSiteScope value) enforces ownership: a
-// scoped operator may only void codes belonging to their own site. operatorUserId is
-// recorded on the refund flow.
+// the owning sub-site's wallet (flow type=3), atomically. Purchased codes
+// paused by an administrator remain refundable until their first void. The scope
+// limits the mutation to the operator's site and the refund records the operator.
 func VoidRedemption(id int, siteScope int, operatorUserId int) error {
 	if id == 0 {
 		return errors.New("id 为空")
@@ -80,20 +138,27 @@ func VoidRedemption(id int, siteScope int, operatorUserId int) error {
 		if siteScope != SiteScopeAll && r.SiteId != siteScope {
 			return errors.New("无权操作其他子站的兑换码")
 		}
-		if r.Status != common.RedemptionCodeStatusEnabled {
+		pausedPurchase := r.Status == common.RedemptionCodeStatusDisabled && r.SiteId > 0 && r.CostAmount > 0
+		if (r.Status != common.RedemptionCodeStatusEnabled && !pausedPurchase) || r.RedeemedTime != 0 || r.UsedUserId != 0 {
 			return errors.New("只能作废未使用的兑换码")
 		}
-		// Compare-and-swap enabled -> disabled: only the transaction that wins the
-		// flip may refund, so a void racing another void (or a concurrent redeem)
-		// can never double-refund the wallet even without a row lock (e.g. SQLite).
-		result := tx.Model(&Redemption{}).
-			Where("id = ? AND status = ?", id, common.RedemptionCodeStatusEnabled).
-			Update("status", common.RedemptionCodeStatusDisabled)
-		if result.Error != nil {
-			return result.Error
+		refunded, err := r.hasProcurementRefund(tx)
+		if err != nil {
+			return err
 		}
-		if result.RowsAffected == 0 {
-			return errors.New("只能作废未使用的兑换码")
+		if refunded {
+			return ErrRedemptionAlreadyRefunded
+		}
+		if !pausedPurchase {
+			result := tx.Model(&Redemption{}).
+				Where("id = ? AND status = ?", id, common.RedemptionCodeStatusEnabled).
+				Update("status", common.RedemptionCodeStatusDisabled)
+			if result.Error != nil {
+				return result.Error
+			}
+			if result.RowsAffected == 0 {
+				return errors.New("只能作废未使用的兑换码")
+			}
 		}
 		// Refund the original cost back to the sub-site wallet (原路退).
 		if r.SiteId > 0 && r.CostAmount > 0 {
@@ -109,7 +174,6 @@ func VoidRedemption(id int, siteScope int, operatorUserId int) error {
 // RedeemForSite redeems a code while enforcing that the code belongs to the request's
 // site. A code generated on site A is invalid on site B (and vice-versa); the error is
 // deliberately the same "invalid code" message so existence does not leak across sites.
-// It otherwise mirrors model.Redeem (credits the user's quota and marks the code used).
 func RedeemForSite(key string, userId int, siteId int) (quota int, err error) {
 	var cacheGeneration string
 	if key == "" {
@@ -125,20 +189,27 @@ func RedeemForSite(key string, userId int, siteId int) (quota int, err error) {
 	}
 	common.RandomSleep()
 	err = DB.Transaction(func(tx *gorm.DB) error {
-		if err := lockForUpdate(tx).Where(keyCol+" = ?", key).First(redemption).Error; err != nil {
+		if err := lockForUpdate(redemptionSecretDB(tx)).Where(keyCol+" = ?", key).First(redemption).Error; err != nil {
 			return errors.New("无效的兑换码")
 		}
 		// Cross-site isolation: the code must belong to the redeeming site.
 		if redemption.SiteId != siteId {
 			return errors.New("无效的兑换码")
 		}
-		if redemption.Status != common.RedemptionCodeStatusEnabled {
+		if redemption.Status != common.RedemptionCodeStatusEnabled || redemption.RedeemedTime != 0 || redemption.UsedUserId != 0 {
 			return errors.New("该兑换码已被使用")
+		}
+		refunded, err := redemption.hasProcurementRefund(tx)
+		if err != nil {
+			return err
+		}
+		if refunded {
+			return ErrRedemptionAlreadyRefunded
 		}
 		if redemption.ExpiredTime != 0 && redemption.ExpiredTime < common.GetTimestamp() {
 			return errors.New("该兑换码已过期")
 		}
-		// Compare-and-swap on status (mirrors model.Redeem): only the transaction
+		// Compare-and-swap on status: only the transaction
 		// that flips enabled -> used may credit quota, so a concurrent redeem of
 		// the same code loses here even without a row lock (e.g. on SQLite).
 		result := tx.Model(&Redemption{}).
@@ -154,10 +225,13 @@ func RedeemForSite(key string, userId int, siteId int) (quota int, err error) {
 		if result.RowsAffected == 0 {
 			return errors.New("该兑换码已被使用")
 		}
-		return creditTopUpQuota(tx, userId, redemption.Quota, nil, &cacheGeneration)
+		// Bind the credited account to the same tenant in the wallet UPDATE.
+		// The host alone cannot establish which tenant owns a bearer session.
+		recipient := tx.Where("COALESCE(site_id, 0) = ?", siteId).Session(&gorm.Session{})
+		return creditTopUpQuota(recipient, userId, redemption.Quota, nil, &cacheGeneration)
 	})
 	if err != nil {
-		// Mirror model.Redeem: log the specific cause, return a generic error so the
+		// Log the specific cause, return a generic error so the
 		// reason (invalid / used / expired / cross-site) is not leaked to the client.
 		common.SysError("redemption failed: " + err.Error())
 		return 0, ErrRedeemFailed

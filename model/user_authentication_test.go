@@ -19,7 +19,7 @@ import (
 
 func TestHardDeleteUserFailsClosedWhenAuthFenceCannotPublish(t *testing.T) {
 	truncateTables(t)
-	require.NoError(t, DB.AutoMigrate(&RequestBodyLog{}))
+	require.NoError(t, DB.AutoMigrate(&RequestBodyLog{}, &MCPCredential{}, &MCPAPIKeyCreateReceipt{}, &MCPSubscriptionReceipt{}, &MCPSurveyEvidence{}))
 
 	user := User{Username: "hard-delete-user", Password: "password", TelegramId: "hard-delete-telegram"}
 	require.NoError(t, DB.Create(&user).Error)
@@ -76,7 +76,7 @@ func TestHardDeleteUserFailsClosedWhenAuthFenceCannotPublish(t *testing.T) {
 
 func TestHardDeleteUserPublishesTombstoneAndPurgesAuthenticationData(t *testing.T) {
 	truncateTables(t)
-	require.NoError(t, DB.AutoMigrate(&RequestBodyLog{}))
+	require.NoError(t, DB.AutoMigrate(&RequestBodyLog{}, &MCPCredential{}, &MCPAPIKeyCreateReceipt{}, &MCPSubscriptionReceipt{}, &MCPSurveyEvidence{}))
 	server := useUserCacheMiniRedis(t)
 
 	user := User{

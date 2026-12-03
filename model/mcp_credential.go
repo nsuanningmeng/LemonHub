@@ -2,8 +2,12 @@ package model
 
 import (
 	"context"
+	"crypto/hmac"
 	"database/sql/driver"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"time"
@@ -30,6 +34,7 @@ var (
 	ErrMCPExpiry            = errors.New("credential expiration must be in the next 90 days")
 	ErrMCPCampaign          = errors.New("a survey reward credential requires an active campaign and root access")
 	ErrMCPCredentialLimit   = errors.New("credential limit reached")
+	ErrMCPCredentialEdit    = errors.New("invalid connection edit")
 )
 
 type MCPToolScopes []string
@@ -52,8 +57,11 @@ func (s *MCPToolScopes) Scan(value any) error {
 
 // MCPCredential binds a delegated tool set to the account security state at issuance.
 type MCPCredential struct {
-	ID               int           `json:"id" gorm:"primaryKey"`
-	OwnerID          int           `json:"owner_id" gorm:"not null;index"`
+	ID      int `json:"id" gorm:"primaryKey"`
+	OwnerID int `json:"owner_id" gorm:"not null;index"`
+	// An absent version on an existing OAuth row is generation zero.
+	EditVersion      int64         `json:"-" gorm:"type:bigint"`
+	Revision         string        `json:"revision,omitempty" gorm:"-"`
 	Name             string        `json:"name" gorm:"type:varchar(80);not null"`
 	Scopes           MCPToolScopes `json:"scopes" gorm:"type:text;not null"`
 	SurveyCampaignID int           `json:"survey_campaign_id,omitempty" gorm:"not null"`
@@ -219,6 +227,45 @@ func ValidateMCPBrowserSession(ctx context.Context, id, role int, version int64,
 	return checkMCPBrowserSessionFence(ctx, sid)
 }
 
+// ManagementRevision changes only when the saved connection configuration
+// changes. OAuth refresh and reauthorization do not invalidate an open editor.
+func (credential *MCPCredential) ManagementRevision() string {
+	if credential.SecretHash == "" {
+		// Only the sanitized management response carries a precomputed revision.
+		return credential.Revision
+	}
+	// The per-connection random identity also protects old consent views if
+	// a restored database reuses an ID, creation second and configuration.
+	return common.GenerateHMACWithKey([]byte(common.SessionSecret), fmt.Sprintf("mcp-connection-v1/%q/%d/%d/%d/%d/%d/%d/%q/%q/%d/%d/%d",
+		credential.SecretHash, credential.ID, credential.OwnerID, credential.OwnerRole, credential.OwnerAuthVersion, credential.CreatedAt, credential.EditVersion, credential.Name,
+		[]string(credential.Scopes), credential.ExpiresAt, credential.SurveyCampaignID, credential.SurveyGrantEndsAt))
+}
+
+func validMCPConnectionName(name string) bool {
+	return name != "" && utf8.ValidString(name) && utf8.RuneCountInString(name) <= 80 && strings.IndexFunc(name, unicode.IsControl) < 0
+}
+
+func validMCPConnectionExpiry(expiresAt, now int64) bool {
+	return expiresAt > now && expiresAt <= now+90*mcpDaySeconds
+}
+
+func (credential *MCPCredential) validateDelegationScopes(available []string) error {
+	if len(credential.Scopes) == 0 || len(credential.Scopes) > len(available) ||
+		(slices.Contains(credential.Scopes, MCPDashboardAPIScope) && !credential.IsDashboardAPI()) {
+		return ErrMCPScopes
+	}
+	for i, scope := range credential.Scopes {
+		if !slices.Contains(available, scope) || slices.Contains(credential.Scopes[:i], scope) {
+			return ErrMCPScopes
+		}
+	}
+	canGrant := slices.Contains(credential.Scopes, mcpGrantScope)
+	if (canGrant && (credential.OwnerRole != common.RoleRootUser || credential.SurveyCampaignID <= 0)) || (!canGrant && credential.SurveyCampaignID != 0) {
+		return ErrMCPCampaign
+	}
+	return nil
+}
+
 func CreateMCPOAuthDelegation(ctx context.Context, credential *MCPCredential, available []string) error {
 	if credential == nil {
 		return ErrMCPCredentialInvalid
@@ -231,31 +278,19 @@ func CreateMCPOAuthDelegation(ctx context.Context, credential *MCPCredential, av
 		SurveyCampaignID: credential.SurveyCampaignID, ExpiresAt: credential.ExpiresAt,
 	}
 	now := time.Now().Unix()
-	if credential.Name == "" || utf8.RuneCountInString(credential.Name) > 80 || strings.IndexFunc(credential.Name, unicode.IsControl) >= 0 {
+	if !validMCPConnectionName(credential.Name) {
 		return ErrMCPName
 	}
 	if credential.ExpiresAt == 0 {
 		credential.ExpiresAt = now + 30*mcpDaySeconds
 	}
-	if credential.ExpiresAt <= now || credential.ExpiresAt > now+90*mcpDaySeconds {
+	if !validMCPConnectionExpiry(credential.ExpiresAt, now) {
 		return ErrMCPExpiry
 	}
-	if len(credential.Scopes) == 0 || len(credential.Scopes) > len(available) {
-		return ErrMCPScopes
+	if err := credential.validateDelegationScopes(available); err != nil {
+		return err
 	}
-	if credential.Allows(MCPDashboardAPIScope) && !credential.IsDashboardAPI() {
-		return ErrMCPScopes
-	}
-	for i, scope := range credential.Scopes {
-		if !slices.Contains(available, scope) || slices.Contains(credential.Scopes[:i], scope) {
-			return ErrMCPScopes
-		}
-	}
-
 	canGrant := slices.Contains(credential.Scopes, mcpGrantScope)
-	if (canGrant && (credential.OwnerRole != common.RoleRootUser || credential.SurveyCampaignID <= 0)) || (!canGrant && credential.SurveyCampaignID != 0) {
-		return ErrMCPCampaign
-	}
 
 	random, err := common.GenerateRandomCharsKey(mcpSecretLength)
 	if err != nil {
@@ -265,7 +300,7 @@ func CreateMCPOAuthDelegation(ctx context.Context, credential *MCPCredential, av
 	// replay detection. It is never an access token or returned to the client.
 	credential.SecretHash = mcpOAuthDigest(random)
 	credential.OAuthEnabled = true
-	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if _, err := mcpOwner(lockForUpdate(tx), credential.OwnerID, credential.OwnerRole, credential.OwnerAuthVersion); err != nil {
 			return err
 		}
@@ -298,6 +333,161 @@ func CreateMCPOAuthDelegation(ctx context.Context, credential *MCPCredential, av
 		}
 		return nil
 	})
+	if err == nil {
+		credential.Revision = credential.ManagementRevision()
+	}
+	return err
+}
+
+type MCPManagerSession struct {
+	OwnerID        int
+	Role           int
+	AuthVersion    int64
+	SessionID      string
+	SessionVersion int64
+}
+
+type MCPCredentialEdit struct {
+	BaseRevision string    `json:"base_revision"`
+	Name         *string   `json:"name"`
+	Scopes       *[]string `json:"scopes"`
+	ExpiresAt    *int64    `json:"expires_at"`
+}
+
+// UpdateMCPOAuthDelegation keeps business receipts bound to the original
+// connection identity. Changes to granted scopes or lifetime require new consent.
+func UpdateMCPOAuthDelegation(ctx context.Context, manager MCPManagerSession, id int, edit MCPCredentialEdit, available []string) (*MCPCredential, bool, error) {
+	if id <= 0 || (edit.Name == nil && edit.Scopes == nil && edit.ExpiresAt == nil) || len(edit.BaseRevision) != 64 {
+		return nil, false, ErrMCPCredentialEdit
+	}
+	if _, err := hex.DecodeString(edit.BaseRevision); err != nil {
+		return nil, false, ErrMCPCredentialEdit
+	}
+	if manager.SessionID == "" || manager.SessionVersion <= 0 {
+		return nil, false, ErrMCPCredentialInvalid
+	}
+	var record MCPCredential
+	var reauthorize bool
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// On SQLite reserve the writer before taking a snapshot. All backends
+		// then lock the owner, login session and connection in consent order.
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&MCPCredential{}).Where("id = ? AND owner_id = ?", id, manager.OwnerID).
+				UpdateColumn("oauth_enabled", gorm.Expr("oauth_enabled")).Error; err != nil {
+				return err
+			}
+		}
+		if _, err := mcpOwner(lockForUpdate(tx), manager.OwnerID, manager.Role, manager.AuthVersion); err != nil {
+			return err
+		}
+		var session UserSession
+		lookup := lockForUpdate(tx).Select("expires_at").Where("sid = ? AND user_id = ? AND version = ? AND user_auth_version = ? AND status = ? AND revoked_at = 0",
+			manager.SessionID, manager.OwnerID, manager.SessionVersion, manager.AuthVersion, UserSessionStatusActive).Limit(1).Find(&session)
+		if lookup.Error != nil {
+			return lookup.Error
+		}
+		if lookup.RowsAffected == 0 || session.ExpiresAt <= common.GetTimestamp() {
+			return ErrMCPCredentialInvalid
+		}
+		lookup = mcpConnectionManagementColumns(lockForUpdate(tx)).Where("id = ? AND owner_id = ? AND owner_role = ? AND owner_auth_version = ? AND oauth_enabled = ?",
+			id, manager.OwnerID, manager.Role, manager.AuthVersion, true).Limit(1).Find(&record)
+		if lookup.Error != nil {
+			return lookup.Error
+		}
+		now := common.GetTimestamp()
+		originalExpiry := record.ExpiresAt
+		if lookup.RowsAffected == 0 || originalExpiry <= now {
+			return gorm.ErrRecordNotFound
+		}
+		if !hmac.Equal([]byte(record.ManagementRevision()), []byte(edit.BaseRevision)) {
+			return ErrMCPRecordChanged
+		}
+		updates := make(map[string]any)
+		if edit.Name != nil {
+			name := strings.TrimSpace(*edit.Name)
+			if !validMCPConnectionName(name) {
+				return ErrMCPName
+			}
+			if record.Name != name {
+				record.Name = name
+				updates["name"] = name
+			}
+		}
+		if edit.ExpiresAt != nil {
+			if !validMCPConnectionExpiry(*edit.ExpiresAt, now) {
+				return ErrMCPExpiry
+			}
+			if record.ExpiresAt != *edit.ExpiresAt {
+				record.ExpiresAt = *edit.ExpiresAt
+				updates["expires_at"] = record.ExpiresAt
+				reauthorize = true
+			}
+		}
+		if edit.Scopes != nil {
+			previous := record.Scopes
+			record.Scopes = MCPToolScopes(slices.Clone(*edit.Scopes))
+			if err := record.validateDelegationScopes(available); err != nil {
+				return err
+			}
+			// Order is not a permission. Keep the exact original signed order
+			// when the set is unchanged, including for older unsorted grants.
+			same := len(previous) == len(record.Scopes)
+			for _, scope := range record.Scopes {
+				same = same && slices.Contains(previous, scope)
+			}
+			if same {
+				record.Scopes = previous
+			} else {
+				updates["scopes"] = record.Scopes
+				reauthorize = true
+			}
+		}
+		if reauthorize {
+			updates["oauth_delegation_hash"] = ""
+			updates["oauth_client_id"] = ""
+			updates["oauth_redirect_uri"] = ""
+			updates["oauth_resource"] = ""
+			updates["oauth_code_hash"] = nil
+			updates["oauth_code_challenge"] = ""
+			updates["oauth_code_expires_at"] = 0
+			updates["oauth_code_used"] = false
+			updates["oauth_family_hash"] = nil
+			updates["oauth_refresh_hash"] = ""
+			updates["oauth_access_hash"] = nil
+			updates["oauth_access_expires_at"] = 0
+		}
+		if len(updates) != 0 {
+			if record.EditVersion == math.MaxInt64 {
+				return ErrMCPCredentialEdit
+			}
+			record.EditVersion++
+			updates["edit_version"] = record.EditVersion
+			saved := tx.Model(&MCPCredential{}).Where("id = ?", record.ID).UpdateColumns(updates)
+			if saved.Error != nil {
+				return saved.Error
+			}
+			if saved.RowsAffected != 1 {
+				return gorm.ErrRecordNotFound
+			}
+		}
+		now = common.GetTimestamp()
+		if originalExpiry <= now {
+			return gorm.ErrRecordNotFound
+		}
+		if record.ExpiresAt <= now {
+			return ErrMCPExpiry
+		}
+		if session.ExpiresAt <= now {
+			return ErrMCPCredentialInvalid
+		}
+		return checkMCPBrowserSessionFence(ctx, manager.SessionID)
+	})
+	if err != nil {
+		return nil, false, err
+	}
+	record.Revision = record.ManagementRevision()
+	record.SecretHash = ""
+	return &record, reauthorize, nil
 }
 
 // MCPDashboardOwner revalidates the originating OAuth access proof; IDs alone
@@ -324,11 +514,25 @@ func MCPDashboardOwner(ctx context.Context, cred *MCPCredential) (*UserBase, err
 	return user, nil
 }
 
+func mcpConnectionManagementColumns(db *gorm.DB) *gorm.DB {
+	return db.Select("id", "owner_id", "owner_role", "owner_auth_version", "name", "scopes", "survey_campaign_id",
+		"survey_grant_ends_at", "oauth_enabled", "created_at", "expires_at", "edit_version", "secret_hash")
+}
+
 func ListMCPCredentials(ctx context.Context, ownerID int) ([]MCPCredential, error) {
 	credentials := []MCPCredential{}
-	err := DB.WithContext(ctx).Select("id", "owner_id", "name", "scopes", "survey_campaign_id", "oauth_enabled", "created_at", "expires_at").Where("owner_id = ? AND expires_at > ?", ownerID, time.Now().Unix()).
+	err := mcpConnectionManagementColumns(DB.WithContext(ctx)).Where("owner_id = ? AND expires_at > ?", ownerID, time.Now().Unix()).
 		Order("id DESC").Find(&credentials).Error
-	return credentials, err
+	if err != nil {
+		return nil, err
+	}
+	for i := range credentials {
+		if credentials[i].OAuthEnabled {
+			credentials[i].Revision = credentials[i].ManagementRevision()
+		}
+		credentials[i].SecretHash = ""
+	}
+	return credentials, nil
 }
 
 // Revocation is owner-scoped and idempotent, including when the ID is unknown.

@@ -40,6 +40,8 @@ const (
 	MsgMCPAuthorizationChanged      = "mcp.authorization_changed"
 	MsgMCPAuthenticationUnavailable = "mcp.authentication_unavailable"
 	MsgMCPCredentialListFailed      = "mcp.credential_list_failed"
+	MsgMCPCredentialUpdateFailed    = "mcp.credential_update_failed"
+	MsgMCPCredentialChanged         = "mcp.credential_changed"
 	MsgMCPCredentialCreateFailed    = "mcp.credential_create_failed"
 	MsgMCPCredentialRevokeFailed    = "mcp.credential_revoke_failed"
 	MsgMCPCredentialName            = "mcp.credential_name"
@@ -64,6 +66,8 @@ const (
 // Token related messages
 const (
 	MsgTokenNameTooLong          = "token.name_too_long"
+	MsgTokenCacheUnconfirmed     = "token.cache_unconfirmed"
+	MsgTokenQuotaConflict        = "token.quota_conflict"
 	MsgTokenQuotaNegative        = "token.quota_negative"
 	MsgTokenQuotaExceedMax       = "token.quota_exceed_max"
 	MsgTokenGenerateFailed       = "token.generate_failed"
@@ -84,6 +88,10 @@ const (
 
 // Redemption related messages
 const (
+	MsgRedemptionAlreadyRefunded   = "redemption.already_refunded"
+	MsgRedemptionIncreaseFaceValue = "redemption.increase_face_value"
+	MsgRedemptionVoidBeforeDelete  = "redemption.void_before_delete"
+	MsgRedemptionEditUnavailable   = "redemption.edit_unavailable"
 	MsgRedemptionNameLength        = "redemption.name_length"
 	MsgRedemptionCountPositive     = "redemption.count_positive"
 	MsgRedemptionCountMax          = "redemption.count_max"

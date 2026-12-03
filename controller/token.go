@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http"
@@ -35,6 +36,7 @@ func (input *tokenAutoGroupsInput) UnmarshalJSON(data []byte) error {
 }
 
 type tokenRequest struct {
+	ExpectedRemainQuota *int `json:"expected_remain_quota"`
 	model.Token
 	AutoGroups tokenAutoGroupsInput `json:"auto_groups"`
 }
@@ -319,6 +321,18 @@ func validateTokenQuota(c *gin.Context, token *model.Token) bool {
 		return false
 	}
 
+	maxQuotaValue := tokenQuotaLimit()
+
+	if decimal.NewFromInt(int64(token.RemainQuota)).GreaterThan(maxQuotaValue) {
+		common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{
+			"Max": maxQuotaValue.String(),
+		})
+		return false
+	}
+	return true
+}
+
+func tokenQuotaLimit() decimal.Decimal {
 	maxQuotaValue := decimal.NewFromInt(int64(^uint(0) >> 1))
 	switch {
 	case math.IsNaN(common.QuotaPerUnit), math.IsInf(common.QuotaPerUnit, -1), common.QuotaPerUnit <= 0:
@@ -331,17 +345,20 @@ func validateTokenQuota(c *gin.Context, token *model.Token) bool {
 		}
 	}
 
-	if decimal.NewFromInt(int64(token.RemainQuota)).GreaterThan(maxQuotaValue) {
-		common.ApiErrorI18n(c, i18n.MsgTokenQuotaExceedMax, map[string]any{
-			"Max": maxQuotaValue.String(),
-		})
-		return false
-	}
-	return true
+	return maxQuotaValue
 }
 
 // validateTokenGroups requires an explicit group selection and bounds retry fan-out.
 func validateTokenGroups(c *gin.Context, token *model.Token) bool {
+	userGroup, err := getTokenRequestUserGroup(c)
+	if err != nil {
+		common.ApiError(c, err)
+		return false
+	}
+	return validateTokenGroupSelection(c, token, userGroup)
+}
+
+func validateTokenGroupSelection(c *gin.Context, token *model.Token, userGroup string) bool {
 	groups := token.GetGroups()
 	if len(groups) == 0 {
 		common.ApiErrorI18n(c, i18n.MsgTokenGroupRequired)
@@ -352,11 +369,6 @@ func validateTokenGroups(c *gin.Context, token *model.Token) bool {
 			"success": false,
 			"message": fmt.Sprintf("分组数量不能超过 %d 个", maxTokenGroups),
 		})
-		return false
-	}
-	userGroup, err := getTokenRequestUserGroup(c)
-	if err != nil {
-		common.ApiError(c, err)
 		return false
 	}
 	for _, group := range groups {
@@ -386,20 +398,6 @@ func AddToken(c *gin.Context) {
 		return
 	}
 	if !validateTokenGroups(c, &token) {
-		return
-	}
-	// 检查用户令牌数量是否已达上限
-	maxTokens := operation_setting.GetMaxUserTokens()
-	count, err := model.CountUserTokens(c.GetInt("id"))
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if int(count) >= maxTokens {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": fmt.Sprintf("已达到最大令牌数量限制 (%d)", maxTokens),
-		})
 		return
 	}
 	if token.Group == "auto" {
@@ -433,7 +431,11 @@ func AddToken(c *gin.Context) {
 		CrossGroupRetry:    token.CrossGroupRetry,
 		AutoGroups:         token.AutoGroups,
 	}
-	err = cleanToken.Insert()
+	err = model.CreateOwnedToken(c.Request.Context(), &cleanToken)
+	if errors.Is(err, model.ErrUserTokenLimit) {
+		c.JSON(http.StatusOK, gin.H{"success": false, "message": fmt.Sprintf("已达到最大令牌数量限制 (%d)", operation_setting.GetMaxUserTokens())})
+		return
+	}
 	if err != nil {
 		common.ApiError(c, err)
 		return
@@ -475,53 +477,84 @@ func UpdateToken(c *gin.Context) {
 	if !validateTokenQuota(c, &token) {
 		return
 	}
-	cleanToken, err := model.GetTokenByIds(token.Id, userId)
-	if err != nil {
-		common.ApiError(c, err)
-		return
-	}
-	if statusOnly != "" && token.Status == common.TokenStatusEnabled {
-		if cleanToken.ExpiredTime < common.GetTimestamp() && cleanToken.ExpiredTime != -1 {
-			common.ApiErrorI18n(c, i18n.MsgTokenExpiredCannotEnable)
-			return
-		}
-		if cleanToken.RemainQuota <= 0 && !cleanToken.UnlimitedQuota {
-			common.ApiErrorI18n(c, i18n.MsgTokenExhaustedCannotEable)
-			return
-		}
-	}
+	var enablingGroup string
 	if statusOnly != "" {
-		// Legacy tokens without a group can still be disabled, but must be repaired
-		// before they can be enabled again.
-		if token.Status == common.TokenStatusEnabled && !validateTokenGroups(c, cleanToken) {
+		if token.Status < common.TokenStatusEnabled || token.Status > common.TokenStatusExhausted {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 			return
 		}
-		cleanToken.Status = token.Status
+		if token.Status == common.TokenStatusEnabled {
+			enablingGroup, err = getTokenRequestUserGroup(c)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+		}
 	} else {
 		if !validateTokenGroups(c, &token) {
 			return
 		}
-		// If you add more fields, please also update token.Update()
-		cleanToken.Name = token.Name
-		cleanToken.ExpiredTime = token.ExpiredTime
-		cleanToken.RemainQuota = token.RemainQuota
-		cleanToken.UnlimitedQuota = token.UnlimitedQuota
-		cleanToken.ModelLimitsEnabled = token.ModelLimitsEnabled
-		cleanToken.ModelLimits = token.ModelLimits
-		cleanToken.AllowIps = token.AllowIps
-		cleanToken.Group = token.Group
-		cleanToken.CrossGroupRetry = token.CrossGroupRetry
 		if token.Group != "auto" {
-			cleanToken.CrossGroupRetry = false
-			_ = cleanToken.SetAutoGroups(nil)
-		} else if request.AutoGroups.Set {
-			if !setTokenAutoGroups(c, cleanToken, request.AutoGroups.Groups) {
-				return
-			}
+			token.CrossGroupRetry = false
+			_ = token.SetAutoGroups(nil)
+		} else if request.AutoGroups.Set && !setTokenAutoGroups(c, &token, request.AutoGroups.Groups) {
+			return
 		}
 	}
-	err = cleanToken.Update()
+	cleanToken, err := model.UpdateOwnedToken(c.Request.Context(), token.Id, userId, func(stored *model.Token) ([]string, error) {
+		if statusOnly != "" {
+			if token.Status == common.TokenStatusEnabled {
+				if stored.ExpiredTime != -1 && stored.ExpiredTime < common.GetTimestamp() {
+					common.ApiErrorI18n(c, i18n.MsgTokenExpiredCannotEnable)
+					return nil, model.ErrTokenInvalid
+				}
+				if stored.RemainQuota <= 0 && !stored.UnlimitedQuota {
+					common.ApiErrorI18n(c, i18n.MsgTokenExhaustedCannotEable)
+					return nil, model.ErrTokenInvalid
+				}
+				check := *stored
+				if !validateTokenGroupSelection(c, &check, enablingGroup) {
+					return nil, model.ErrTokenInvalid
+				}
+			}
+			stored.Status = token.Status
+			return []string{"status"}, nil
+		}
+		fields := []string{"name", "expired_time", "unlimited_quota", "model_limits_enabled", "model_limits", "allow_ips", "group", "cross_group_retry"}
+		switchingToFinite := stored.UnlimitedQuota && !token.UnlimitedQuota
+		if expected := request.ExpectedRemainQuota; expected == nil || token.RemainQuota != *expected || switchingToFinite {
+			if expected != nil && stored.RemainQuota != *expected {
+				return nil, model.ErrTokenQuotaChanged
+			}
+			stored.RemainQuota = token.RemainQuota
+			fields = append(fields, "remain_quota")
+		}
+		stored.Name = token.Name
+		stored.ExpiredTime = token.ExpiredTime
+		stored.UnlimitedQuota = token.UnlimitedQuota
+		stored.ModelLimitsEnabled = token.ModelLimitsEnabled
+		stored.ModelLimits = token.ModelLimits
+		stored.AllowIps = token.AllowIps
+		stored.Group = token.Group
+		stored.CrossGroupRetry = token.CrossGroupRetry
+		if token.Group != "auto" || request.AutoGroups.Set {
+			stored.AutoGroups = token.AutoGroups
+			fields = append(fields, "auto_groups")
+		}
+		return fields, nil
+	})
 	if err != nil {
+		if c.Writer.Written() {
+			return
+		}
+		if errors.Is(err, model.ErrTokenUpdateCacheUnconfirmed) {
+			c.JSON(http.StatusOK, gin.H{"success": false, "code": i18n.MsgTokenCacheUnconfirmed, "message": common.TranslateMessage(c, i18n.MsgTokenCacheUnconfirmed)})
+			return
+		}
+		if errors.Is(err, model.ErrTokenQuotaChanged) {
+			c.JSON(http.StatusOK, gin.H{"success": false, "code": i18n.MsgTokenQuotaConflict, "message": common.TranslateMessage(c, i18n.MsgTokenQuotaConflict)})
+			return
+		}
 		common.ApiError(c, err)
 		return
 	}

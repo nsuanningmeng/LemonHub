@@ -224,9 +224,10 @@ func DecideMCPOAuthConsent(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Request      string `json:"request"`
-		CredentialID int    `json:"credential_id"`
-		Approve      *bool  `json:"approve"`
+		Request            string `json:"request"`
+		CredentialID       int    `json:"credential_id"`
+		CredentialRevision string `json:"credential_revision"`
+		Approve            *bool  `json:"approve"`
 	}
 	body, valid := readMCPOAuthBody(c, "application/json", 4096)
 	if !valid || common.UnmarshalUniqueObject(body, &input) != nil {
@@ -245,7 +246,7 @@ func DecideMCPOAuthConsent(c *gin.Context) {
 		common.ApiSuccess(c, gin.H{"client_id": cfg.ClientID, "redirect_uri": cfg.RedirectURI, "resource": cfg.Issuer + "/mcp", "scope": mcpOAuthScope})
 		return
 	}
-	if input.Approve == nil || (*input.Approve && input.CredentialID <= 0) {
+	if input.Approve == nil || (*input.Approve && (input.CredentialID <= 0 || len(input.CredentialRevision) != 64)) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
@@ -258,13 +259,15 @@ func DecideMCPOAuthConsent(c *gin.Context) {
 		code, err = model.AuthorizeMCPOAuth(ctx, c.GetInt("id"), c.GetInt("role"), c.GetInt64("auth_version"), input.CredentialID,
 			model.MCPOAuthBinding{ClientID: cfg.ClientID, RedirectURI: cfg.RedirectURI, Resource: cfg.Issuer + "/mcp", CodeChallenge: req.Challenge,
 				SessionID: c.GetString("session_id"), SessionVersion: c.GetInt64("session_version"),
-				ConsentRequest: req.Request, ConsentExpiresAt: req.ExpiresAt})
+				ConsentRequest: req.Request, ConsentExpiresAt: req.ExpiresAt, CredentialRevision: input.CredentialRevision})
 	} else {
 		protocolError = "access_denied"
 		err = model.DenyMCPOAuth(ctx, req.Request, req.ExpiresAt)
 	}
 	if err != nil {
-		if errors.Is(err, model.ErrMCPCredentialInvalid) {
+		if errors.Is(err, model.ErrMCPRecordChanged) {
+			c.JSON(http.StatusConflict, gin.H{"error": "credential_changed"})
+		} else if errors.Is(err, model.ErrMCPCredentialInvalid) {
 			c.JSON(http.StatusForbidden, gin.H{"error": "access_denied"})
 		} else {
 			c.JSON(http.StatusServiceUnavailable, gin.H{"error": "temporarily_unavailable"})

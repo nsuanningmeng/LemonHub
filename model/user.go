@@ -1142,6 +1142,12 @@ func deleteUserAuthenticationData(tx *gorm.DB, userId int) error {
 			return err
 		}
 	}
+	now := common.GetTimestamp()
+	for _, binding := range mcpAccountBindings {
+		if err := binding.retire(binding.records(tx).Where(binding.column+" = ?", userId), now); err != nil {
+			return err
+		}
+	}
 	return deleteUserOAuthBindingsByUserId(tx, userId)
 }
 

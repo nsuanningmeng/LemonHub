@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
 )
 
 func (token Token) cacheMAC() (string, error) {
@@ -45,6 +47,9 @@ func tokenCacheTTLSeconds() int {
 // snapshot cannot publish it right after the mutation cleared the cache.
 // While the fence exists readers simply serve the database without caching.
 const tokenCacheFenceSeconds = 10
+const tokenCacheSnapshotExpired = -1
+const tokenCacheEditRecoveryNeeded = -2
+const tokenCacheEditInProgress = -3
 
 // invalidateTokenCacheForMutation is called before a token metadata mutation
 // writes to the database: it raises the fence and drops the cached hash so no
@@ -57,18 +62,119 @@ func invalidateTokenCacheForMutation(key string) error {
 		return err
 	}
 	ctx := context.Background()
-	err := common.RDB.Set(ctx, getTokenCacheFenceKey(key), 1, time.Duration(tokenCacheFenceSeconds)*time.Second).Err()
-	if err != nil {
-		return err
+	// A concurrent two-phase editor owns its fence until its SQL outcome.
+	const script = `local guard = redis.call('GET', KEYS[1]) or ''
+if string.sub(guard, 1, 5) ~= 'edit:' then redis.call('SET', KEYS[1], '1', 'EX', ARGV[1]) end
+return redis.call('DEL', KEYS[2])`
+	return common.RDB.Eval(ctx, script, []string{getTokenCacheFenceKey(key), getTokenCacheKey(key)}, tokenCacheFenceSeconds).Err()
+}
+
+// The edit marker lasts until the transaction completes. A short TTL alone
+// would permit a delayed commit to overwrite a key whose quota was reserved
+// from a refilled cache. Only the owning transaction or a reader that has
+// subsequently acquired the same SQL row lock may release this marker.
+func updateTokenMetadata(ctx context.Context, edit func(*gorm.DB, func(*Token) error) error) error {
+	txCtx := ctx
+	if common.RedisEnabled {
+		var cancel context.CancelFunc
+		txCtx, cancel = context.WithTimeout(ctx, time.Duration(tokenCacheFenceSeconds)*time.Second/2)
+		defer cancel()
 	}
-	return common.RDB.Del(ctx, getTokenCacheKey(key)).Err()
+	var fencedKey, marker string
+	err := DB.WithContext(txCtx).Transaction(func(tx *gorm.DB) error {
+		return edit(tx, func(previous *Token) error {
+			if !common.RedisEnabled {
+				return nil
+			}
+			var err error
+			marker, err = fenceTokenUpdate(txCtx, previous)
+			if err == nil {
+				fencedKey = previous.Key
+			}
+			return err
+		})
+	})
+	// A driver error can precede the server's final commit/rollback outcome.
+	// Leave the marker for a new SQL lock holder to recover in that case.
+	if fencedKey != "" && err == nil {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if releaseErr := releaseTokenEditFence(cleanup, fencedKey, marker); releaseErr != nil {
+			return ErrTokenUpdateCacheUnconfirmed
+		}
+	}
+	return err
+}
+
+// The caller holds the token row lock. Normal relay precharges debit Redis
+// before updating SQL without a task-billing fence. Compare decimal strings
+// to retain full-width quota counters and preserve any in-flight reservation.
+func fenceTokenUpdate(ctx context.Context, previous *Token) (string, error) {
+	if previous.Key == "" {
+		return "", ErrQuotaCacheUnavailable
+	}
+	const script = `redis.replicate_commands()
+if redis.call('EXISTS', KEYS[1]) == 1 then return '' end
+if redis.call('EXISTS', KEYS[3]) == 1 then
+  local balance = redis.call('HMGET', KEYS[3], 'Id', 'RemainQuota', 'UsedQuota')
+  if balance[1] ~= ARGV[1] or balance[2] ~= ARGV[2] or balance[3] ~= ARGV[3] then return '' end
+end
+local marker = 'edit:' .. redis.call('TIME')[1] .. ':' .. ARGV[4]
+redis.call('SET', KEYS[2], marker)
+redis.call('DEL', KEYS[3])
+return marker`
+	key := previous.Key
+	marker, err := common.RDB.Eval(ctx, script, []string{getTaskBillingTokenQuotaFenceKey(key), getTokenCacheFenceKey(key), getTokenCacheKey(key)}, previous.Id, previous.RemainQuota, previous.UsedQuota, common.GetUUID()).Text()
+	if err != nil || marker == "" {
+		return "", ErrQuotaCacheUnavailable
+	}
+	return marker, nil
+}
+
+// Leave the short fence so readers that already hold a pre-commit SQL
+// snapshot cannot publish it. A superseded owner never touches the new hash.
+func releaseTokenEditFence(ctx context.Context, key, marker string) error {
+	const script = `if redis.call('GET', KEYS[1]) == ARGV[1] then
+  redis.call('SET', KEYS[1], '1', 'EX', ARGV[2])
+end
+return 1`
+	return common.RDB.Eval(ctx, script, []string{getTokenCacheFenceKey(key)}, marker, tokenCacheFenceSeconds).Err()
+}
+
+// Recover a marker left by a process that stopped before publishing its SQL
+// outcome. Take the token writer lock before releasing the exact marker
+// observed. Only an existing token whose cache reports a stale edit gets here.
+func recoverTokenEditFence(token *Token) error {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	marker, err := common.RDB.Get(ctx, getTokenCacheFenceKey(token.Key)).Result()
+	if err != nil || !strings.HasPrefix(marker, "edit:") {
+		return ErrQuotaCacheUnavailable
+	}
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		query := tx.Model(&Token{}).Where("id = ?", token.Id)
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := query.Session(&gorm.Session{}).UpdateColumn("status", gorm.Expr("status")).Error; err != nil {
+				return err
+			}
+		}
+		var current Token
+		if err := lockForUpdate(query).Select("id", commonKeyCol).Take(&current).Error; err != nil {
+			return err
+		}
+		if current.Key != token.Key {
+			return ErrQuotaCacheUnavailable
+		}
+		return releaseTokenEditFence(ctx, token.Key, marker)
+	})
 }
 
 // cacheInitToken initializes or repairs signed database metadata under the
 // existing mutation/ledger fences. Live quota counters and their generation
 // survive repairs: a database snapshot may predate an in-flight debit.
-// Returns 0 when fenced, 1 when initialized, or 2 for an existing hash.
-func cacheInitToken(token Token) (int, error) {
+// Negative results reject snapshots during an edit or after a delayed read.
+// Zero denotes an ordinary cache fill fence, 1 a new hash, and 2 an existing hash.
+func cacheInitToken(token Token, snapshotAt time.Time) (int, error) {
 	if !common.RedisEnabled {
 		return 0, nil
 	}
@@ -91,9 +197,21 @@ func cacheInitToken(token Token) (int, error) {
 		return 0, err
 	}
 	const script = `
-if redis.call('EXISTS', KEYS[2]) == 1 or redis.call('EXISTS', KEYS[3]) == 1 then
+redis.replicate_commands()
+local now = redis.call('TIME')
+local snapshot_age = tonumber(now[1]) * 1000000 + tonumber(now[2]) - tonumber(ARGV[24])
+if snapshot_age < 0 or snapshot_age >= tonumber(ARGV[25]) then return -1 end
+local fence = redis.call('GET', KEYS[2])
+if fence then
+  local since = tonumber(string.match(fence, '^edit:(%d+):') or '')
+  if since then
+    local age = (tonumber(now[1]) - since) * 1000000
+    if age < 0 or age >= tonumber(ARGV[25]) then return -2 end
+    return -3
+  end
   return 0
 end
+if redis.call('EXISTS', KEYS[3]) == 1 then return 0 end
 local exists = redis.call('EXISTS', KEYS[1])
 if exists == 1 and (ARGV[22] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[23]) then
   redis.call('EXPIRE', KEYS[1], ARGV[17])
@@ -123,6 +241,7 @@ return 1`
 		token.ModelLimits, allowIps, token.Group, strconv.FormatBool(token.CrossGroupRetry),
 		token.AutoGroups, token.RemainQuota, token.UsedQuota,
 		tokenCacheTTLSeconds(), common.GetUUID(), token.SiteId, token.CacheExpiresAt, mac, strconv.FormatBool(repair), existing.CacheMAC,
+		snapshotAt.UnixMicro(), tokenCacheFenceSeconds*1000000,
 	).Int()
 }
 

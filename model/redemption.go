@@ -1,14 +1,14 @@
 package model
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
 
 	"gorm.io/gorm"
+	gormlogger "gorm.io/gorm/logger"
 )
 
 type Redemption struct {
@@ -28,6 +28,7 @@ type Redemption struct {
 	UsedUserId   int            `json:"used_user_id"`
 	DeletedAt    gorm.DeletedAt `gorm:"index"`
 	ExpiredTime  int64          `json:"expired_time" gorm:"bigint"` // 过期时间，0 表示不过期
+	CanVoid      *bool          `json:"can_void,omitempty" gorm:"-"`
 }
 
 func GetAllRedemptions(startIdx int, num int, siteScope int) (redemptions []*Redemption, total int64, err error) {
@@ -151,97 +152,116 @@ func GetRedemptionById(id int) (*Redemption, error) {
 	return &redemption, err
 }
 
-func Redeem(key string, userId int) (quota int, err error) {
-	var cacheGeneration string
+func Redeem(key string, userId int) (int, error) {
 	if key == "" {
 		return 0, errors.New("未提供兑换码")
 	}
-	if userId == 0 {
+	if userId <= 0 {
 		return 0, errors.New("无效的 user id")
 	}
-	redemption := &Redemption{}
-
-	keyCol := "`key`"
-	if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
-		keyCol = `"key"`
-	}
-	common.RandomSleep()
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		err := lockForUpdate(tx).Where(keyCol+" = ?", key).First(redemption).Error
-		if err != nil {
-			return errors.New("无效的兑换码")
-		}
-		if redemption.Status != common.RedemptionCodeStatusEnabled {
-			return errors.New("该兑换码已被使用")
-		}
-		if redemption.ExpiredTime != 0 && redemption.ExpiredTime < common.GetTimestamp() {
-			return errors.New("该兑换码已过期")
-		}
-		// Compare-and-swap on status: only the transaction that flips
-		// enabled -> used may credit quota, so a concurrent redeem of the
-		// same code loses here even without a row lock (e.g. on SQLite).
-		result := tx.Model(&Redemption{}).
-			Where("id = ? AND status = ?", redemption.Id, common.RedemptionCodeStatusEnabled).
-			Updates(map[string]interface{}{
-				"redeemed_time": common.GetTimestamp(),
-				"status":        common.RedemptionCodeStatusUsed,
-				"used_user_id":  userId,
-			})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected == 0 {
-			return errors.New("该兑换码已被使用")
-		}
-		return creditTopUpQuota(tx, userId, redemption.Quota, nil, &cacheGeneration)
-	})
+	siteID, err := GetUserSiteId(userId)
 	if err != nil {
-		common.SysError("redemption failed: " + err.Error())
 		return 0, ErrRedeemFailed
 	}
-	syncCreditUserQuotaCache(userId, redemption.Quota, "redemption", cacheGeneration)
-	RecordLog(userId, LogTypeTopup, fmt.Sprintf("通过兑换码充值 %s，兑换码ID %d", logger.LogQuota(redemption.Quota), redemption.Id))
-	return redemption.Quota, nil
+	return RedeemForSite(key, userId, siteID)
+}
+
+// Bearer codes are present in SQL parameters on insertion and lookup. Never
+// include them in ORM traces, even when database debug logging is enabled.
+func redemptionSecretDB(db *gorm.DB) *gorm.DB {
+	return db.Session(&gorm.Session{Logger: db.Logger.LogMode(gormlogger.Silent)})
 }
 
 func (redemption *Redemption) Insert() error {
-	var err error
-	err = DB.Create(redemption).Error
-	return err
+	return sanitizeDBError(redemptionSecretDB(DB).Create(redemption).Error)
 }
 
-func (redemption *Redemption) SelectUpdate() error {
-	// This can update zero values
-	return DB.Model(redemption).Select("redeemed_time", "status").Updates(redemption).Error
+var ErrRedemptionEditUnavailable = errors.New("redemption code cannot be edited in its current state")
+
+// EditRedemption reads the current row under the same lock as Redeem and VoidRedemption.
+// A dashboard edit must never restore a spent code or overwrite its redemption history.
+func EditRedemption(ctx context.Context, edit Redemption, siteScope int, statusOnly bool) (*Redemption, error) {
+	var current Redemption
+	err := DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		query := lockForUpdate(tx).Where("id = ?", edit.Id)
+		if siteScope != SiteScopeAll {
+			query = query.Where("site_id = ?", siteScope)
+		}
+		if err := query.Take(&current).Error; err != nil {
+			return err
+		}
+		if (current.Status != common.RedemptionCodeStatusEnabled && current.Status != common.RedemptionCodeStatusDisabled) ||
+			current.RedeemedTime != 0 || current.UsedUserId != 0 {
+			return ErrRedemptionEditUnavailable
+		}
+		if statusOnly {
+			if edit.Status != common.RedemptionCodeStatusEnabled && edit.Status != common.RedemptionCodeStatusDisabled {
+				return ErrRedemptionEditUnavailable
+			}
+			if current.Status == edit.Status {
+				return nil
+			}
+			if edit.Status == common.RedemptionCodeStatusEnabled {
+				refunded, err := current.hasProcurementRefund(tx)
+				if err != nil {
+					return err
+				}
+				if refunded {
+					return ErrRedemptionEditUnavailable
+				}
+			}
+			current.Status = edit.Status
+			return tx.Model(&current).Update("status", current.Status).Error
+		}
+		if (current.SiteId > 0 || current.CostAmount > 0) && edit.Quota != current.Quota {
+			return ErrRedemptionEditUnavailable
+		}
+		current.Name, current.Quota, current.ExpiredTime = edit.Name, edit.Quota, edit.ExpiredTime
+		return tx.Model(&current).Select("name", "quota", "expired_time").Updates(&current).Error
+	})
+	if err != nil {
+		return nil, err
+	}
+	return &current, nil
 }
 
-// Update Make sure your token's fields is completed, because this will update non-zero values
-func (redemption *Redemption) Update() error {
-	var err error
-	err = DB.Model(redemption).Select("name", "status", "quota", "redeemed_time", "expired_time").Updates(redemption).Error
-	return err
+var ErrRedemptionNeedsRefund = errors.New("void the purchased code before deleting it")
+
+// A deletion or expired-code cleanup must preserve unused procurement until
+// the tenant has received its refund. The wallet lookup also recognizes codes
+// refunded by releases predating this cleanup guard.
+func deletableRedemptions(tx *gorm.DB) *gorm.DB {
+	relatedID := "'redemption:' || CAST(redemptions.id AS TEXT)"
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		relatedID = "CONCAT('redemption:', redemptions.id)"
+	}
+	refund := tx.Session(&gorm.Session{NewDB: true}).Model(&SiteWalletLog{}).Select("1").
+		Where("site_wallet_logs.related_id = "+relatedID).
+		Where("site_wallet_logs.site_id = redemptions.site_id AND site_wallet_logs.type = ?", WalletLogTypeRedemptionVoid)
+	return tx.Where("(COALESCE(site_id, 0) = 0 OR COALESCE(cost_amount, 0) = 0 OR status = ? OR COALESCE(used_user_id, 0) <> 0 OR COALESCE(redeemed_time, 0) <> 0 OR EXISTS (?))", common.RedemptionCodeStatusUsed, refund)
 }
 
 func (redemption *Redemption) Delete() error {
-	var err error
-	err = DB.Delete(redemption).Error
-	return err
+	return DeleteRedemptionById(redemption.Id)
 }
 
-func DeleteRedemptionById(id int) (err error) {
-	if id == 0 {
+func DeleteRedemptionById(id int) error {
+	if id <= 0 {
 		return errors.New("id 为空！")
 	}
-	redemption := Redemption{Id: id}
-	err = DB.Where(redemption).First(&redemption).Error
-	if err != nil {
+	result := DB.Scopes(deletableRedemptions).Where("id = ?", id).Delete(&Redemption{})
+	if result.Error != nil || result.RowsAffected > 0 {
+		return result.Error
+	}
+	var current Redemption
+	if err := DB.Select("id").First(&current, id).Error; err != nil {
 		return err
 	}
-	return redemption.Delete()
+	return ErrRedemptionNeedsRefund
 }
 
 func DeleteInvalidRedemptions() (int64, error) {
 	now := common.GetTimestamp()
-	result := DB.Where("status IN ? OR (status = ? AND expired_time != 0 AND expired_time < ?)", []int{common.RedemptionCodeStatusUsed, common.RedemptionCodeStatusDisabled}, common.RedemptionCodeStatusEnabled, now).Delete(&Redemption{})
+	result := DB.Scopes(deletableRedemptions).Where("(status IN ? OR (status = ? AND expired_time != 0 AND expired_time < ?))", []int{common.RedemptionCodeStatusUsed, common.RedemptionCodeStatusDisabled}, common.RedemptionCodeStatusEnabled, now).Delete(&Redemption{})
 	return result.RowsAffected, result.Error
 }

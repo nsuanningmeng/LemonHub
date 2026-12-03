@@ -60,9 +60,10 @@ func MCPSurveyCampaignActive(ctx context.Context, id int) (bool, error) {
 // binding may be reused within a campaign. The exact opaque provider ID is
 // hashed so case-insensitive database collations cannot change its identity.
 type MCPSurveyEvidence struct {
+	ArchivedAt     int64  `json:"-" gorm:"type:bigint;default:0;not null"`
 	ID             int    `json:"receipt_id" gorm:"primaryKey"`
 	CampaignID     int    `json:"campaign_id" gorm:"not null;uniqueIndex:idx_survey_account,priority:1;uniqueIndex:idx_survey_submission,priority:1"`
-	UserID         int    `json:"user_id" gorm:"not null;uniqueIndex:idx_survey_account,priority:2"`
+	UserID         int    `json:"user_id" gorm:"index;not null;uniqueIndex:idx_survey_account,priority:2"`
 	SubmissionHash string `json:"-" gorm:"type:char(64);not null;uniqueIndex:idx_survey_submission,priority:2"`
 	Status         string `json:"status" gorm:"type:varchar(24);not null"`
 	ImportedBy     int    `json:"-" gorm:"not null"`
@@ -170,7 +171,7 @@ func ImportMCPSurveyEvidence(ctx context.Context, campaignID, actorID int, authV
 			if err != nil || entry.UserID <= 0 || entry.PreviouslyCredited == nil {
 				return ErrSurveyInvalid
 			}
-			if err := requireMainRewardUser(tx, entry.UserID); err != nil {
+			if err := requireMainRewardUser(lockForUpdate(tx), entry.UserID); err != nil {
 				return err
 			}
 
@@ -188,7 +189,7 @@ func ImportMCPSurveyEvidence(ctx context.Context, campaignID, actorID int, authV
 				}
 				continue
 			}
-			if len(existing) != 1 || existing[0].UserID != entry.UserID || existing[0].SubmissionHash != hash {
+			if len(existing) != 1 || existing[0].ArchivedAt != 0 || existing[0].UserID != entry.UserID || existing[0].SubmissionHash != hash {
 				return ErrSurveyConflict
 			}
 			if !*entry.PreviouslyCredited || existing[0].Status == SurveyRewardManual {
@@ -245,11 +246,21 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 		if !campaign.active(common.GetTimestamp()) || current.SurveyGrantEndsAt != campaign.EndsAt {
 			return ErrSurveyUnavailable
 		}
+		// Hard deletion and verified evidence import both lock the account
+		// before its evidence row.
+		var recipient User
+		account := lockForUpdate(tx).Select("id", "site_id", "status").Where("id = ?", userID).Limit(1).Find(&recipient)
+		if account.Error != nil {
+			return account.Error
+		}
+		if account.RowsAffected == 0 {
+			return ErrSurveyUnavailable
+		}
 		lookup := lockForUpdate(tx).Where("campaign_id = ? AND user_id = ? AND submission_hash = ?", campaignID, userID, hash).Limit(1).Find(&row)
 		if lookup.Error != nil {
 			return lookup.Error
 		}
-		if lookup.RowsAffected == 0 {
+		if lookup.RowsAffected == 0 || row.ArchivedAt != 0 {
 			return ErrSurveyUnavailable
 		}
 		if row.Status == SurveyRewardManual || row.Status == SurveyRewardCredited {
@@ -259,11 +270,8 @@ func GrantMCPSurveyReward(ctx context.Context, credential *MCPCredential, userID
 			}
 			return nil
 		}
-		if row.Status != SurveyRewardEligible {
+		if row.Status != SurveyRewardEligible || recipient.SiteId != 0 || recipient.Status != common.UserStatusEnabled {
 			return ErrSurveyUnavailable
-		}
-		if err := requireMainRewardUser(lockForUpdate(tx), userID); err != nil {
-			return err
 		}
 
 		row.SettledAt = common.GetTimestamp()

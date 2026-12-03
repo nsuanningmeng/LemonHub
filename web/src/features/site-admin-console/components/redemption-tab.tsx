@@ -113,6 +113,8 @@ export function RedemptionTab() {
       const result = await voidRedemption(voidTarget.id)
       if (result.success) {
         toast.success(t(SUCCESS_MESSAGES.REDEMPTION_VOIDED))
+      }
+      if (result.success || result.code === 'redemption.already_refunded') {
         setVoidTarget(null)
         setRefreshKey((v) => v + 1)
       }

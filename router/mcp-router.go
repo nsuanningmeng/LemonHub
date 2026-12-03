@@ -67,6 +67,7 @@ func registerMCPRoutes(engine *gin.Engine) {
 	credentials := admin.Group("/mcp-credentials", middleware.AdminAuth(), middleware.MCPBrowserAdminSession(), adminOwnerRate, adminActive)
 	registerMCPManagementEndpoint(credentials, http.MethodGet, "", controller.ListMCPCredentials)
 	registerMCPManagementEndpoint(credentials, http.MethodPost, "", middleware.JSONLoginOriginGuard(), middleware.UserCriticalRateLimit("mcp-issue"), controller.CreateMCPCredential)
+	registerMCPManagementEndpoint(credentials, http.MethodPatch, "/:id", middleware.JSONLoginOriginGuard(), middleware.UserCriticalRateLimit("mcp-issue"), controller.UpdateMCPCredential)
 	registerMCPManagementEndpoint(credentials, http.MethodDelete, "/:id", controller.RevokeMCPCredential)
 
 	surveys := admin.Group("/mcp/survey-campaigns", middleware.RootAuth(), middleware.MCPBrowserAdminSession(), adminOwnerRate, adminActive, middleware.JSONLoginOriginGuard(), middleware.UserCriticalRateLimit("mcp-survey"))

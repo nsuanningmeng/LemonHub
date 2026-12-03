@@ -31,14 +31,14 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
-import { formatQuota, formatTimestampToDate } from '@/lib/format'
-import { formatMilliYuan } from '@/lib/wallet-log'
-
 import {
   REDEMPTION_STATUS,
   REDEMPTION_STATUSES,
-  isRedemptionExpired,
-} from '../constants'
+} from '@/features/redemption-codes/constants'
+import { formatQuota, formatTimestampToDate } from '@/lib/format'
+import { formatMilliYuan } from '@/lib/wallet-log'
+
+import { isRedemptionExpired } from '../constants'
 import type { Redemption } from '../types'
 
 export function useRedemptionColumns(
@@ -183,7 +183,11 @@ export function useRedemptionColumns(
       header: () => t('Actions'),
       cell: ({ row }) => {
         const redemption = row.original
-        const canVoid = redemption.status === REDEMPTION_STATUS.ENABLED
+        const canVoid =
+          redemption.can_void ?? redemption.status === REDEMPTION_STATUS.ENABLED
+        if (!canVoid || redemption.redeemed_time || redemption.used_user_id) {
+          return null
+        }
         return (
           <div className='-ml-2'>
             <DropdownMenu modal={false}>
@@ -201,7 +205,6 @@ export function useRedemptionColumns(
               <DropdownMenuContent align='end' className='w-[160px]'>
                 <DropdownMenuItem
                   onClick={() => onVoid(redemption)}
-                  disabled={!canVoid}
                   className='text-destructive focus:text-destructive'
                 >
                   {t('Void')}

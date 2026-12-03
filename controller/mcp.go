@@ -60,7 +60,7 @@ var mcpSurveyGrant = mcpTool{
 }
 
 func mcpTools() []mcpTool {
-	return slices.Concat(mcpManagementTools, mcpTicketTools, []mcpTool{mcpDashboardAdminTool})
+	return slices.Concat(mcpManagementTools, mcpUserAdminTools, mcpAPIKeyTools, mcpRedemptionTools, mcpTicketTools, []mcpTool{mcpDashboardAdminTool})
 }
 
 func (t mcpTool) permitted(ctx context.Context, userID, role int) bool {
@@ -334,7 +334,7 @@ func recordMCPCall(c *gin.Context, cred *model.MCPCredential, name string, args 
 			params["target_id"] = id
 		}
 	}
-	for _, key := range []string{"id", "user_id", "target_id", "channel_id", "ticket_id", "attachment_id"} {
+	for _, key := range []string{"id", "user_id", "target_id", "channel_id", "ticket_id", "attachment_id", "log_id"} {
 		if id, ok := args[key].(int); ok {
 			params[key] = id
 		}

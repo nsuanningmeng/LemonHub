@@ -61,7 +61,7 @@ func subscriptionPlanBody(replace bool) adminRule {
 
 func subscriptionRequestKey(raw json.RawMessage) bool {
 	var key string
-	return common.Unmarshal(raw, &key) == nil && model.ValidMCPSubscriptionRequestKey(key)
+	return common.Unmarshal(raw, &key) == nil && model.ValidMCPRequestKey(key)
 }
 
 var mcpSubscriptionCatalog = []mcpAdminRoute{

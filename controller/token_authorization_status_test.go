@@ -87,7 +87,11 @@ func TestTokenWritesAuthorizeEverySelectedGroup(t *testing.T) {
 				}
 				require.Len(t, rows, 1)
 				assert.Equal(t, user.Id, rows[0].UserId)
-				assert.Equal(t, tc.want, rows[0].Group)
+				if method == "ENABLE" {
+					assert.Equal(t, tc.group, rows[0].Group)
+				} else {
+					assert.Equal(t, tc.want, rows[0].Group)
+				}
 			})
 		}
 	}

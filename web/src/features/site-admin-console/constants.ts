@@ -16,39 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import type { StatusBadgeProps } from '@/components/status-badge'
-
-// ============================================================================
-// Redemption Status Configuration (site-admin scope)
-// status: 1 enabled, 2 used, 3 disabled
-// ============================================================================
-
-export const REDEMPTION_STATUS = {
-  ENABLED: 1,
-  USED: 2,
-  DISABLED: 3,
-} as const
-
-export const REDEMPTION_STATUSES: Record<
-  number,
-  Pick<StatusBadgeProps, 'variant'> & { labelKey: string; value: number }
-> = {
-  [REDEMPTION_STATUS.ENABLED]: {
-    labelKey: 'Unused',
-    variant: 'success',
-    value: REDEMPTION_STATUS.ENABLED,
-  },
-  [REDEMPTION_STATUS.USED]: {
-    labelKey: 'Used',
-    variant: 'neutral',
-    value: REDEMPTION_STATUS.USED,
-  },
-  [REDEMPTION_STATUS.DISABLED]: {
-    labelKey: 'Disabled',
-    variant: 'neutral',
-    value: REDEMPTION_STATUS.DISABLED,
-  },
-} as const
+import { REDEMPTION_STATUS } from '@/features/redemption-codes/constants'
 
 // ============================================================================
 // Validation Constants
