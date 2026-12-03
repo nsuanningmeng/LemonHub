@@ -245,3 +245,17 @@ test('filelist retains globstar, brace and exclusion matching', async (t) => {
   assert.deepEqual(list.toArray().map((file) => path.relative(directory, file).split(path.sep).join('/')).sort(),
     ['main.js', 'nested/a.js', 'nested/b.json']);
 });
+
+test('electron-builder extracts the files from a compressed toolset archive', async (t) => {
+  const { extractArchive } = require('app-builder-lib/out/util/electronGet');
+  const tar = require('tar');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'electron-toolset-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const archive = path.join(directory, 'toolset.tar.gz');
+  const target = path.join(directory, 'installed');
+  await fs.mkdir(path.join(directory, 'toolset'));
+  await fs.writeFile(path.join(directory, 'toolset', 'tool.txt'), 'release fixture');
+  await tar.create({ cwd: directory, file: archive, gzip: true }, ['toolset']);
+  await extractArchive(archive, target);
+  assert.equal(await fs.readFile(path.join(target, 'tool.txt'), 'utf8'), 'release fixture');
+});

@@ -159,8 +159,9 @@
     "global-agent@3": "4.1.6",
     "@electron/asar": "4.3.1",
     "@electron/universal": "3.0.6",
-    "minimatch": "11.0.3",
-    "glob@13": "14.0.3"
+    "minimatch": "11.0.10",
+    "glob@13": "14.0.7",
+    "tar@7": "8.1.0"
   },
   "engines": {
     "node": ">=22.12.0"
