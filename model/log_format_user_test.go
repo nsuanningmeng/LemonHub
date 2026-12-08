@@ -17,7 +17,7 @@ func TestFormatUserLogsRemovesPrivilegedMetadataWithoutChangingBillingValues(t *
 		t.Run(fmt.Sprintf("type_%d", logType), func(t *testing.T) {
 			log := &Log{
 				Id: 99, Type: logType, ChannelName: "private-channel", Content: "public content",
-				Other: `{"channel_id":7,"channel_name":"private-channel","channel_type":1,"reject_reason":"private-policy","root_info":{"secret":"root"},"admin_info":{"secret":"admin"},"audit_info":{"route":"private"},"stream_status":{"error":"private"},"is_model_mapped":true,"upstream_model_name":"private-model","quota":9007199254740993,"model_ratio":0.125,"zero":0,"enabled":false,"op":{"action":"user.update"}}`,
+				Other: `{"channel_id":7,"channel_name":"private-channel","channel_type":1,"reject_reason":"private-policy","ROOT_INFO":{"secret":"root"},"admin_info":{"secret":"admin"},"audit_info":{"route":"private"},"ſtream_status":{"error":"private"},"is_model_mapped":true,"upstream_model_name":"private-model","quota":9007199254740993,"model_ratio":0.125,"zero":0,"enabled":false,"op":{"action":"user.update"}}`,
 			}
 			formatUserLogs([]*Log{log}, 20)
 			assert.Equal(t, 21, log.Id)
@@ -25,6 +25,8 @@ func TestFormatUserLogsRemovesPrivilegedMetadataWithoutChangingBillingValues(t *
 			assert.Equal(t, "public content", log.Content)
 			var other map[string]json.RawMessage
 			require.NoError(t, common.UnmarshalJsonStr(log.Other, &other))
+			assert.NotContains(t, other, "ROOT_INFO")
+			assert.NotContains(t, other, "ſtream_status")
 			for _, key := range []string{"channel_id", "channel_name", "channel_type", "reject_reason", "root_info", "admin_info", "audit_info", "stream_status", "is_model_mapped", "upstream_model_name"} {
 				assert.NotContains(t, other, key)
 			}
@@ -43,6 +45,21 @@ func TestFormatUserLogsDiscardsMalformedMetadata(t *testing.T) {
 		formatUserLogs([]*Log{log}, 0)
 		assert.JSONEq(t, `{}`, log.Other)
 		assert.Empty(t, log.ChannelName)
+	}
+}
+
+func TestUserErrorLogHidesContentWhenOverrideCannotBeDetermined(t *testing.T) {
+	for _, metadata := range []string{
+		`{"admin_info":`, `null`, `{"admin_info":null}`,
+		`{"admin_info":{"error_override_enabled":"yes"},"error_code":"private-code"}`,
+		`{"admin_info":{"error_override_text":"custom"}}`,
+		`{"ADMIN_INFO":{"error_override_enabled":true,"key":"private-key"}}`,
+		`{"admin_info":{"error_override_enabled":true,"error_override_enabled":false}}`,
+	} {
+		row := &Log{Type: LogTypeError, Content: "private upstream error", Other: metadata}
+		formatUserLogs([]*Log{row}, 0)
+		assert.Equal(t, dto.DefaultErrorOverrideMessage, row.Content, metadata)
+		assert.JSONEq(t, "{}", row.Other, metadata)
 	}
 }
 

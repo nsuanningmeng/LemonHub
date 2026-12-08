@@ -15,6 +15,7 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/config"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
@@ -24,13 +25,20 @@ import (
 var retryLoggingChannelID atomic.Int64
 
 func TestRelayRetryLogsExposeOnlyFinalOutcome(t *testing.T) {
+	reasons := map[int]string{
+		http.StatusServiceUnavailable:  "Service unavailable",
+		http.StatusBadGateway:          "Bad gateway",
+		http.StatusInternalServerError: "Internal server error",
+	}
 	for _, tc := range []struct {
 		name          string
 		statuses      []int
 		poolExhausted bool
+		userOverride  string
 	}{
 		{name: "success after two failures", statuses: []int{503, 502, 200}},
 		{name: "all attempts fail", statuses: []int{503, 502, 500}},
+		{name: "all attempts fail with a global user override", statuses: []int{503, 502, 500}, userOverride: "upstream_error"},
 		{name: "no channel after first failure", statuses: []int{503}, poolExhausted: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,6 +47,19 @@ func TestRelayRetryLogsExposeOnlyFinalOutcome(t *testing.T) {
 			oldErrorLog := constant.ErrorLogEnabled
 			constant.ErrorLogEnabled = true
 			t.Cleanup(func() { constant.ErrorLogEnabled = oldErrorLog })
+			if tc.userOverride != "" {
+				enabled := operation_setting.ErrorOverrideGlobalEnabled
+				message := operation_setting.ErrorOverrideGlobalMessage
+				keywords := operation_setting.ErrorOverrideKeywords
+				t.Cleanup(func() {
+					operation_setting.ErrorOverrideGlobalEnabled = enabled
+					operation_setting.ErrorOverrideGlobalMessage = message
+					operation_setting.ErrorOverrideKeywords = keywords
+				})
+				operation_setting.ErrorOverrideGlobalEnabled = true
+				operation_setting.ErrorOverrideGlobalMessage = tc.userOverride
+				operation_setting.ErrorOverrideKeywords = []string{"unavailable", "gateway", "server error"}
+			}
 			perfSetting := config.GlobalConfig.Get("perf_metrics_setting").(*perf_metrics_setting.PerfMetricsSetting)
 			oldPerf := *perfSetting
 			perfSetting.Enabled, perfSetting.ErrorCodeWhitelist = true, ""
@@ -56,7 +77,7 @@ func TestRelayRetryLogsExposeOnlyFinalOutcome(t *testing.T) {
 						_, _ = io.WriteString(w, `{"id":"retry-success","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"backup success"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`)
 						return
 					}
-					_, _ = fmt.Fprintf(w, `{"error":{"code":"fixture_upstream_error","message":"fixture upstream failure %d"}}`, status)
+					_, _ = fmt.Fprintf(w, `{"error":{"code":"fixture_upstream_error","message":%q}}`, reasons[status])
 				}))
 				t.Cleanup(server.Close)
 				channels[i] = model.Channel{
@@ -98,7 +119,15 @@ func TestRelayRetryLogsExposeOnlyFinalOutcome(t *testing.T) {
 				assert.Equal(t, i < len(channels)-1, entry.IsRetry, "attempt %d", i)
 				if tc.statuses[i] != http.StatusOK {
 					assert.Equal(t, model.LogTypeError, entry.Type)
-					assert.Contains(t, entry.Content, fmt.Sprintf("fixture upstream failure %d", tc.statuses[i]))
+					reason := reasons[tc.statuses[i]]
+					assert.Contains(t, entry.Content, reason)
+					if tc.userOverride != "" {
+						detail, err := (model.MCPUsageFilter{SiteScope: model.SiteScopeAll}).ErrorDetails(t.Context(), entry.Id)
+						require.NoError(t, err)
+						require.Len(t, detail.Attempts, 1)
+						assert.Equal(t, reason, detail.Attempts[0].OriginalMessage)
+						assert.Equal(t, entry.IsRetry, detail.Attempts[0].IsRetry)
+					}
 				}
 			}
 
@@ -112,9 +141,15 @@ func TestRelayRetryLogsExposeOnlyFinalOutcome(t *testing.T) {
 			if finalStatus == http.StatusOK {
 				wantType, wantErrorCount, wantRate = model.LogTypeConsume, 0, 100
 				assert.Contains(t, response.Body.String(), "backup success")
-				assert.NotContains(t, response.Body.String(), "fixture upstream failure")
+				for _, reason := range reasons {
+					assert.NotContains(t, response.Body.String(), reason)
+				}
+			} else if tc.userOverride != "" {
+				assert.Contains(t, response.Body.String(), tc.userOverride)
+				assert.NotContains(t, response.Body.String(), reasons[finalStatus])
+				assert.Equal(t, tc.userOverride, userLogs[0].Content)
 			} else {
-				assert.Contains(t, userLogs[0].Content, fmt.Sprintf("fixture upstream failure %d", finalStatus))
+				assert.Contains(t, userLogs[0].Content, reasons[finalStatus])
 			}
 			assert.Equal(t, wantType, userLogs[0].Type)
 			userErrors, errorTotal, err := model.GetUserLogs(user.Id, model.LogTypeError, 0, 0, "", "", 0, 20, "", "", "")
@@ -126,6 +161,7 @@ func TestRelayRetryLogsExposeOnlyFinalOutcome(t *testing.T) {
 			require.Len(t, tokenLogs, 1)
 			assert.Equal(t, wantType, tokenLogs[0].Type)
 			assert.False(t, tokenLogs[0].IsRetry)
+			assert.Equal(t, userLogs[0].Content, tokenLogs[0].Content)
 
 			metrics, err := perfmetrics.QuerySummaryAll(24, map[string][]string{"gpt-4o": {"default"}})
 			require.NoError(t, err)

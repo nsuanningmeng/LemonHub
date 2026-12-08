@@ -35,9 +35,11 @@ Grok 的连接器由同一 Grok 账号下的 Bot 共享。LemonHub 按连接凭�
 | 用户 | `user_list` 分页列出可管理的账号，`user_admin_read` 返回分组、状态和版本。`user_set_group` 和 `user_set_status` 使用 `base_revision` 修改路由分组或启停账号。变更会让该用户重新登录。普通管理员仅能管理角色低于自己的账号。显示名和管理备注继续使用 `user_lookup` 和 `user_update`。 |
 | API 密钥 | `api_key_create` 为这条连接所属的管理员账号创建主站中继 API 密钥，返回记录 ID。默认无到期时间，额度由账号余额约束。要限制单个密钥，可在签发时指定 `remain_quota` 和 `expired_time`。所属账号可在控制台的 API 密钥页面复制密钥。用 `api_key_list` 读取 ID 和版本，再用 `api_key_update` 提交 `base_revision` 和变更字段，例如额度、过期时间、可用模型、IP 范围、分组或启停状态。 |
 | 兑换码 | `redemption_create` 按站内整数 `quota_units` 创建 1 至 100 个主站兑换码。须先在后台完成支付合规确认。创建结果包含可直接兑换额度的码，只交给指定领取人。`redemption_read` 可按 ID 或游标分页读取元数据和版本，`redemption_update` 可修改未使用码的名称、面额、有效期或启停状态。 |
-| 使用日志和错误排查 | `usage_logs` 可按 `errors_only` 或精确 `request_id` 筛选。`usage_error_detail` 接受单个 `log_id`，或 `request_id` 加 `start`、`end`（Unix 秒，最多 31 天）。ClickHouse 使用后一种。结果含各次尝试的渠道、`is_retry`、已记录且可安全展示的状态码、错误码和原因。上下文超限等错误可显示具体数值。无法从历史记录安全确认原因时，工具会明确提示。`usage_summary` 和 `usage_top_users` 用于汇总及排名。 |
+| 使用日志和错误排查 | `usage_logs` 可按 `errors_only` 或精确 `request_id` 筛选日志元数据。`usage_error_detail` 接受单个 `log_id`，或 `request_id` 加 `start`、`end`（Unix 秒，最多 31 天）。ClickHouse 使用后一种。已授权的管理员连接可查看每次尝试的渠道、`is_retry`、状态码、错误码和诊断摘要 `message`。当日志中完整的报错文字符合已知安全格式时，`original_message` 返回应用统一错误文案前的原句。例如，上游的额度不足提示可帮助区分供应商余额与本站用户余额。其他报错或读取范围内不完整的原文会省略该字段。需要逐字核对时，管理员可用请求 ID 在后台使用日志中查看已保存的内容。历史日志若只保存了统一文案，上游原文无法恢复。`usage_summary` 和 `usage_top_users` 用于汇总及排名。 |
 | 站点 | 站长可以委派指定的公开内容配置，例如公告、站点名和首页文本。`site_setting_update` 需要 `site_setting_read` 返回的版本。 |
 | 工单 | 列表、消息、已绑定图片（每张最多 1 MiB）、回复和关闭。回复与关单都需提交读取时看到的工单状态 `expected_status` 和最新消息 ID `expected_last_message_id`。收到新消息或工单状态改变后，先重读对话再决定是否继续。回复可按用户现有通知设置触发通知。 |
+
+命中统一错误规则时，个人日志和 API 密钥日志会显示当时配置的统一文案。如果历史错误日志的可见性标记损坏、相互矛盾或相关元数据超出读取上限，这两个视图会显示默认提示「上游服务暂时不可用，请稍后重试」。管理员可以用同一请求 ID 核对后台日志。
 
 工具名单以连接的 `tools/list` 返回值为准。站长权限也不会将普通后台 HTTP 路由自动发布为工具。支付回调、登录会话、明文渠道密钥、管理员授权及通用钱包增减并未开放。工具失败通过协议错误或 `isError` 报告。工单内容和附件来自用户，请在 Bot 的工作指令中将它们当作待核验证据。
 

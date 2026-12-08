@@ -129,40 +129,94 @@ func selectLogListColumns(tx *gorm.DB) *gorm.DB {
 	return tx.Select("* EXCEPT (id)")
 }
 
+// Error metadata selects the visibility of the log content. Validate the
+// complete object before interpreting a flag, including duplicate nested keys.
+func decodeErrorLogMetadata(raw string, fields *map[string]json.RawMessage) bool {
+	if len(raw) > 64<<10 || common.UnmarshalUniqueObject(common.StringToByteSlice(raw), fields) != nil {
+		return false
+	}
+	for key := range *fields {
+		for _, field := range []string{"admin_info", "error_type", "error_code", "status_code"} {
+			if key != field && strings.EqualFold(key, field) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// Missing admin_info or an unmarked object is normal in historical logs. A
+// malformed or inconsistent override must never authorize displaying content.
+func logUserErrorOverride(raw json.RawMessage) (text string, valid bool) {
+	if len(raw) == 0 {
+		return "", true
+	}
+	var fields map[string]json.RawMessage
+	if common.Unmarshal(raw, &fields) != nil || fields == nil {
+		return "", false
+	}
+	for key := range fields {
+		if (strings.EqualFold(key, "error_override_enabled") && key != "error_override_enabled") ||
+			(strings.EqualFold(key, "error_override_text") && key != "error_override_text") {
+			return "", false
+		}
+	}
+	value, hasText := fields["error_override_text"]
+	switch string(fields["error_override_enabled"]) {
+	case "", "false":
+		return "", !hasText
+	case "true":
+		if !hasText {
+			return dto.DefaultErrorOverrideMessage, true
+		}
+		if common.GetJsonType(value) != "string" || common.Unmarshal(value, &text) != nil {
+			return dto.DefaultErrorOverrideMessage, false
+		}
+		return common.GetStringIfEmpty(text, dto.DefaultErrorOverrideMessage), true
+	default:
+		return "", false
+	}
+}
+
 func formatUserLogs(logs []*Log, startIdx int) {
 	for _, log := range logs {
 		log.ChannelName = ""
 		// Preserve exact billing values while removing privileged metadata,
 		// including legacy fields stored outside the admin_info object.
 		var other map[string]json.RawMessage
-		if err := common.UnmarshalJsonStr(log.Other, &other); err != nil || other == nil {
+		if log.Type == LogTypeError {
+			if !decodeErrorLogMetadata(log.Other, &other) {
+				log.Content, log.Other = dto.DefaultErrorOverrideMessage, "{}"
+				continue
+			}
+		} else if err := common.UnmarshalJsonStr(log.Other, &other); err != nil || other == nil {
 			log.Other = "{}"
 			continue
 		}
-		var adminInfo map[string]json.RawMessage
-		if err := common.Unmarshal(other["admin_info"], &adminInfo); err == nil {
-			var overrideEnabled bool
-			_ = common.Unmarshal(adminInfo["error_override_enabled"], &overrideEnabled)
-			if overrideEnabled {
-				var maskedText string
-				_ = common.Unmarshal(adminInfo["error_override_text"], &maskedText)
-				if maskedText == "" {
-					maskedText = dto.DefaultErrorOverrideMessage
-				}
-				log.Content = maskedText
-				for _, key := range []string{"error_type", "error_code"} {
-					if _, exists := other[key]; exists {
-						other[key] = json.RawMessage(`"upstream_error"`)
-					}
+		maskedText, valid := logUserErrorOverride(other["admin_info"])
+		if !valid && log.Type == LogTypeError {
+			log.Content, log.Other = dto.DefaultErrorOverrideMessage, "{}"
+			continue
+		}
+		if maskedText != "" {
+			log.Content = maskedText
+			for _, key := range []string{"error_type", "error_code"} {
+				if _, exists := other[key]; exists {
+					other[key] = json.RawMessage(`"upstream_error"`)
 				}
 			}
 		}
-		for _, key := range []string{
-			"admin_info", "root_info", "audit_info", "reject_reason",
-			"channel_id", "channel_name", "channel_type",
-			"stream_status", "is_model_mapped", "upstream_model_name",
-		} {
-			delete(other, key)
+		for key := range other {
+			for _, private := range []string{
+				"admin_info", "root_info", "audit_info", "reject_reason",
+				"channel_id", "channel_name", "channel_type",
+				"stream_status", "is_model_mapped", "upstream_model_name",
+			} {
+				if strings.EqualFold(key, private) {
+					delete(other, key)
+					break
+				}
+			}
 		}
 		encoded, err := common.Marshal(other)
 		if err != nil {

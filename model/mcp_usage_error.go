@@ -18,16 +18,19 @@ import (
 
 var ErrMCPLogLookup = errors.New("invalid MCP error log lookup")
 
+const mcpErrorContentLimit = 2048
+
 type MCPErrorAttempt struct {
-	ID        int    `json:"id,omitempty"`
-	RequestID string `json:"request_id"`
-	CreatedAt int64  `json:"created_at"`
-	ChannelID int    `json:"channel_id"`
-	IsRetry   bool   `json:"is_retry"`
-	Status    int    `json:"status_code,omitempty"`
-	ErrorType string `json:"error_type,omitempty"`
-	ErrorCode string `json:"error_code,omitempty"`
-	Message   string `json:"message"`
+	ID              int    `json:"id,omitempty"`
+	RequestID       string `json:"request_id"`
+	CreatedAt       int64  `json:"created_at"`
+	ChannelID       int    `json:"channel_id"`
+	IsRetry         bool   `json:"is_retry"`
+	Status          int    `json:"status_code,omitempty"`
+	ErrorType       string `json:"error_type,omitempty"`
+	ErrorCode       string `json:"error_code,omitempty"`
+	Message         string `json:"message"`
+	OriginalMessage string `json:"original_message,omitempty"`
 }
 
 type MCPErrorAttempts struct {
@@ -78,7 +81,7 @@ func (filter MCPUsageFilter) ErrorDetails(ctx context.Context, logID int) (*MCPE
 		content, other = "CAST(content AS BLOB)", "CAST(other AS BLOB)"
 	}
 	columns := "created_at, channel_id, is_retry, " + mcpListTextColumn("request_id", sqlite) +
-		", SUBSTR(" + content + ",1,2048) AS content, SUBSTR(" + other + ",1,8193) AS other"
+		fmt.Sprintf(", SUBSTR(%s,1,%d) AS content, SUBSTR(%s,1,8193) AS other", content, mcpErrorContentLimit+1, other)
 	order := "created_at DESC, is_retry ASC, channel_id ASC"
 	if !clickhouse {
 		// ClickHouse's dashboard IDs are display positions, not stable keys.
@@ -114,6 +117,89 @@ var (
 	mcpRateBudget       = regexp.MustCompile(`(?i)\bon (tokens|requests) per min \((?:tpm|rpm)\):\s*limit ([0-9]{1,10}),\s*used ([0-9]{1,10}),\s*requested ([0-9]{1,10})\b`)
 	mcpRetryDelay       = regexp.MustCompile(`(?i)\b(?:retry after|try again in)\s+([0-9]{1,6}(?:\.[0-9]{1,3})?)\s*(milliseconds?|ms|seconds?|s|minutes?|m)\b`)
 )
+
+// Only complete, bounded diagnostic templates can be sent verbatim. Free-text
+// errors may quote a user's input even when they contain no recognizable secret.
+const (
+	mcpDiagnosticParameter = `(?:temperature|top_p|top_k|max_tokens|max_completion_tokens|max_output_tokens|model|messages|tools|tool_choice|response_format|stream|stream_options|reasoning_effort|frequency_penalty|presence_penalty|logprobs|stop|seed|n|input)`
+	mcpDiagnosticNumber    = `-?[0-9]{1,8}(?:\.[0-9]{1,6})?`
+	mcpTokenCount          = `[0-9]{1,10}`
+	mcpRetryInterval       = `[0-9]{1,6}(?:\.[0-9]{1,3})? ?(?:milliseconds?|ms|seconds?|s|minutes?|m)`
+)
+
+var (
+	mcpLoggedHTTPMessage          = regexp.MustCompile(`^bad response status code [1-5][0-9]{2}, message: `)
+	mcpProviderDiagnosticPatterns = []*regexp.Regexp{
+		regexp.MustCompile(`(?i)^prompt is too long: ` + mcpTokenCount + ` tokens > ` + mcpTokenCount + ` maximum\.?$`),
+		regexp.MustCompile(`(?i)^(?:this model's |the model's )?maximum context length (?:is|of) ` + mcpTokenCount + ` tokens(?:[.,] however,? you requested ` + mcpTokenCount + ` tokens(?: \(` + mcpTokenCount + ` in the messages, ` + mcpTokenCount + ` in the completion\))?)?(?:\. please reduce (?:the length of the messages|your prompt; or completion length))?\.?$`),
+		regexp.MustCompile(`(?i)^(?:unsupported parameter|unknown parameter|missing required parameter): ['"]` + mcpDiagnosticParameter + `['"](?: is not supported with this model)?\.?$`),
+		regexp.MustCompile(`(?i)^invalid value for ['"]` + mcpDiagnosticParameter + `['"]: (?:must|should) be between ` + mcpDiagnosticNumber + ` and ` + mcpDiagnosticNumber + `\.?$`),
+		regexp.MustCompile(`(?i)^unsupported value: ['"]` + mcpDiagnosticParameter + `['"] does not support ` + mcpDiagnosticNumber + ` with this model\. only the default \(` + mcpDiagnosticNumber + `\) value is supported\.?$`),
+		regexp.MustCompile(`(?i)^(?:please try again in|retry after) ` + mcpRetryInterval + `\.?$`),
+		regexp.MustCompile(`(?i)^rate limit reached on (?:tokens per min \(tpm\)|requests per min \(rpm\)): limit ` + mcpTokenCount + `, used ` + mcpTokenCount + `, requested ` + mcpTokenCount + `(?:\. please try again in ` + mcpRetryInterval + `)?\.?$`),
+	}
+)
+
+func mcpOriginalErrorMessage(content string, status int) string {
+	content = strings.Trim(content, " ")
+	if prefix := mcpLoggedHTTPMessage.FindStringIndex(content); prefix != nil {
+		// Only RelayErrorHandler's explicit message-then-body form identifies
+		// where the diagnostic ends. Never interpret the body as the message.
+		var hasBody bool
+		content, _, hasBody = strings.Cut(content[prefix[1]:], ", body: ")
+		if !hasBody {
+			return ""
+		}
+	}
+	if strings.HasPrefix(content, "{") {
+		var envelope map[string]json.RawMessage
+		if common.UnmarshalUniqueObject(common.StringToByteSlice(content), &envelope) != nil {
+			return ""
+		}
+		var raw json.RawMessage
+		for _, field := range []string{"error", "message", "msg", "err", "error_msg", "detail"} {
+			if candidate, ok := envelope[field]; ok {
+				if raw != nil {
+					return ""
+				}
+				raw = candidate
+			}
+		}
+		if common.GetJsonType(raw) == "object" {
+			var upstream struct {
+				Message string `json:"message"`
+			}
+			if common.Unmarshal(raw, &upstream) != nil {
+				return ""
+			}
+			content = upstream.Message
+		} else if common.GetJsonType(raw) != "string" || common.Unmarshal(raw, &content) != nil {
+			return ""
+		}
+	}
+	phrase := strings.TrimSuffix(strings.ToLower(content), ".")
+	if status >= 400 && phrase == strings.ToLower(http.StatusText(status)) && phrase != "" {
+		return content
+	}
+	switch phrase {
+	case "invalid api key", "invalid x-api-key", "invalid authentication credentials", "unauthorized",
+		"permission denied", "access denied", "account requires verification", "account has been deactivated",
+		"no available oauth accounts in pool", "insufficient quota", "insufficient credits", "insufficient balance",
+		"you exceeded your current quota, please check your plan and billing details",
+		"your credit balance is too low to access the anthropic api. please go to plans & billing to upgrade or purchase credits",
+		"rate limit exceeded", "too many requests", "resource exhausted", "overloaded", "upstream request timeout",
+		"the upstream service is temporarily unavailable", "the model is overloaded. please try again later",
+		"connection refused", "connection reset by peer", "context deadline exceeded", "tls handshake timeout",
+		"组织已停用，联系客服恢复计费。", "额度不足", "余额不足", "没有可用渠道":
+		return content
+	}
+	for _, pattern := range mcpProviderDiagnosticPatterns {
+		if pattern.MatchString(content) {
+			return content
+		}
+	}
+	return ""
+}
 
 // These are protocol and gateway codes whose meanings we can disclose. Error
 // codes from providers can themselves contain tokens, private labels or prose.
@@ -164,16 +250,15 @@ var mcpErrorMessages = map[string]string{
 	"count_token_failed":              "The gateway failed to count input tokens.",
 }
 
-// Only reconstruct messages from typed metadata, fixed network errors and
-// narrow templates. Logs can embed the entire request, headers, arbitrary
-// provider prose or a custom message. Never send through those strings.
+// Keep the structured diagnostic summary separate from the recorded message.
 func (a *MCPErrorAttempt) diagnose(content, other string) {
 	var meta struct {
 		Status int             `json:"status_code"`
 		Type   string          `json:"error_type"`
 		Code   json.RawMessage `json:"error_code"`
 	}
-	if len(other) <= 8192 && common.UnmarshalJsonStr(other, &meta) == nil {
+	metadataValid := other == "" || (len(other) <= 8192 && common.GetJsonType(common.StringToByteSlice(other)) == "object" && common.UnmarshalJsonStr(other, &meta) == nil)
+	if metadataValid {
 		if meta.Status >= 100 && meta.Status <= 599 {
 			a.Status = meta.Status
 		}
@@ -186,11 +271,33 @@ func (a *MCPErrorAttempt) diagnose(content, other string) {
 			a.ErrorCode = code
 		}
 	}
+	truncated := len(content) > mcpErrorContentLimit
+	if truncated {
+		end := mcpErrorContentLimit
+		for end > 0 && !utf8.RuneStart(content[end]) {
+			end--
+		}
+		content = content[:end]
+	}
 	if status := mcpLoggedHTTPStatus.FindStringSubmatch(content); status != nil {
 		if a.Status == 0 {
 			a.Status, _ = strconv.Atoi(status[1])
 		}
 		content = content[len(status[0]):]
+	}
+	if !truncated && metadataValid && utf8.ValidString(content) {
+		original := mcpOriginalErrorMessage(content, a.Status)
+		if original != "" {
+			// Older logs can have incomplete or ambiguous override metadata.
+			// Keep their summary, but never present masked text as upstream text.
+			var fields map[string]json.RawMessage
+			if decodeErrorLogMetadata(other, &fields) {
+				override, valid := logUserErrorOverride(fields["admin_info"])
+				if valid && original != override && strings.TrimSpace(content) != override {
+					a.OriginalMessage = original
+				}
+			}
+		}
 	}
 	if end := strings.IndexAny(content, "\r\n\x00{<"); end >= 0 {
 		content = content[:end]
