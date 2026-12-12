@@ -17,10 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import DOMPurify from 'dompurify'
 import { useContext, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { HtmlContent } from '@/components/html-content'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { DEFAULT_SYSTEM_NAME, DEFAULT_LOGO } from '@/lib/constants'
@@ -142,10 +142,6 @@ export function Footer(props: FooterProps) {
   const displayName = systemName || props.name || DEFAULT_SYSTEM_NAME
   const isDemoSiteMode = Boolean(demoSiteEnabled)
   const currentYear = new Date().getFullYear()
-  const sanitizedFooterHtml = useMemo(
-    () => DOMPurify.sanitize(footerHtml ?? ''),
-    [footerHtml]
-  )
 
   const fallbackColumns = useMemo<FooterColumnProps[]>(
     () =>
@@ -236,9 +232,10 @@ export function Footer(props: FooterProps) {
       >
         <div className='mx-auto w-full max-w-[76rem] px-5 py-5 md:px-8'>
           <div className='flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center'>
-            <div
+            <HtmlContent
+              variant='embedded'
+              content={footerHtml}
               className='custom-footer text-muted-foreground min-w-0 text-start text-sm [overflow-wrap:anywhere]'
-              dangerouslySetInnerHTML={{ __html: sanitizedFooterHtml }}
             />
             <div
               className={cn(

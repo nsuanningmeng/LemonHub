@@ -45,7 +45,7 @@ test('custom footer strips executable HTML while preserving text and safe links'
   queryClient.setQueryData(['status'], {})
   useSystemConfigStore.getState().setConfig({
     footerHtml: `
-      <p>Site support <a href="https://example.com/help">Help</a></p>
+      <p id="contact">Site support <a href="https://example.com/help" target="_blank" rel="opener nofollow">Help</a></p>
       <img alt="Brand" src="https://example.com/logo.png" onerror="alert(document.domain)">
       <svg onload="alert(document.domain)"></svg>
       <a href="javascript:alert(document.domain)">Unsafe link</a>
@@ -66,7 +66,14 @@ test('custom footer strips executable HTML while preserving text and safe links'
       name: 'Frontend design and development by New API contributors.',
     })
   ).toHaveAttribute('href', 'https://github.com/QuantumNous/new-api')
-  expect(footer).toHaveTextContent('Site support')
+  expect(document.querySelector('#contact')).toHaveTextContent('Site support')
+  const link = within(footer).getByRole('link', { name: 'Help' })
+  expect(link).toHaveAttribute('target', '_blank')
+  const rel = link.getAttribute('rel')?.split(/\s+/)
+  expect(rel).toEqual(
+    expect.arrayContaining(['noopener', 'noreferrer', 'nofollow'])
+  )
+  expect(rel).not.toContain('opener')
   expect(within(footer).getByRole('link', { name: 'Help' })).toHaveAttribute(
     'href',
     'https://example.com/help'

@@ -21,7 +21,7 @@ import { useEffect, useMemo, useRef } from 'react'
 
 import { cn } from '@/lib/utils'
 
-export type HtmlContentVariant = 'inline' | 'isolated' | 'document'
+export type HtmlContentVariant = 'inline' | 'isolated' | 'document' | 'embedded'
 
 interface HtmlContentProps {
   content: string
@@ -166,6 +166,32 @@ function sanitizeHtmlContent(
     return `<!doctype html>${documentRoot.outerHTML}`
   }
 
+  if (variant === 'embedded') {
+    // Keep page anchors and theme styling without allowing embedded frames
+    // or a custom stylesheet to restyle the rest of the page.
+    const fragment = DOMPurify.sanitize(content, {
+      RETURN_DOM_FRAGMENT: true,
+      ADD_ATTR: ['target'],
+      FORBID_TAGS: ['iframe', 'style'],
+    })
+    fragment.querySelectorAll('[target]').forEach((link) => {
+      if (!link.matches('a[target="_blank" i], area[target="_blank" i]')) {
+        link.removeAttribute('target')
+        return
+      }
+      const rel = new Set(
+        link.getAttribute('rel')?.toLowerCase().split(/\s+/).filter(Boolean)
+      )
+      rel.delete('opener')
+      rel.add('noopener')
+      rel.add('noreferrer')
+      link.setAttribute('rel', [...rel].join(' '))
+    })
+    const template = document.createElement('template')
+    template.content.append(fragment)
+    return template.innerHTML
+  }
+
   if (variant === 'isolated') {
     const html = DOMPurify.sanitize(content, isolatedSanitizeOptions)
 
@@ -253,7 +279,8 @@ export function HtmlContent(props: HtmlContentProps) {
   return (
     <div
       className={cn(
-        'prose prose-neutral dark:prose-invert max-w-none',
+        variant === 'inline' &&
+          'prose prose-neutral dark:prose-invert max-w-none',
         props.className
       )}
       // eslint-disable-next-line react/no-danger -- html is sanitized above
