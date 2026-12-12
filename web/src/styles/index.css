@@ -34,6 +34,7 @@ For commercial licensing, please contact support@quantumnous.com
 @import './theme.css';
 @import './theme-presets.css';
 @import './announcement-banner.css';
+@import './transitions.css';
 
 /* Shiki dual themes: token colors follow dark theme (pre background stays `bg-background` on the block) */
 @layer components {
@@ -644,6 +645,21 @@ For commercial licensing, please contact support@quantumnous.com
     animation: none !important;
     opacity: 1 !important;
     transform: none !important;
+  }
+}
+
+@layer base {
+  ::selection {
+    color: var(--citrus-ink);
+    background: var(--citrus);
+  }
+  a:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: 3px;
+  }
+  input,
+  textarea {
+    caret-color: var(--primary);
   }
 }
 

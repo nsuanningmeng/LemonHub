@@ -28,7 +28,6 @@ import { SearchProvider } from '@/context/search-provider'
 import { RewardsNotification } from '@/features/rewards/components/rewards-notification'
 import { useStatus } from '@/hooks/use-status'
 import { getCookie } from '@/lib/cookies'
-import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { AppHeader } from './app-header'
@@ -57,28 +56,24 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
         <SidebarProvider
           open={open}
           onOpenChange={setSidebarOpen}
-          className='flex-col'
+          className='h-dvh min-w-0 overflow-hidden'
         >
           <SkipToMain />
-          <AppHeader />
-          <div className='flex min-h-0 w-full flex-1'>
-            <AppSidebar />
-            <SidebarInset
+          <AppSidebar />
+          <SidebarInset className='@container/content min-h-0 min-w-0 overflow-hidden'>
+            <AppHeader />
+            {/* On short screens the bell still provides the full announcement list. */}
+            <main
               id='content'
               tabIndex={-1}
-              className={cn(
-                '@container/content',
-                'h-[calc(100svh-var(--app-header-height,0px))]',
-                'min-h-0 min-w-0 overflow-hidden focus:outline-none',
-                'peer-data-[variant=inset]:h-[calc(100svh-var(--app-header-height,0px)-(var(--spacing)*4))]'
-              )}
+              className='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none [@media(max-height:30rem)]:[&>.announcement-banner]:hidden'
             >
               <MainRegionContext.Provider value>
                 <AnnouncementBanner />
                 {props.children ?? <AnimatedOutlet />}
               </MainRegionContext.Provider>
-            </SidebarInset>
-          </div>
+            </main>
+          </SidebarInset>
         </SidebarProvider>
         <CommandMenu />
         {userId && <RewardsNotification key={userId} />}

@@ -43,7 +43,7 @@ export function PublicLayout(props: PublicLayoutProps) {
     <HomePublicShellContext.Provider value={isHome}>
       <div
         data-public-shell={isHome ? 'home' : 'standard'}
-        className='bg-background text-foreground relative min-h-svh overflow-x-clip'
+        className='public-surface bg-background text-foreground relative min-h-svh overflow-x-clip'
       >
         <PublicHeader
           key={isHome ? 'home' : 'standard'}

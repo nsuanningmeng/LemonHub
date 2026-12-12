@@ -50,7 +50,7 @@ test('a developer can edit the model, copy its request, and inspect the response
   await user.click(screen.getByRole('button', { name: 'Copy code' }))
   const copied = await navigator.clipboard.readText()
   expect(copied).toContain(
-    "curl -X POST 'https://gateway.test/v1/chat/completions'"
+    "curl --globoff -X POST 'https://gateway.test/v1/chat/completions'"
   )
   expect(copied).toContain("custom'\\''model")
   await user.click(screen.getByRole('button', { name: 'Response' }))

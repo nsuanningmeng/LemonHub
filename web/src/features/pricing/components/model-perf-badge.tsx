@@ -68,7 +68,7 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
       <div
         role={props.status === 'error' ? 'alert' : 'status'}
         className={cn(
-          'text-muted-foreground hidden w-[132px] text-right text-xs min-[460px]:block',
+          'text-muted-foreground text-xs wrap-anywhere',
           props.className
         )}
       >
@@ -107,23 +107,23 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
   return (
     <div
       className={cn(
-        'hidden w-[132px] grid-cols-[38px_48px_30px] gap-x-2 text-right tabular-nums min-[460px]:grid',
+        'relative z-10 flex max-w-full flex-wrap gap-x-4 gap-y-1 tabular-nums',
         props.className
       )}
     >
       <div title={t('Average latency')} className='min-w-0'>
-        <div className='text-muted-foreground text-[11px] leading-4'>
+        <div className='text-muted-foreground text-xs leading-4'>
           {t('Latency short')}
         </div>
-        <div className='text-muted-foreground font-mono text-xs leading-4 whitespace-nowrap'>
+        <div className='text-foreground text-xs leading-5 font-medium wrap-anywhere'>
           {formatCompactLatency(avg_latency_ms)}
         </div>
       </div>
       <div title={t('Throughput')} className='min-w-0'>
-        <div className='text-muted-foreground truncate text-[11px] leading-4'>
+        <div className='text-muted-foreground text-xs leading-4'>
           {t('Throughput short')}
         </div>
-        <div className='text-muted-foreground font-mono text-xs leading-4 whitespace-nowrap'>
+        <div className='text-foreground text-xs leading-5 font-medium wrap-anywhere'>
           {formatCompactThroughput(avg_tps)}
         </div>
       </div>
@@ -131,10 +131,14 @@ export const ModelPerfBadge = memo(function ModelPerfBadge(
         title={`${t('Success rate')}: ${Number.isFinite(success_rate) ? success_rate.toFixed(1) : '—'}%`}
         className='min-w-0'
       >
-        <div className='text-muted-foreground truncate text-[11px] leading-4'>
+        <div className='text-muted-foreground text-xs leading-4'>
           {t('Status short')}
         </div>
-        <div className='flex h-4 items-center justify-end gap-0.5'>
+        <span className='sr-only'>
+          {t('Success rate')}{' '}
+          {Number.isFinite(success_rate) ? `${success_rate.toFixed(1)}%` : '—'}
+        </span>
+        <div className='flex h-5 items-center gap-0.5'>
           {statusBars.map((rate, index) => {
             let toneClass = 'bg-muted-foreground/15'
             if (rate != null) {

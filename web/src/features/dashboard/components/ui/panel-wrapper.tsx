@@ -85,7 +85,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
   const titleId = useId()
   const resolvedEmptyMessage = props.emptyMessage ?? t('No data available')
   const frameClassName = cn(
-    'min-w-0 overflow-hidden rounded-lg border bg-card',
+    'h-full min-w-0 overflow-hidden rounded-xl border bg-card',
     props.className
   )
 

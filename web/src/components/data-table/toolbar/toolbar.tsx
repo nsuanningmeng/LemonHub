@@ -256,7 +256,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
   const canCollapse =
     narrow && Boolean(props.additionalSearch) && filters.length > 1
   const searchInput = (
-    <label className='relative w-full min-w-0 basis-full sm:w-48 sm:basis-auto lg:w-56'>
+    <label className='relative w-full min-w-0 basis-full sm:w-40 sm:basis-auto @3xl/content:w-50 @5xl/content:w-60'>
       <Search
         aria-hidden='true'
         className='text-muted-foreground pointer-events-none absolute start-3 top-1/2 z-1 size-4 -translate-y-1/2'
@@ -352,7 +352,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
       {expanded ? t('Collapse') : t('Expand')}
       <ChevronDown
         className={cn(
-          'size-3.5 transition-transform duration-200',
+          'size-3.5 motion-safe:transition-transform motion-safe:duration-200',
           expanded && 'rotate-180'
         )}
       />
@@ -394,7 +394,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
         aria-label={t('Filter records')}
         className={cn('flex flex-col gap-2', props.className)}
       >
-        <div className='flex flex-wrap items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2 sm:gap-3'>
           {props.customSearch !== undefined ? props.customSearch : searchInput}
           {filterFields}
           <div className='ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2'>
@@ -407,14 +407,14 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
             id={expandedFiltersId}
             hidden={!expanded}
             className={
-              expanded ? 'flex flex-wrap items-center gap-2' : 'hidden'
+              expanded ? 'flex flex-wrap items-center gap-2 sm:gap-3' : 'hidden'
             }
           >
             {props.expandable}
           </div>
         )}
 
-        <div className='flex flex-wrap items-center gap-2'>
+        <div className='flex flex-wrap items-center gap-2 sm:gap-3'>
           {props.leftActions}
           <div className='ms-auto flex max-w-full flex-wrap items-center justify-end gap-1.5 sm:gap-2'>
             {props.preActions}
@@ -433,7 +433,10 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
     <div
       role='search'
       aria-label={t('Filter records')}
-      className={cn('flex flex-wrap items-center gap-2', props.className)}
+      className={cn(
+        'flex flex-wrap items-center gap-2 sm:gap-3',
+        props.className
+      )}
     >
       {props.customSearch !== undefined ? props.customSearch : searchInput}
       {filterFields}

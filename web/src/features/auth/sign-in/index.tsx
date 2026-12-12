@@ -22,7 +22,6 @@ import { useTranslation } from 'react-i18next'
 import { useStatus } from '@/hooks/use-status'
 
 import { AuthLayout } from '../auth-layout'
-import { TermsFooter } from '../components/terms-footer'
 import { getRegistrationOptions } from '../lib/registration-options'
 import { UserAuthForm } from './components/user-auth-form'
 
@@ -30,35 +29,21 @@ export function SignIn() {
   const { t } = useTranslation()
   const { redirect } = useSearch({ from: '/(auth)/sign-in' })
   const { status } = useStatus()
+  const canRegister = getRegistrationOptions(status).enabled
 
   return (
-    <AuthLayout>
-      <div className='w-full space-y-8'>
-        <div className='space-y-2'>
-          <h1 className='text-3xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]'>
-            {t('Sign in')}
-          </h1>
-          {getRegistrationOptions(status).enabled && (
-            <p className='text-muted-foreground text-start text-sm leading-relaxed'>
-              {t("Don't have an account?")}{' '}
-              <Link
-                to='/sign-up'
-                className='hover:text-primary font-medium underline underline-offset-4'
-              >
-                {t('Sign up')}
-              </Link>
-            </p>
-          )}
-        </div>
-
-        <UserAuthForm redirectTo={redirect} />
-
-        <TermsFooter
-          variant='sign-in'
-          status={status}
-          className='text-center'
-        />
-      </div>
+    <AuthLayout
+      title={t('Sign in')}
+      description={
+        canRegister && (
+          <p>
+            {t("Don't have an account?")}{' '}
+            <Link to='/sign-up'>{t('Sign up')}</Link>
+          </p>
+        )
+      }
+    >
+      <UserAuthForm redirectTo={redirect} />
     </AuthLayout>
   )
 }

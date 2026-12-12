@@ -16,24 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { cn } from '@/lib/utils'
+import { expect, test } from 'vitest'
 
-interface ConnectionLineProps {
-  direction?: 'left' | 'right'
-}
+import { filterBySearch } from '../filters'
 
-/**
- * Connection line between gateway and icon columns
- */
-export function ConnectionLine({ direction = 'left' }: ConnectionLineProps) {
-  const gradientClass =
-    direction === 'left'
-      ? 'from-amber-500/60 to-amber-500/20'
-      : 'from-amber-500/20 to-amber-500/60'
-
-  return (
-    <div className='hidden lg:block'>
-      <div className={cn('h-[2px] w-24 bg-gradient-to-r', gradientClass)} />
-    </div>
-  )
-}
+test('searching by endpoint finds supported model types without matching unrelated models', () => {
+  const shared = {
+    quota_type: 0,
+    model_ratio: 1,
+    completion_ratio: 1,
+    enable_groups: ['default'],
+  }
+  const image = {
+    ...shared,
+    id: 1,
+    model_name: 'paint',
+    supported_endpoint_types: ['image-generation'],
+  }
+  const text = { ...shared, id: 2, model_name: 'chat' }
+  expect(filterBySearch([image, text], 'IMAGE-Generation')).toEqual([image])
+})

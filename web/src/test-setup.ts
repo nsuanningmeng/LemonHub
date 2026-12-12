@@ -26,6 +26,8 @@ beforeAll(async () => {
   await i18next.use(initReactI18next).init({
     lng: 'en',
     fallbackLng: 'en',
+    // Match i18n/config.ts. React already escapes text, including URLs.
+    interpolation: { escapeValue: false },
     resources: {
       en: {
         translation: {},

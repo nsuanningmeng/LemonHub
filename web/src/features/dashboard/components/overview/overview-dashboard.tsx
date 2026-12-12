@@ -24,7 +24,6 @@ import {
   Check,
   ChevronDown,
   ChevronUp,
-  Copy,
   CreditCard,
   FileText,
   KeyRound,
@@ -34,21 +33,23 @@ import {
   Timer,
   type LucideIcon,
 } from 'lucide-react'
-import { useId, useMemo, useRef, useState } from 'react'
+import { useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { toast } from 'sonner'
 
 import { SectionPageLayout } from '@/components/layout'
 import {
   CardStaggerContainer,
   CardStaggerItem,
+  FadeIn,
 } from '@/components/page-transition'
 import { Button, buttonVariants } from '@/components/ui/button'
-import { fetchTokenKey, getApiKeys } from '@/features/keys/api'
-import type { ApiKey } from '@/features/keys/types'
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { getApiKeys } from '@/features/keys/api'
+import { getApiKeyEffectiveStatus, type ApiKey } from '@/features/keys/types'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
+import { useStatus } from '@/hooks/use-status'
+import { hasPermission } from '@/lib/admin-permissions'
 import { getUserModels } from '@/lib/api'
+import { getModuleAccessFromStatus } from '@/lib/nav-modules'
 import { ROLE } from '@/lib/roles'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
@@ -61,6 +62,11 @@ import { AnnouncementsPanel } from './announcements-panel'
 import { ApiInfoPanel } from './api-info-panel'
 import { FAQPanel } from './faq-panel'
 import { PerformanceHealthPanel } from './performance-health-panel'
+import {
+  RequestPreview,
+  type HeroSignal,
+  type RequestExample,
+} from './request-preview'
 import { SummaryCards } from './summary-cards'
 import { UptimePanel } from './uptime-panel'
 
@@ -91,21 +97,6 @@ interface QuickAction {
   adminOnly?: boolean
 }
 
-interface RequestExample {
-  endpoint: string
-  model: string
-  keyName: string
-  keyId?: number
-  displayKey: string
-  ready: boolean
-}
-
-interface HeroSignal {
-  label: string
-  value: string
-  icon: LucideIcon
-}
-
 function getSavedSetupGuideExpanded(): boolean | null {
   if (typeof window === 'undefined') return null
   const saved = window.localStorage.getItem(SETUP_GUIDE_VISIBILITY_STORAGE_KEY)
@@ -122,47 +113,41 @@ function saveSetupGuideExpanded(expanded: boolean): void {
   )
 }
 
-function getCurrentOrigin(): string {
-  if (typeof window === 'undefined') return ''
-  return window.location.origin
-}
-
 function normalizeEndpoint(sourceUrl?: string): string {
-  const fallback = `${getCurrentOrigin()}/v1/chat/completions`
-  const trimmed = sourceUrl?.trim()
-  if (!trimmed) return fallback
+  const origin = window.location.origin
+  const fallback = `${origin}/v1/chat/completions`
+  if (!sourceUrl) return fallback
 
-  const withoutTrailingSlash = trimmed.replace(/\/+$/, '')
-  if (withoutTrailingSlash.endsWith('/v1/chat/completions')) {
-    return withoutTrailingSlash
+  try {
+    const url = new URL(sourceUrl)
+    // Use a canonical HTTP URL only. Configuration must never become a curl
+    // option, embed credentials or send a key to an insecure remote host.
+    if (
+      (url.protocol !== 'https:' &&
+        (url.protocol !== 'http:' || url.origin !== origin)) ||
+      url.username ||
+      url.password ||
+      url.search ||
+      url.hash
+    ) {
+      return fallback
+    }
+    const path = url.pathname.replace(/\/+$/, '')
+    if (path.endsWith('/v1/chat/completions')) return url.origin + path
+    const prefix = path.endsWith('/v1') ? path : `${path}/v1`
+    return `${url.origin}${prefix}/chat/completions`
+  } catch {
+    return fallback
   }
-  if (withoutTrailingSlash.endsWith('/v1')) {
-    return `${withoutTrailingSlash}/chat/completions`
-  }
-  return `${withoutTrailingSlash}/v1/chat/completions`
 }
 
 function getPreferredKey(keys: ApiKey[]): ApiKey | null {
-  return keys.find((item) => item.status === 1) ?? keys[0] ?? null
+  return keys.find((item) => getApiKeyEffectiveStatus(item) === 1) ?? null
 }
 
 function formatDisplayKey(key?: string): string {
-  if (!key) return 'sk-...'
-  if (key.length <= 14) return key
+  if (!key || key.length <= 14) return 'sk-...'
   return `${key.slice(0, 7)}...${key.slice(-4)}`
-}
-
-function buildCurlCommand(args: {
-  endpoint: string
-  apiKey: string
-  model: string
-}): string {
-  return [
-    `curl ${args.endpoint} \\`,
-    '  -H "Content-Type: application/json" \\',
-    `  -H "Authorization: Bearer ${args.apiKey}" \\`,
-    `  -d '{"model":"${args.model}","messages":[{"role":"user","content":"Say hello in one sentence."}]}'`,
-  ].join('\n')
 }
 
 function StartStepItem(props: { step: StartStep }) {
@@ -201,123 +186,6 @@ function StartStepItem(props: { step: StartStep }) {
   )
 }
 
-function RequestPreview(props: {
-  example: RequestExample
-  signals: HeroSignal[]
-}) {
-  const { t } = useTranslation()
-  const [isCopying, setIsCopying] = useState(false)
-  const { copyToClipboard } = useCopyToClipboard({ notify: false })
-  const previewCurl = buildCurlCommand({
-    endpoint: props.example.endpoint,
-    apiKey: props.example.displayKey,
-    model: props.example.model,
-  })
-  const handleCopyRequest = async () => {
-    if (!props.example.keyId || isCopying) return
-
-    setIsCopying(true)
-    try {
-      const result = await fetchTokenKey(props.example.keyId)
-      const key = result.success && result.data?.key ? result.data.key : ''
-      if (!key) {
-        toast.error(result.message || t('Failed to copy to clipboard'))
-        return
-      }
-
-      const realCurl = buildCurlCommand({
-        endpoint: props.example.endpoint,
-        apiKey: `sk-${key}`,
-        model: props.example.model,
-      })
-      const copied = await copyToClipboard(realCurl)
-      if (copied) {
-        toast.success(t('Copied to clipboard'))
-      } else {
-        toast.error(t('Failed to copy to clipboard'))
-      }
-    } finally {
-      setIsCopying(false)
-    }
-  }
-
-  return (
-    <section
-      aria-label={t('First API request')}
-      className='bg-muted/40 min-w-0 rounded-lg border p-3 sm:p-4'
-    >
-      <div className='flex items-center justify-between gap-3 border-b pb-3'>
-        <div className='flex min-w-0 items-center gap-2'>
-          <TerminalSquare className='size-4 shrink-0' aria-hidden='true' />
-          <div className='min-w-0'>
-            <div className='truncate text-sm font-medium'>
-              {t('First API request')}
-            </div>
-            <div className='text-muted-foreground truncate text-xs'>
-              {props.example.ready
-                ? props.example.keyName
-                : t('Create an API key to unlock the real request')}
-            </div>
-          </div>
-        </div>
-        {props.example.ready ? (
-          <Button
-            variant='outline'
-            size='sm'
-            className='h-7 gap-1.5 px-2 text-xs'
-            disabled={isCopying}
-            onClick={handleCopyRequest}
-            aria-label={t('Copy ready-to-run curl')}
-          >
-            <Copy data-icon='inline-start' />
-            {isCopying ? t('Loading') : t('Copy')}
-          </Button>
-        ) : (
-          <Button size='sm' variant='outline' render={<Link to='/keys' />}>
-            {t('Create API Key')}
-          </Button>
-        )}
-      </div>
-
-      <pre
-        tabIndex={0}
-        aria-label={t('First API request')}
-        className='bg-card focus-visible:ring-ring my-3 max-w-full overflow-x-auto rounded-md border p-3 font-mono text-xs leading-6 outline-none focus-visible:ring-2'
-      >
-        <code>{previewCurl}</code>
-      </pre>
-      <div className='divide-y'>
-        {props.signals.map((signal) => {
-          const Icon = signal.icon
-
-          return (
-            <div
-              key={signal.label}
-              className='flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1 py-2'
-            >
-              <span className='flex min-w-0 items-center gap-2'>
-                <Icon
-                  className='text-muted-foreground size-3.5'
-                  aria-hidden='true'
-                />
-                <span className='truncate text-xs font-medium'>
-                  {signal.label}
-                </span>
-              </span>
-              <span
-                className='text-muted-foreground max-w-full truncate text-xs'
-                title={signal.value}
-              >
-                {signal.value}
-              </span>
-            </div>
-          )
-        })}
-      </div>
-    </section>
-  )
-}
-
 function QuickActionItem(props: { action: QuickAction }) {
   const Icon = props.action.icon
 
@@ -335,10 +203,10 @@ function QuickActionItem(props: { action: QuickAction }) {
         <Icon className='size-4' aria-hidden='true' />
       </span>
       <span className='flex min-w-0 flex-1 flex-col gap-0.5'>
-        <span className='truncate text-sm font-medium'>
+        <span className='text-sm font-medium wrap-anywhere'>
           {props.action.title}
         </span>
-        <span className='text-muted-foreground line-clamp-2 text-xs leading-relaxed'>
+        <span className='text-muted-foreground text-xs leading-relaxed wrap-anywhere'>
           {props.action.description}
         </span>
       </span>
@@ -352,14 +220,15 @@ function CompactQuickAction(props: { action: QuickAction }) {
   return (
     <Link
       to={props.action.to}
-      className={buttonVariants({
-        variant: 'outline',
-        size: 'sm',
-        className: 'h-8 min-w-24 gap-1.5 px-2.5',
-      })}
+      title={props.action.description}
+      className='group bg-card hover:bg-accent hover:border-primary/30 focus-visible:ring-ring flex min-w-0 items-center gap-2 rounded-lg border px-3 py-3.5 text-sm font-medium wrap-anywhere outline-none focus-visible:ring-2 motion-safe:transition-colors'
     >
-      <Icon data-icon='inline-start' />
+      <Icon className='text-primary size-4 shrink-0' aria-hidden />
       <span>{props.action.title}</span>
+      <ArrowRight
+        className='text-muted-foreground ms-auto size-4 shrink-0 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5'
+        aria-hidden
+      />
     </Link>
   )
 }
@@ -370,10 +239,16 @@ export function OverviewDashboard() {
   const setupGuideToggleRef = useRef<HTMLButtonElement>(null)
   const user = useAuthStore((state) => state.auth.user)
   const { items: apiInfoItems } = useApiInfo()
-  const showKeys = useIsSidebarModuleVisible('/keys')
+  const { status, isPlaceholderData } = useStatus()
+  const configReady = Boolean(status && !isPlaceholderData)
+  const showKeys = useIsSidebarModuleVisible('/keys') && configReady
+  const showPricing = getModuleAccessFromStatus(status, 'pricing').enabled
   const showWallet = useIsSidebarModuleVisible('/wallet')
   const showPlayground = useIsSidebarModuleVisible('/playground')
-  const showChannels = useIsSidebarModuleVisible('/channels')
+  const showChannels =
+    useIsSidebarModuleVisible('/channels') &&
+    (!user?.permissions?.admin_permissions ||
+      hasPermission(user, 'channel', 'read'))
   const showUsageLogs = useIsSidebarModuleVisible('/usage-logs')
   const visiblePaths = useMemo<Record<DashboardActionPath, boolean>>(
     () => ({
@@ -382,9 +257,16 @@ export function OverviewDashboard() {
       '/playground': showPlayground,
       '/channels': showChannels,
       '/usage-logs': showUsageLogs,
-      '/pricing': true,
+      '/pricing': showPricing,
     }),
-    [showKeys, showWallet, showPlayground, showChannels, showUsageLogs]
+    [
+      showKeys,
+      showWallet,
+      showPlayground,
+      showChannels,
+      showUsageLogs,
+      showPricing,
+    ]
   )
   const {
     apiInfo: showApiInfoPanel,
@@ -402,16 +284,18 @@ export function OverviewDashboard() {
   const isAdmin = Boolean(user?.role && user.role >= ROLE.ADMIN)
 
   const apiKeysQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'api-keys'],
+    queryKey: ['dashboard', 'overview', 'api-keys', user?.id],
+    enabled: Boolean(user && showKeys),
     queryFn: async () => {
-      const result = await getApiKeys({ p: 1, size: 10 })
+      const result = await getApiKeys({ p: 1, size: 10, status: 1 })
       return result.success ? (result.data?.items ?? []) : []
     },
     staleTime: 60 * 1000,
   })
 
   const modelsQuery = useQuery({
-    queryKey: ['dashboard', 'overview', 'user-models'],
+    queryKey: ['dashboard', 'overview', 'user-models', user?.id],
+    enabled: Boolean(user && showKeys),
     queryFn: async () => {
       const result = await getUserModels()
       return result.success ? (result.data ?? []) : []
@@ -509,22 +393,30 @@ export function OverviewDashboard() {
       },
       {
         label: t('Model selected'),
-        value: modelsQuery.data?.[0] ?? t('Loading'),
+        value: modelsQuery.isPending
+          ? t('Loading')
+          : modelsQuery.data?.[0] || t('No models available'),
         icon: Timer,
       },
     ],
-    [apiInfoItems.length, modelsQuery.data, preferredKey, t]
+    [
+      apiInfoItems.length,
+      modelsQuery.data,
+      modelsQuery.isPending,
+      preferredKey,
+      t,
+    ]
   )
 
   const requestExample = useMemo<RequestExample>(() => {
     const endpoint = normalizeEndpoint(apiInfoItems[0]?.url)
-    const model = modelsQuery.data?.[0] ?? 'gpt-4o-mini'
+    const model = modelsQuery.data?.[0] ?? ''
     const keyName = preferredKey?.name ?? t('No API key yet')
     const ready = Boolean(preferredKey?.id && model)
 
     return {
       endpoint,
-      model,
+      model: model || 'your-model',
       keyName,
       keyId: preferredKey?.id,
       displayKey: preferredKey
@@ -536,22 +428,33 @@ export function OverviewDashboard() {
 
   const completedStepCount = startSteps.filter((step) => step.completed).length
   const setupComplete = completedStepCount === startSteps.length
-  const setupStatusReady = apiKeysQuery.isFetched && Boolean(user)
+  const setupStatusReady =
+    configReady && (!showKeys || apiKeysQuery.isFetched) && Boolean(user)
   const hasSetupSteps = startSteps.length > 0
   const setupGuideExpanded =
     hasSetupSteps &&
     (manualSetupGuideExpanded ?? (setupStatusReady && !setupComplete))
-  const showLeftContentPanels =
-    isAdmin || showApiInfoPanel || showAnnouncementsPanel || showFAQPanel
-  const showContentPanels = showLeftContentPanels || showUptimePanel
+  const showContentPanels =
+    isAdmin ||
+    showApiInfoPanel ||
+    showAnnouncementsPanel ||
+    showFAQPanel ||
+    showUptimePanel
+
+  const pendingFocus = useRef(false)
+  const incompleteToggleRef = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (!pendingFocus.current) return
+    pendingFocus.current = false
+    const target = setupComplete ? setupGuideToggleRef : incompleteToggleRef
+    target.current?.focus()
+  }, [setupComplete, setupGuideExpanded])
 
   const handleSetupGuideToggle = () => {
+    pendingFocus.current = true
     const nextExpanded = !setupGuideExpanded
     setManualSetupGuideExpanded(nextExpanded)
     saveSetupGuideExpanded(nextExpanded)
-    if (!nextExpanded && setupComplete) {
-      setupGuideToggleRef.current?.focus()
-    }
   }
 
   return (
@@ -588,11 +491,11 @@ export function OverviewDashboard() {
         )}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='flex min-w-0 flex-col gap-5'>
+        <div className='@container/overview flex min-w-0 flex-col gap-4'>
           <SummaryCards />
           <div id={setupGuideId} hidden={!setupGuideExpanded}>
             {setupGuideExpanded && (
-              <section className='bg-card rounded-lg border'>
+              <FadeIn className='bg-card rounded-xl border'>
                 <div className='flex flex-wrap items-start justify-between gap-3 border-b p-4 sm:px-5'>
                   <h3 className='text-base font-semibold tracking-tight'>
                     {t('Build on your API gateway in minutes')}
@@ -601,6 +504,7 @@ export function OverviewDashboard() {
                     <Button
                       variant='ghost'
                       size='sm'
+                      ref={incompleteToggleRef}
                       aria-expanded={setupGuideExpanded}
                       aria-controls={setupGuideId}
                       onClick={handleSetupGuideToggle}
@@ -616,7 +520,13 @@ export function OverviewDashboard() {
                     )}
                   </div>
                 </div>
-                <div className='grid items-start gap-4 p-3 sm:p-5 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] lg:gap-6'>
+                <div
+                  className={cn(
+                    'grid min-w-0 grid-cols-1 items-start gap-4 p-3 sm:p-5',
+                    showKeys &&
+                      '@min-[44rem]/overview:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] @min-[44rem]/overview:gap-6'
+                  )}
+                >
                   <div className='min-w-0'>
                     <h4 className='px-2 text-sm font-semibold'>
                       {t('Setup guide')}
@@ -629,6 +539,12 @@ export function OverviewDashboard() {
                   </div>
                   {showKeys && (
                     <RequestPreview
+                      key={JSON.stringify([
+                        user?.id,
+                        requestExample.keyId,
+                        requestExample.endpoint,
+                        requestExample.model,
+                      ])}
                       example={requestExample}
                       signals={heroSignals}
                     />
@@ -642,17 +558,17 @@ export function OverviewDashboard() {
                   <h4 className='px-2 text-sm font-semibold'>
                     {t('Recommended actions')}
                   </h4>
-                  <div className='mt-1 grid sm:grid-cols-2 xl:grid-cols-4'>
+                  <div className='mt-1 grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))]'>
                     {visibleQuickActions.map((action) => (
                       <QuickActionItem key={action.to} action={action} />
                     ))}
                   </div>
                 </div>
-              </section>
+              </FadeIn>
             )}
           </div>
           {!setupGuideExpanded && !setupComplete && (
-            <div className='bg-card rounded-lg border px-4 py-3 sm:px-5'>
+            <div className='bg-card rounded-xl border px-4 py-3 sm:px-5'>
               <div className='relative flex flex-wrap items-center justify-between gap-3'>
                 <div className='flex min-w-0 items-center gap-3'>
                   <span className='bg-muted flex size-9 shrink-0 items-center justify-center rounded-md'>
@@ -663,7 +579,7 @@ export function OverviewDashboard() {
                   </span>
                   <div className='min-w-0'>
                     <div className='flex items-center gap-2'>
-                      <h3 className='truncate text-sm font-semibold'>
+                      <h3 className='text-sm font-semibold wrap-anywhere'>
                         {t('Setup guide')}
                       </h3>
                       <span className='text-muted-foreground text-xs tabular-nums'>
@@ -673,7 +589,7 @@ export function OverviewDashboard() {
                         })}
                       </span>
                     </div>
-                    <p className='text-muted-foreground line-clamp-1 text-xs'>
+                    <p className='text-muted-foreground text-xs wrap-anywhere'>
                       {t('Setup guide is collapsed. Expand it anytime.')}
                     </p>
                   </div>
@@ -690,7 +606,8 @@ export function OverviewDashboard() {
                   <Button
                     variant='outline'
                     size='sm'
-                    className='h-8 min-w-28'
+                    ref={incompleteToggleRef}
+                    className='min-h-9 min-w-28'
                     aria-expanded={setupGuideExpanded}
                     aria-controls={setupGuideId}
                     onClick={handleSetupGuideToggle}
@@ -703,61 +620,44 @@ export function OverviewDashboard() {
             </div>
           )}
 
-          {!setupGuideExpanded && setupComplete && (
-            <section
-              aria-label={t('Workspace shortcuts')}
-              className='flex flex-wrap gap-2'
-            >
-              {visibleQuickActions.map((action) => (
-                <CompactQuickAction key={action.to} action={action} />
-              ))}
-            </section>
-          )}
+          {!setupGuideExpanded &&
+            setupComplete &&
+            visibleQuickActions.length > 0 && (
+              <section
+                aria-label={t('Workspace shortcuts')}
+                className='grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-2'
+              >
+                {visibleQuickActions.map((action) => (
+                  <CompactQuickAction key={action.to} action={action} />
+                ))}
+              </section>
+            )}
 
           {showContentPanels && (
-            <CardStaggerContainer
-              className={cn(
-                'grid grid-cols-1 gap-4',
-                showLeftContentPanels &&
-                  showUptimePanel &&
-                  'xl:grid-cols-[minmax(0,1fr)_22rem]'
-              )}
-            >
-              {showLeftContentPanels && (
-                <div
-                  className={cn(
-                    'grid min-w-0 grid-cols-1 gap-4',
-                    (showApiInfoPanel ||
-                      showAnnouncementsPanel ||
-                      showFAQPanel) &&
-                      'lg:grid-cols-2'
-                  )}
-                >
-                  {isAdmin && (
-                    <CardStaggerItem className='lg:col-span-2'>
-                      <PerformanceHealthPanel />
-                    </CardStaggerItem>
-                  )}
-                  {showApiInfoPanel && (
-                    <CardStaggerItem>
-                      <ApiInfoPanel />
-                    </CardStaggerItem>
-                  )}
-                  {showAnnouncementsPanel && (
-                    <CardStaggerItem>
-                      <AnnouncementsPanel />
-                    </CardStaggerItem>
-                  )}
-                  {showFAQPanel && (
-                    <CardStaggerItem>
-                      <FAQPanel />
-                    </CardStaggerItem>
-                  )}
-                </div>
+            <CardStaggerContainer className='grid grid-cols-1 gap-4 @min-[46rem]/overview:grid-cols-2 @min-[46rem]/overview:[&>:last-child:nth-child(odd)]:col-span-2'>
+              {isAdmin && (
+                <CardStaggerItem className='min-w-0'>
+                  <PerformanceHealthPanel />
+                </CardStaggerItem>
               )}
               {showUptimePanel && (
-                <CardStaggerItem>
+                <CardStaggerItem className='min-w-0'>
                   <UptimePanel />
+                </CardStaggerItem>
+              )}
+              {showApiInfoPanel && (
+                <CardStaggerItem className='min-w-0'>
+                  <ApiInfoPanel />
+                </CardStaggerItem>
+              )}
+              {showAnnouncementsPanel && (
+                <CardStaggerItem className='min-w-0'>
+                  <AnnouncementsPanel />
+                </CardStaggerItem>
+              )}
+              {showFAQPanel && (
+                <CardStaggerItem className='min-w-0'>
+                  <FAQPanel />
                 </CardStaggerItem>
               )}
             </CardStaggerContainer>

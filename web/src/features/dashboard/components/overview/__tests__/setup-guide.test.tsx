@@ -79,10 +79,13 @@ beforeEach(() => {
     uptime_kuma_enabled: false,
   })
   client.setQueryData(
-    ['dashboard', 'overview', 'api-keys'],
+    ['dashboard', 'overview', 'api-keys', 1],
     [{ id: 1, name: 'App', key: 'masked', status: 1 }]
   )
-  client.setQueryData(['dashboard', 'overview', 'user-models'], ['test-model'])
+  client.setQueryData(
+    ['dashboard', 'overview', 'user-models', 1],
+    ['test-model']
+  )
   vi.spyOn(api, 'get').mockResolvedValue({ data: { success: true, data: [] } })
 })
 
@@ -172,7 +175,7 @@ test('an unfinished manually collapsed setup retains its progress and expand act
     quota: 0,
     request_count: 0,
   })
-  client.setQueryData(['dashboard', 'overview', 'api-keys'], [])
+  client.setQueryData(['dashboard', 'overview', 'api-keys', 1], [])
   localStorage.setItem('dashboard_overview_setup_guide_expanded', 'collapsed')
   const user = userEvent.setup()
   renderOverview()
@@ -318,7 +321,7 @@ test('the open setup guide keeps long request details readable and copies the co
     faq_enabled: false,
     uptime_kuma_enabled: false,
   })
-  client.setQueryData(['dashboard', 'overview', 'user-models'], [model])
+  client.setQueryData(['dashboard', 'overview', 'user-models', 1], [model])
   const user = userEvent.setup()
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue()
   vi.spyOn(api, 'post').mockResolvedValue({
@@ -337,8 +340,13 @@ test('the open setup guide keeps long request details readable and copies the co
   expect(request.closest('pre')).toHaveClass('overflow-x-auto')
   expect(request).not.toHaveTextContent('actual-authorized-key')
   await user.click(
-    within(preview).getByRole('button', { name: 'Copy ready-to-run curl' })
+    within(preview).getByRole('button', { name: 'Copy curl with full API key' })
   )
+  const confirm = await screen.findByRole('alertdialog')
+  expect(confirm).toHaveTextContent(new URL(endpoint).origin)
+  expect(api.post).not.toHaveBeenCalled()
+  expect(copy).not.toHaveBeenCalled()
+  await user.click(within(confirm).getByRole('button', { name: 'Continue' }))
   expect(copy).toHaveBeenCalledWith(
     expect.stringContaining('Bearer sk-actual-authorized-key')
   )
@@ -405,4 +413,145 @@ test('usage and request cards open their 24-hour trend with the keyboard and res
   expect(
     get.mock.calls.filter(([url]) => url === '/api/data/self')
   ).toHaveLength(1)
+})
+
+test('collapsing an unfinished setup returns keyboard focus to its expand button', async () => {
+  client.setQueryData(['dashboard', 'overview', 'api-keys', 1], [])
+  const user = userEvent.setup()
+  renderOverview()
+  const hide = await screen.findByRole('button', { name: 'Hide setup guide' })
+  hide.focus()
+  await user.keyboard('{Enter}')
+  const show = screen.getByRole('button', { name: 'Show setup guide' })
+  expect(show).toHaveFocus()
+  expect(show).toHaveAttribute('aria-expanded', 'false')
+  await user.keyboard('{Enter}')
+  expect(
+    await screen.findByRole('button', { name: 'Hide setup guide' })
+  ).toHaveFocus()
+})
+
+test('a key that is enabled but expired does not unlock real request copying', async () => {
+  client.setQueryData(
+    ['dashboard', 'overview', 'api-keys', 1],
+    [{ id: 4, key: 'masked', name: 'Expired', status: 1, effective_status: 3 }]
+  )
+  localStorage.setItem('dashboard_overview_setup_guide_expanded', 'expanded')
+  renderOverview()
+  await screen.findByRole('heading', { name: 'First API request' })
+  expect(screen.queryByText('Secured')).not.toBeInTheDocument()
+  expect(screen.getByText('Needs API key')).toBeVisible()
+})
+
+test('an account without an available model cannot copy a request with an invented model', async () => {
+  client.setQueryData(['dashboard', 'overview', 'user-models', 1], [])
+  localStorage.setItem('dashboard_overview_setup_guide_expanded', 'expanded')
+  renderOverview()
+  await screen.findByRole('heading', { name: 'First API request' })
+  expect(
+    screen.queryByRole('button', { name: /Copy.*curl/i })
+  ).not.toBeInTheDocument()
+  expect(screen.getByText('No models available')).toBeVisible()
+})
+
+test('copying a runnable request identifies the secret before any credentials are retrieved', async () => {
+  localStorage.setItem('dashboard_overview_setup_guide_expanded', 'expanded')
+  const reveal = vi.spyOn(api, 'post')
+  renderOverview()
+  await screen.findByRole('heading', { name: 'First API request' })
+  expect(
+    screen.getByRole('button', { name: 'Copy curl with full API key' })
+  ).toBeVisible()
+  expect(reveal).not.toHaveBeenCalled()
+})
+
+test('request copying preserves quotes in a model ID and leaves the preview masked', async () => {
+  const user = userEvent.setup()
+  client.setQueryData(
+    ['dashboard', 'overview', 'user-models', 1],
+    ["creator's-model"]
+  )
+  localStorage.setItem('dashboard_overview_setup_guide_expanded', 'expanded')
+  const reveal = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { success: true, data: { key: 'testing-value' } },
+  })
+  renderOverview()
+  const button = await screen.findByRole('button', {
+    name: 'Copy curl with full API key',
+  })
+  await user.click(button)
+  expect(reveal).toHaveBeenCalledWith('/api/token/1/key')
+  const request = await navigator.clipboard.readText()
+  expect(request).toContain('sk-testing-value')
+  expect(request).toContain("creator'\\''s-model")
+  expect(screen.queryByText(/sk-testing-value/)).not.toBeInTheDocument()
+})
+
+test('switching accounts removes the previous key and model from the open guide', async () => {
+  localStorage.setItem('dashboard_overview_setup_guide_expanded', 'expanded')
+  renderOverview()
+  await screen.findByText('App')
+  expect(screen.getByText('test-model')).toBeVisible()
+  await act(async () => {
+    useAuthStore.getState().auth.setUser({ id: 2, username: 'other', role: 1 })
+  })
+  expect(screen.queryByText('App')).not.toBeInTheDocument()
+  expect(screen.queryByText('test-model')).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Copy curl with full API key' })
+  ).not.toBeInTheDocument()
+})
+
+test('a credential-bearing or insecure external endpoint falls back to the current site', async () => {
+  localStorage.setItem('dashboard_overview_setup_guide_expanded', 'expanded')
+  client.setQueryData(['status'], {
+    api_info_enabled: true,
+    api_info: [
+      { route: 'Production', url: 'http://name:password@external.example/v1' },
+    ],
+    announcements_enabled: false,
+    faq_enabled: false,
+    uptime_kuma_enabled: false,
+  })
+  renderOverview()
+  const preview = await screen.findByRole('region', {
+    name: 'First API request',
+  })
+  expect(preview).toHaveTextContent(
+    `${window.location.origin}/v1/chat/completions`
+  )
+  expect(preview).not.toHaveTextContent('external.example')
+  expect(preview).not.toHaveTextContent('password')
+})
+
+test('restricted channel reads, hidden keys and disabled pricing do not expose shortcuts or request tokens', async () => {
+  useAuthStore.getState().auth.setUser({
+    id: 2,
+    username: 'operator',
+    role: 10,
+    permissions: { admin_permissions: { channel: { read: false } } },
+  })
+  client.setQueryData(['dashboard-perf-metrics-summary', 24], {
+    data: { models: [] },
+  })
+  client.setQueryData(['status'], {
+    api_info_enabled: false,
+    announcements_enabled: false,
+    faq_enabled: false,
+    uptime_kuma_enabled: false,
+    SidebarModulesAdmin: JSON.stringify({
+      console: { enabled: true, token: false },
+    }),
+    HeaderNavModules: JSON.stringify({ pricing: { enabled: false } }),
+  })
+  renderOverview()
+  const shortcuts = await screen.findByRole('region', {
+    name: 'Workspace shortcuts',
+  })
+  expect(
+    within(shortcuts).queryByRole('link', { name: /Channels|API Keys|Pricing/ })
+  ).not.toBeInTheDocument()
+  expect(
+    vi.mocked(api.get).mock.calls.some(([url]) => url.startsWith('/api/token/'))
+  ).toBe(false)
 })

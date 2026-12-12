@@ -84,20 +84,20 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
   }
 
   return (
-    <div className='border-border/70 bg-muted/40 flex max-w-full min-w-0 items-center gap-1 rounded-md border px-2'>
+    <div className='flex max-w-full min-w-0 items-center justify-between gap-1'>
       <Popover open={popoverOpen} onOpenChange={handlePopoverOpen}>
         <PopoverTrigger
           render={
             <Button
               variant='ghost'
               size='sm'
-              className='text-muted-foreground h-7 max-w-full min-w-0 shrink justify-start truncate px-0 font-mono text-xs hover:bg-transparent aria-expanded:bg-transparent'
+              className='text-foreground/85 h-8 max-w-full min-w-0 shrink justify-start truncate px-0 font-mono text-xs hover:bg-transparent aria-expanded:bg-transparent'
             />
           }
         >
           <span className='truncate'>{maskedKey}</span>
         </PopoverTrigger>
-        <PopoverContent className='w-80 max-w-[min(90vw,28rem)]' align='start'>
+        <PopoverContent className='w-[min(90vw,28rem)]' align='start'>
           <div className='space-y-2'>
             <p className='text-muted-foreground text-xs'>{t('Full API Key')}</p>
             {isLoading ? (
@@ -126,8 +126,8 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
             <Button
               variant='ghost'
               size='icon'
-              className='size-7 shrink-0'
               aria-label={copyTooltip}
+              className='size-8 shrink-0'
               onClick={handleCopy}
               disabled={isLoading}
             />

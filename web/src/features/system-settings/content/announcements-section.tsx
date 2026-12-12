@@ -61,6 +61,7 @@ import {
 } from '@/components/ui/select'
 import { Textarea } from '@/components/ui/textarea'
 import { toIntlLocale } from '@/i18n/languages'
+import { getAnnouncementColorClass } from '@/lib/colors'
 import dayjs from '@/lib/dayjs'
 import { formatTimestampRelative } from '@/lib/format'
 
@@ -103,31 +104,26 @@ const typeOptions = [
   {
     value: 'default',
     label: 'Default',
-    color: 'bg-gray-500',
     badgeVariant: 'neutral' as const,
   },
   {
     value: 'ongoing',
     label: 'Ongoing',
-    color: 'bg-blue-500',
     badgeVariant: 'info' as const,
   },
   {
     value: 'success',
     label: 'Success',
-    color: 'bg-green-500',
     badgeVariant: 'success' as const,
   },
   {
     value: 'warning',
     label: 'Warning',
-    color: 'bg-orange-500',
     badgeVariant: 'warning' as const,
   },
   {
     value: 'error',
     label: 'Error',
-    color: 'bg-red-500',
     badgeVariant: 'danger' as const,
   },
 ]
@@ -526,7 +522,7 @@ export function AnnouncementsSection({
                       label: (
                         <div className='flex items-center gap-2'>
                           <div
-                            className={`h-3 w-3 rounded-full ${option.color}`}
+                            className={`h-3 w-3 rounded-full ${getAnnouncementColorClass(option.value)}`}
                           />
                           {option.label}
                         </div>
@@ -548,7 +544,7 @@ export function AnnouncementsSection({
                           <SelectItem key={option.value} value={option.value}>
                             <div className='flex items-center gap-2'>
                               <div
-                                className={`h-3 w-3 rounded-full ${option.color}`}
+                                className={`h-3 w-3 rounded-full ${getAnnouncementColorClass(option.value)}`}
                               />
                               {option.label}
                             </div>

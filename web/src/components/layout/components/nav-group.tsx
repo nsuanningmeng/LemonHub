@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Link, useLocation } from '@tanstack/react-router'
 import { ChevronDown, ChevronRight } from 'lucide-react'
-import { type ReactNode, useState, useEffect, useId } from 'react'
+import { type ReactNode, useState, useEffect } from 'react'
 
 import { Badge } from '@/components/ui/badge'
 import {
@@ -37,7 +37,6 @@ import {
 } from '@/components/ui/dropdown-menu'
 import {
   SidebarGroup,
-  SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
@@ -50,7 +49,6 @@ import {
 import { checkIsActive } from '../lib/url-utils'
 import type {
   NavCollapsible,
-  NavChatPresets,
   NavLink,
   NavGroup as NavGroupProps,
 } from '../types'
@@ -69,66 +67,53 @@ export function NavGroup({
   const href = useLocation({ select: (location) => location.href })
 
   const [expanded, setExpanded] = useState(true)
-  const menuId = useId()
-  const iconMode = supportsIconMode && state === 'collapsed' && !isMobile
+  const compact = supportsIconMode && state === 'collapsed' && !isMobile
   const containsCurrentPage = items.some((item) => checkIsActive(href, item))
 
   useEffect(() => {
     if (containsCurrentPage) setExpanded(true)
   }, [href, containsCurrentPage])
 
+  if (!items.length) return null
+
   return (
-    <SidebarGroup className='px-2 py-0.5'>
-      <SidebarGroupLabel
-        render={<button type='button' />}
-        aria-expanded={expanded}
-        aria-controls={menuId}
-        onClick={() => setExpanded(!expanded)}
-        className='text-muted-foreground hover:text-foreground focus-visible:ring-ring group/label flex w-full cursor-pointer justify-between px-2.5 font-mono text-[0.6875rem] font-medium tracking-[0.08em] uppercase group-data-[collapsible=icon]:hidden focus-visible:ring-2'
-      >
-        <span>{title}</span>
-        <ChevronDown
-          aria-hidden='true'
-          className='size-3 opacity-0 transition-opacity group-hover/label:opacity-100 group-focus-visible/label:opacity-100'
-        />
-      </SidebarGroupLabel>
-      <SidebarMenu id={menuId} hidden={!expanded && !iconMode}>
-        {items.map((item) => {
-          const key = `${item.title}-${item.url || item.type}`
-
-          // Special handling: dynamic chat presets list
-          if (item.type === 'chat-presets') {
-            return <ChatPresetsItem key={key} item={item as NavChatPresets} />
-          }
-
-          // If no sub-items, render regular link
-          if (!item.items) {
-            return (
-              <SidebarMenuLink key={key} item={item as NavLink} href={href} />
-            )
-          }
-
-          // In collapsed state on non-mobile, render dropdown menu
-          if (iconMode) {
-            return (
-              <SidebarMenuCollapsedDropdown
-                key={key}
-                item={item as NavCollapsible}
-                href={href}
-              />
-            )
-          }
-
-          // Render collapsible menu
-          return (
-            <SidebarMenuCollapsible
-              key={key}
-              item={item as NavCollapsible}
-              href={href}
+    <SidebarGroup className='px-2.5 py-0 group-data-[collapsible=icon]:px-0 group-data-[collapsible=icon]:not-first:border-t group-data-[collapsible=icon]:not-first:pt-2'>
+      <Collapsible open={compact || expanded} onOpenChange={setExpanded}>
+        {!compact && (
+          <CollapsibleTrigger className='group/section text-sidebar-foreground/70 hover:text-sidebar-foreground focus-visible:ring-sidebar-ring flex min-h-9 w-full items-center justify-between gap-2 rounded-md px-3 text-start text-xs font-semibold outline-none focus-visible:ring-2 md:min-h-8'>
+            <span className='wrap-anywhere'>{title}</span>
+            <ChevronDown
+              aria-hidden='true'
+              className='size-3.5 shrink-0 -rotate-90 opacity-70 transition-transform duration-150 group-aria-expanded/section:rotate-0 motion-reduce:transition-none'
             />
-          )
-        })}
-      </SidebarMenu>
+          </CollapsibleTrigger>
+        )}
+        <CollapsibleContent className='h-(--collapsible-panel-height) overflow-hidden transition-[height] duration-200 ease-out data-ending-style:h-0 data-starting-style:h-0 motion-reduce:transition-none'>
+          <SidebarMenu>
+            {items.map((item) => {
+              const key = item.url || item.type || item.title
+              if (item.type === 'chat-presets') {
+                return <ChatPresetsItem key={key} item={item} />
+              }
+              if (!item.items) {
+                return <SidebarMenuLink key={key} item={item} href={href} />
+              }
+              if (compact) {
+                return (
+                  <SidebarMenuCollapsedDropdown
+                    key={key}
+                    item={item}
+                    href={href}
+                  />
+                )
+              }
+              return (
+                <SidebarMenuCollapsible key={key} item={item} href={href} />
+              )
+            })}
+          </SidebarMenu>
+        </CollapsibleContent>
+      </Collapsible>
     </SidebarGroup>
   )
 }
@@ -145,22 +130,25 @@ function NavBadge({ children }: { children: ReactNode }) {
  */
 function SidebarMenuLink({ item, href }: { item: NavLink; href: string }) {
   const { isMobile, setOpenMobile } = useSidebar()
+  const active = checkIsActive(href, item)
   return (
     <SidebarMenuItem>
       <SidebarMenuButton
-        isActive={checkIsActive(href, item)}
+        isActive={active}
         tooltip={item.title}
         render={
           <Link
-            aria-current={checkIsActive(href, item) ? 'page' : undefined}
             to={item.url}
+            aria-current={active ? 'page' : undefined}
             preload={isMobile ? false : undefined}
             onClick={() => setOpenMobile(false)}
           />
         }
       >
         {item.icon && <item.icon className='shrink-0' />}
-        <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+        <span className='min-w-0 flex-1 py-1 leading-snug wrap-anywhere'>
+          {item.title}
+        </span>
         {item.badge && <NavBadge>{item.badge}</NavBadge>}
       </SidebarMenuButton>
     </SidebarMenuItem>
@@ -203,9 +191,11 @@ function SidebarMenuCollapsible({
         render={<SidebarMenuButton tooltip={item.title} />}
       >
         {item.icon && <item.icon className='shrink-0' />}
-        <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+        <span className='min-w-0 flex-1 py-1 leading-snug wrap-anywhere'>
+          {item.title}
+        </span>
         {item.badge && <NavBadge>{item.badge}</NavBadge>}
-        <ChevronRight className='ms-auto size-4 shrink-0 transition-transform duration-200 group-data-[panel-open]/collapsible-trigger:rotate-90' />
+        <ChevronRight className='ms-auto size-4 shrink-0 transition-transform duration-200 group-data-[panel-open]/collapsible-trigger:rotate-90 motion-reduce:transition-none' />
       </CollapsibleTrigger>
       <CollapsibleContent className='CollapsibleContent'>
         <SidebarMenuSub>
@@ -225,7 +215,9 @@ function SidebarMenuCollapsible({
                 }
               >
                 {subItem.icon && <subItem.icon className='shrink-0' />}
-                <span className='min-w-0 flex-1 truncate'>{subItem.title}</span>
+                <span className='min-w-0 flex-1 py-1 leading-snug wrap-anywhere'>
+                  {subItem.title}
+                </span>
                 {subItem.badge && <NavBadge>{subItem.badge}</NavBadge>}
               </SidebarMenuSubButton>
             </SidebarMenuSubItem>
@@ -259,11 +251,18 @@ function SidebarMenuCollapsedDropdown({
           }
         >
           {item.icon && <item.icon className='shrink-0' />}
-          <span className='min-w-0 flex-1 truncate'>{item.title}</span>
+          <span className='min-w-0 flex-1 py-1 leading-snug wrap-anywhere'>
+            {item.title}
+          </span>
           {item.badge && <NavBadge>{item.badge}</NavBadge>}
-          <ChevronRight className='ms-auto size-4 shrink-0 transition-transform duration-200 group-data-[popup-open]/dropdown-trigger:rotate-90' />
+          <ChevronRight className='ms-auto size-4 shrink-0 transition-transform duration-200 group-data-[popup-open]/dropdown-trigger:rotate-90 motion-reduce:transition-none' />
         </DropdownMenuTrigger>
-        <DropdownMenuContent side='right' align='start' sideOffset={4}>
+        <DropdownMenuContent
+          side='inline-end'
+          align='start'
+          sideOffset={4}
+          className='w-60'
+        >
           <DropdownMenuGroup>
             <DropdownMenuLabel>
               {item.title} {item.badge ? `(${item.badge})` : ''}

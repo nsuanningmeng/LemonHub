@@ -18,8 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight } from 'lucide-react'
-import { useMemo, useState } from 'react'
+import { ArrowRight, ArrowUpRight, Maximize2 } from 'lucide-react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -31,68 +31,24 @@ import {
   DialogTitle,
   DialogTrigger,
 } from '@/components/ui/dialog'
+import { Skeleton } from '@/components/ui/skeleton'
 import { getUserQuotaDates } from '@/features/dashboard/api'
 import { useSummaryCardsConfig } from '@/features/dashboard/hooks/use-dashboard-config'
-import type { QuotaDataItem } from '@/features/dashboard/types'
+import { BalancePanel } from '@/features/wallet/components/balance-panel'
 import { useIsSidebarModuleVisible } from '@/hooks/use-sidebar-config'
 import { useStatus } from '@/hooks/use-status'
 import { getCurrencyLabel } from '@/lib/currency'
 import { formatNumber, formatQuota } from '@/lib/format'
-import { computeTimeRange } from '@/lib/time'
 import { cn } from '@/lib/utils'
 import { useAuthStore } from '@/stores/auth-store'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
-import { StatCard } from '../ui/stat-card'
+import { hourlyUsage, usageWindow } from '../../lib/hourly-usage'
+import { UsageChart } from './usage-chart'
 import {
   WorkspaceActivityChart,
   type ActivityMetric,
 } from './workspace-activity-chart'
-
-const SUMMARY_SPARKLINE_BUCKETS = 12
-
-function getBucketIndex(
-  timestamp: number,
-  start: number,
-  end: number,
-  bucketCount: number
-): number {
-  if (end <= start) return 0
-  const ratio = (timestamp - start) / (end - start)
-  return Math.min(bucketCount - 1, Math.max(0, Math.floor(ratio * bucketCount)))
-}
-
-function buildSummarySparklines(
-  data: QuotaDataItem[],
-  start: number,
-  end: number
-): Record<ActivityMetric, number[]> {
-  const usage = Array.from({ length: SUMMARY_SPARKLINE_BUCKETS }, () => 0)
-  const requests = Array.from({ length: SUMMARY_SPARKLINE_BUCKETS }, () => 0)
-
-  for (const item of data) {
-    const timestamp = Number(item.created_at) || start
-    const index = getBucketIndex(
-      timestamp,
-      start,
-      end,
-      SUMMARY_SPARKLINE_BUCKETS
-    )
-    usage[index] += Number(item.quota) || 0
-    requests[index] += Number(item.count) || 0
-  }
-
-  return { usage, requests }
-}
-
-function getSummarySparkline(
-  key: string,
-  sparklineData: Record<ActivityMetric, number[]>
-): number[] | undefined {
-  if (key === 'usage' || key === 'todayUsage') return sparklineData.usage
-  if (key === 'requests') return sparklineData.requests
-  return undefined
-}
 
 function getRunwayDays(
   remainQuota: number,
@@ -138,8 +94,21 @@ export function SummaryCards() {
   const { loading } = useStatus()
   const currency = useSystemConfigStore((state) => state.config.currency)
   const showWallet = useIsSidebarModuleVisible('/wallet')
+  const showAnalytics = useIsSidebarModuleVisible('/dashboard/models')
 
-  const summaryTimeRange = useMemo(() => computeTimeRange(1), [])
+  const [summaryTimeRange, setSummaryTimeRange] = useState(() =>
+    usageWindow(Date.now() / 1000)
+  )
+  useEffect(() => {
+    const nextHour = (summaryTimeRange.end_timestamp + 1) * 1000
+    const timer = window.setTimeout(
+      () => {
+        setSummaryTimeRange(usageWindow(Date.now() / 1000))
+      },
+      Math.max(1, nextHour - Date.now())
+    )
+    return () => window.clearTimeout(timer)
+  }, [summaryTimeRange])
   const remainQuota = Number(user?.quota ?? 0)
   const usedQuota = Number(user?.used_quota ?? 0)
   const requestCount = Number(user?.request_count ?? 0)
@@ -149,9 +118,11 @@ export function SummaryCards() {
       'dashboard',
       'overview',
       'summary-sparklines',
+      user?.id,
       summaryTimeRange.start_timestamp,
       summaryTimeRange.end_timestamp,
     ],
+    enabled: Boolean(user),
     queryFn: async () =>
       getUserQuotaDates(
         {
@@ -176,29 +147,22 @@ export function SummaryCards() {
   const currencyEnabled = currency.quotaDisplayType !== 'TOKENS'
   const currencyLabel = currencyEnabled ? getCurrencyLabel() : 'Tokens'
 
-  const sparklineData = useMemo(
+  const usage = useMemo(
     () =>
-      buildSummarySparklines(
+      hourlyUsage(
         usageTrendQuery.data?.data ?? [],
-        summaryTimeRange.start_timestamp,
-        summaryTimeRange.end_timestamp
+        summaryTimeRange.start_timestamp
       ),
-    [
-      summaryTimeRange.end_timestamp,
-      summaryTimeRange.start_timestamp,
-      usageTrendQuery.data?.data,
-    ]
+    [summaryTimeRange.start_timestamp, usageTrendQuery.data?.data]
   )
-
+  const recentUsage = usage.quota
   const trendFailed =
     usageTrendQuery.isError || usageTrendQuery.data?.success === false
   const trendReady = !usageTrendQuery.isPending && !trendFailed
-  const recentUsage = sparklineData.usage.reduce((sum, quota) => sum + quota, 0)
   const healthLevel = getHealthLevel(remainQuota, recentUsage)
   const healthCfg = HEALTH_CONFIG[healthLevel]
   const runwayDays = getRunwayDays(remainQuota, recentUsage)
 
-  const todayUsageDisplay = formatQuota(recentUsage)
   let runwayDisplay: string
   if (trendFailed) {
     runwayDisplay = t('Failed to fetch usage')
@@ -220,97 +184,85 @@ export function SummaryCards() {
 
   const items = useSummaryCardsConfig({
     ...summaryValues,
-    todayUsageDisplay,
     currencyEnabled,
     currencyLabel,
-  }).map((config, index) => {
-    const tones = ['accent-1', 'accent-2', 'accent-3'] as const
-
-    return {
-      key: config.key,
-      title: config.title,
-      value: config.value,
-      desc: config.description,
-      icon: config.icon,
-      tone: tones[index] ?? 'accent-3',
-      sparkline: trendReady
-        ? getSummarySparkline(config.key, sparklineData)
-        : undefined,
-      sparklineVariant: 'line' as const,
-    }
   })
 
   return (
     <Dialog>
-      <section
-        aria-label={t('Usage at a glance')}
-        className='bg-card @container/overview min-w-0 overflow-hidden rounded-lg border'
-      >
-        <div className='flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5'>
-          <h3 className='text-base font-semibold tracking-tight'>
-            {t('Usage at a glance')}
-          </h3>
-          <Button
-            variant='ghost'
-            size='sm'
-            render={
-              <Link to='/dashboard/$section' params={{ section: 'models' }} />
+      <div className='@container/summary'>
+        <div className='grid min-w-0 grid-cols-1 gap-4 @min-[46rem]/summary:grid-cols-[minmax(0,2fr)_minmax(0,3.4fr)]'>
+          <BalancePanel
+            label={t('Credit remaining')}
+            loading={loading || !user}
+            quota={remainQuota}
+            status={
+              (trendReady || remainQuota <= 0) && (
+                <div className='flex items-center gap-1.5 text-xs'>
+                  <span
+                    className={cn('size-2 rounded-full', healthCfg.dotClass)}
+                    aria-hidden
+                  />
+                  {t(healthCfg.labelKey)}
+                </div>
+              )
             }
-          >
-            {t('Model Call Analytics')} <ArrowRight data-icon='inline-end' />
-          </Button>
-        </div>
-        <div className='grid @3xl/overview:grid-cols-[minmax(12rem,.85fr)_minmax(0,2fr)]'>
-          <div className='bg-muted/60 flex min-w-0 flex-col justify-between gap-4 border-b p-4 sm:p-5 @3xl/overview:border-r @3xl/overview:border-b-0'>
-            <div>
-              <div className='flex flex-wrap items-center justify-between gap-2'>
-                <h4 className='text-sm font-medium'>{t('Credit remaining')}</h4>
-                {(trendReady || remainQuota <= 0) && (
-                  <span className='text-muted-foreground inline-flex items-center gap-1.5 text-xs'>
-                    <span
-                      className={cn(
-                        'size-1.5 rounded-full',
-                        healthCfg.dotClass
-                      )}
-                      aria-hidden='true'
-                    />
-                    {t(healthCfg.labelKey)}
-                  </span>
-                )}
-              </div>
-              <p className='mt-2 overflow-x-auto text-3xl font-semibold tracking-tight whitespace-nowrap tabular-nums sm:text-4xl'>
-                {formatQuota(remainQuota)}
-              </p>
-            </div>
-            <div className='flex flex-wrap items-center justify-between gap-2'>
-              <div className='text-muted-foreground text-xs'>
-                {t('Runway')}{' '}
-                <span className='text-foreground ms-1 font-medium'>
+            detail={
+              <p className='flex flex-wrap gap-x-2 text-sm text-white/80'>
+                <span>{t('Runway')}</span>
+                <span className='font-medium text-white tabular-nums'>
                   {runwayDisplay}
                 </span>
-                {trendFailed && (
-                  <Button
-                    variant='ghost'
-                    size='sm'
-                    onClick={() => void usageTrendQuery.refetch()}
-                  >
-                    {t('Retry')}
-                  </Button>
-                )}
-              </div>
-              {showWallet && (
+              </p>
+            }
+            action={
+              showWallet && (
                 <Button
-                  size='sm'
-                  variant='outline'
+                  variant='ghost'
+                  className='group h-auto min-h-10 w-fit max-w-full gap-3 bg-(--citrus) px-4 whitespace-normal text-(--citrus-ink) hover:bg-white hover:text-(--citrus-ink) dark:hover:bg-white'
                   render={<Link to='/wallet' />}
                 >
-                  {t('Wallet')} <ArrowRight data-icon='inline-end' />
+                  {t('Wallet')}
+                  <ArrowUpRight
+                    aria-hidden
+                    className='motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5 motion-safe:group-hover:-translate-y-0.5'
+                  />
+                </Button>
+              )
+            }
+          />
+          <section
+            aria-label={t('Usage at a glance')}
+            className='bg-card @container/chart flex min-w-0 flex-col gap-4 rounded-xl border p-4 sm:p-5'
+          >
+            <div className='flex flex-wrap items-center justify-between gap-1'>
+              <h3 className='text-base font-semibold tracking-tight'>
+                {t('Usage at a glance')}
+              </h3>
+              {showAnalytics && (
+                <Button
+                  variant='ghost'
+                  size='sm'
+                  className='text-muted-foreground h-auto min-h-8 max-w-full whitespace-normal'
+                  render={
+                    <Link
+                      to='/dashboard/$section'
+                      params={{ section: 'models' }}
+                    />
+                  }
+                >
+                  {t('Model Call Analytics')}{' '}
+                  <ArrowRight data-icon='inline-end' />
                 </Button>
               )}
             </div>
-          </div>
-          <div className='@container/summary min-w-0'>
-            <div className='grid h-full grid-cols-1 divide-y @md/summary:grid-cols-3 @md/summary:divide-x @md/summary:divide-y-0'>
+            <UsageChart
+              usage={usage}
+              loading={loading || usageTrendQuery.isPending}
+              failed={trendFailed}
+              onRetry={() => void usageTrendQuery.refetch()}
+            />
+            <div className='grid grid-cols-1 gap-x-4 gap-y-2 border-t pt-3 @min-[22rem]/chart:grid-cols-2'>
               {items.map((item) => {
                 const metric = item.key === 'requests' ? 'requests' : 'usage'
                 const trendLabel =
@@ -318,38 +270,47 @@ export function SummaryCards() {
                     ? t('Requests by time of day')
                     : t('Usage by time of day')
                 return (
-                  <div key={item.key} className='relative min-w-0 p-4 sm:p-5'>
-                    {(item.key === 'todayUsage' || item.key === 'requests') && (
-                      <DialogTrigger
-                        type='button'
-                        aria-label={`${trendLabel} (${t('Last 24 hours')})`}
-                        title={`${trendLabel} (${t('Last 24 hours')})`}
-                        onClick={() => setChartMetric(metric)}
-                        className='hover:bg-muted/35 focus-visible:ring-ring absolute inset-0 z-1 cursor-pointer rounded-sm outline-none focus-visible:ring-2 focus-visible:ring-inset'
-                      />
-                    )}
-                    <StatCard
-                      title={item.title}
-                      value={item.value}
-                      description={item.desc}
-                      icon={item.icon}
-                      tone={item.tone}
-                      sparkline={item.sparkline}
-                      sparklineVariant={item.sparklineVariant}
-                      loading={
-                        loading ||
-                        (item.key === 'todayUsage' && usageTrendQuery.isPending)
-                      }
-                      error={item.key === 'todayUsage' && trendFailed}
-                      compactMobile
-                    />
-                  </div>
+                  <article
+                    key={item.key}
+                    aria-label={item.title}
+                    aria-busy={loading}
+                    className='flex min-w-0 items-center gap-1'
+                  >
+                    <div className='flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1'>
+                      <h4
+                        className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium wrap-anywhere'
+                        title={item.description}
+                      >
+                        <item.icon className='size-3.5 shrink-0' aria-hidden />
+                        {item.title}
+                      </h4>
+                      {loading ? (
+                        <Skeleton className='h-5 w-16 max-w-full' />
+                      ) : (
+                        <span
+                          className='overflow-x-auto font-semibold whitespace-nowrap tabular-nums'
+                          title={item.value}
+                        >
+                          {item.value}
+                        </span>
+                      )}
+                    </div>
+                    <DialogTrigger
+                      type='button'
+                      aria-label={`${trendLabel} (${t('Last 24 hours')})`}
+                      title={`${trendLabel} (${t('Last 24 hours')})`}
+                      onClick={() => setChartMetric(metric)}
+                      className='text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 motion-safe:transition-colors'
+                    >
+                      <Maximize2 className='size-3.5' aria-hidden />
+                    </DialogTrigger>
+                  </article>
                 )
               })}
             </div>
-          </div>
+          </section>
         </div>
-      </section>
+      </div>
       <DialogContent className='sm:max-w-2xl'>
         <DialogHeader>
           <DialogTitle>{t('Workspace activity')}</DialogTitle>
@@ -358,9 +319,12 @@ export function SummaryCards() {
         <WorkspaceActivityChart
           selected={chartMetric}
           onSelect={setChartMetric}
-          series={sparklineData}
+          series={{
+            usage: usage.hours.map((hour) => hour.quota),
+            requests: usage.hours.map((hour) => hour.requests),
+          }}
           start={summaryTimeRange.start_timestamp}
-          end={summaryTimeRange.end_timestamp}
+          end={summaryTimeRange.end_timestamp + 1}
           loading={usageTrendQuery.isPending}
           failed={trendFailed}
           retry={() => void usageTrendQuery.refetch()}

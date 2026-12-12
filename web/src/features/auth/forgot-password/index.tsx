@@ -17,44 +17,47 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
+import { ArrowLeft } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { useStatus } from '@/hooks/use-status'
+
 import { AuthLayout } from '../auth-layout'
+import { getRegistrationOptions } from '../lib/registration-options'
 import { ForgotPasswordForm } from './components/forgot-password-form'
 
 export function ForgotPassword() {
   const { t } = useTranslation()
+  const { status } = useStatus()
+  const canRegister = getRegistrationOptions(status).enabled
+
   return (
-    <AuthLayout>
-      <div className='w-full space-y-8'>
-        <div className='space-y-3'>
-          <h1 className='text-3xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]'>
-            {t('Forgot password')}
-          </h1>
-          <p className='text-muted-foreground text-start text-sm leading-relaxed'>
+    <AuthLayout
+      title={t('Forgot password')}
+      description={
+        <>
+          <p>
             {t(
               'Use the site where you registered and enter the email bound to your account to request a password reset link.'
             )}
           </p>
-          <p className='text-muted-foreground text-start text-sm leading-relaxed'>
-            {t("Don't have an account?")}{' '}
-            <Link
-              to='/sign-up'
-              className='hover:text-primary font-medium underline underline-offset-4'
-            >
-              {t('Sign up')}
-            </Link>
-          </p>
-        </div>
-
-        <ForgotPasswordForm className='space-y-0' />
-        <Link
-          to='/sign-in'
-          className='text-muted-foreground inline-flex min-h-10 items-center text-sm underline underline-offset-4'
-        >
-          {t('Back to sign in')}
-        </Link>
-      </div>
+          {canRegister && (
+            <p>
+              {t("Don't have an account?")}{' '}
+              <Link to='/sign-up'>{t('Sign up')}</Link>
+            </p>
+          )}
+        </>
+      }
+    >
+      <ForgotPasswordForm />
+      <Link
+        to='/sign-in'
+        className='text-primary inline-flex min-h-10 items-center gap-2 self-center text-sm font-medium underline-offset-4 hover:underline'
+      >
+        <ArrowLeft aria-hidden='true' className='size-4' />
+        {t('Back to sign in')}
+      </Link>
     </AuthLayout>
   )
 }

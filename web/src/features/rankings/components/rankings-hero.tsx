@@ -35,12 +35,12 @@ type RankingsHeroProps = {
 export function RankingsHero(props: RankingsHeroProps) {
   const { t } = useTranslation()
   return (
-    <header className='flex flex-col items-start justify-between gap-5 border-b pb-6 md:flex-row md:items-end'>
+    <header className='flex flex-wrap items-center justify-between gap-5'>
       <div>
-        <h1 className='text-4xl leading-tight font-semibold tracking-tight sm:text-5xl'>
+        <h1 className='text-[clamp(2rem,4vw,2.75rem)] leading-tight font-bold tracking-tight'>
           {t('Rankings')}
         </h1>
-        <p className='text-muted-foreground mt-3 max-w-xl text-base leading-relaxed'>
+        <p className='text-muted-foreground mt-2 max-w-prose text-sm leading-relaxed text-pretty'>
           {t(
             'Discover the most-used models and rising vendors on the platform, updated from live usage data.'
           )}
@@ -58,7 +58,7 @@ export function RankingsHero(props: RankingsHeroProps) {
               checked={props.period === period.id}
               onChange={() => props.onPeriodChange(period.id)}
             />
-            <span className='text-muted-foreground peer-checked:bg-card peer-checked:text-foreground peer-focus-visible:outline-ring hover:text-foreground flex min-h-9 cursor-pointer items-center rounded-md px-3 text-sm font-medium peer-checked:shadow-xs peer-focus-visible:outline-2'>
+            <span className='text-muted-foreground peer-checked:bg-card peer-checked:text-foreground peer-focus-visible:outline-ring hover:text-foreground flex min-h-10 cursor-pointer items-center rounded-md px-3 text-sm font-medium peer-checked:shadow-sm peer-focus-visible:outline-2 motion-safe:transition-colors sm:px-5'>
               {t(period.labelKey)}
             </span>
           </label>

@@ -22,7 +22,6 @@ import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
-import { IconBadge } from '@/components/ui/icon-badge'
 import { getUptimeStatus } from '@/features/dashboard/api'
 import type { UptimeMonitor } from '@/features/dashboard/types'
 import { cn } from '@/lib/utils'
@@ -61,12 +60,9 @@ export function UptimePanel() {
 
   return (
     <PanelWrapper
-      headerTone='teal'
       title={
         <span className='flex items-center gap-2'>
-          <IconBadge tone='success' size='sm'>
-            <Activity />
-          </IconBadge>
+          <Activity className='text-primary size-4 shrink-0' aria-hidden />
           {t('Uptime')}
         </span>
       }
@@ -85,10 +81,13 @@ export function UptimePanel() {
           aria-label={t('Refresh')}
           onClick={() => void uptimeQuery.refetch()}
           disabled={uptimeQuery.isFetching}
-          className='size-7 p-0'
+          className='size-9 p-0'
         >
           <RotateCw
-            className={cn('size-3.5', uptimeQuery.isFetching && 'animate-spin')}
+            className={cn(
+              'size-3.5',
+              uptimeQuery.isFetching && 'motion-safe:animate-spin'
+            )}
             aria-hidden='true'
           />
         </Button>
@@ -99,7 +98,7 @@ export function UptimePanel() {
           <div key={group.categoryName}>
             <div className='bg-muted/30 border-border/60 border-b px-3 py-2 sm:px-5'>
               <div className='flex items-center gap-2'>
-                <h4 className='text-muted-foreground text-xs font-semibold tracking-wider uppercase'>
+                <h4 className='text-muted-foreground text-xs font-semibold wrap-anywhere'>
                   {group.categoryName}
                 </h4>
                 <span className='text-muted-foreground font-mono text-xs tabular-nums'>
@@ -113,7 +112,7 @@ export function UptimePanel() {
                 <div
                   key={monitor.name}
                   className={cn(
-                    'hover:bg-muted/40 flex items-center justify-between gap-2 px-3 py-2 transition-colors sm:px-5 sm:py-2.5',
+                    'hover:bg-muted/40 flex items-center justify-between gap-2 px-3 py-2 motion-safe:transition-colors sm:px-5 sm:py-2.5',
                     monitorIdx < (group.monitors?.length || 0) - 1 &&
                       'border-border/40 border-b',
                     groupIdx < groups.length - 1 &&
@@ -121,11 +120,13 @@ export function UptimePanel() {
                       'border-border/60 border-b'
                   )}
                 >
-                  <div className='flex min-w-0 items-center gap-2.5'>
+                  <div className='flex min-w-0 flex-wrap items-center gap-2.5'>
                     <StatusDot status={monitor.status} />
-                    <span className='truncate text-sm'>{monitor.name}</span>
+                    <span className='text-sm wrap-anywhere'>
+                      {monitor.name}
+                    </span>
                     {monitor.group && (
-                      <span className='text-muted-foreground shrink-0 text-xs'>
+                      <span className='text-muted-foreground text-xs wrap-anywhere'>
                         ({monitor.group})
                       </span>
                     )}

@@ -21,13 +21,14 @@ import { useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
+import { isComposingKeyboardEvent } from '@/lib/keyboard'
 import { cn } from '@/lib/utils'
 
 export interface SearchBarProps {
   value: string
   onChange: (value: string) => void
   onClear: () => void
-  placeholder?: string
+  hint?: string
   className?: string
 }
 
@@ -37,6 +38,9 @@ export function SearchBar(props: SearchBarProps) {
 
   useEffect(() => {
     function handleKeyDown(e: KeyboardEvent) {
+      if (e.defaultPrevented || isComposingKeyboardEvent({ nativeEvent: e })) {
+        return
+      }
       if ((e.metaKey || e.ctrlKey) && e.key === 'k') {
         e.preventDefault()
         inputRef.current?.focus()
@@ -51,18 +55,20 @@ export function SearchBar(props: SearchBarProps) {
 
   return (
     <div className={cn('relative', props.className)}>
-      <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2' />
+      <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2' />
       <input
         ref={inputRef}
         type='text'
-        placeholder={props.placeholder || t('Search models...')}
+        placeholder={t('Search models...')}
+        title={props.hint}
+        aria-description={props.hint}
         value={props.value}
         onChange={(e) => props.onChange(e.target.value)}
         className={cn(
           'border-input bg-card placeholder:text-muted-foreground',
-          'hover:border-border',
-          'focus:border-ring focus:ring-ring/30 focus:ring-2',
-          'h-11 w-full rounded-md border pr-10 pl-10 text-base transition-colors sm:pr-16 sm:text-sm outline-none'
+          'hover:border-primary/40',
+          'focus:border-primary/50 focus:ring-primary/20 focus:ring-2',
+          'h-12 w-full rounded-xl border pr-12 pl-12 text-base outline-none motion-safe:transition-[border-color,box-shadow] sm:h-14 sm:pr-20 sm:text-sm'
         )}
         aria-label={t('Search models')}
       />
@@ -71,15 +77,18 @@ export function SearchBar(props: SearchBarProps) {
           <Button
             variant='ghost'
             size='icon'
-            onClick={props.onClear}
-            className='text-muted-foreground/60 hover:text-foreground size-7'
+            onClick={() => {
+              props.onClear()
+              inputRef.current?.focus()
+            }}
+            className='text-muted-foreground hover:text-foreground size-9'
             aria-label={t('Clear search')}
           >
             <X className='size-4' />
           </Button>
         ) : (
-          <kbd className='bg-muted text-muted-foreground pointer-events-none hidden rounded border px-1.5 py-0.5 font-mono text-[10px] sm:inline-block'>
-            ⌘K
+          <kbd className='bg-muted text-muted-foreground pointer-events-none hidden rounded border px-1.5 py-0.5 text-xs sm:inline-block'>
+            {/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}
           </kbd>
         )}
       </div>

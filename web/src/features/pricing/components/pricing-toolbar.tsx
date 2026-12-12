@@ -16,8 +16,14 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ArrowUpDown, Check, Filter, Grid2X2, Table2 } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import {
+  ArrowUpDown,
+  Check,
+  SlidersHorizontal,
+  Grid2X2,
+  Table2,
+} from 'lucide-react'
+import { useCallback } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -39,6 +45,9 @@ import {
   SheetDescription,
   SheetHeader,
   SheetTitle,
+  SheetTrigger,
+  SheetClose,
+  SheetFooter,
 } from '@/components/ui/sheet'
 import {
   Tooltip,
@@ -53,8 +62,15 @@ import {
   type SortOption,
   type ViewMode,
 } from '../constants'
-import type { PricingModel, PricingVendor, TokenUnit } from '../types'
+import type {
+  PricingGroups,
+  PricingModel,
+  PricingVendor,
+  TokenUnit,
+} from '../types'
+import { GroupSelector } from './group-selector'
 import { PricingSidebar } from './pricing-sidebar'
+import { VendorSwitcher } from './vendor-switcher'
 
 type SegmentOption = {
   value: string
@@ -87,6 +103,7 @@ export interface PricingToolbarProps {
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
+  usableGroup?: PricingGroups
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
@@ -104,7 +121,7 @@ function SegmentedControl(props: {
     <div
       role='group'
       aria-label={props.ariaLabel}
-      className='bg-muted inline-flex h-9 items-center rounded-md p-0.5 sm:h-8'
+      className='bg-muted inline-flex min-h-10 max-w-full flex-wrap items-center rounded-lg p-0.5'
     >
       {props.options.map((option) => {
         const Icon = option.icon
@@ -117,14 +134,14 @@ function SegmentedControl(props: {
             aria-pressed={isActive}
             aria-label={option.label ?? option.tooltip}
             className={cn(
-              'inline-flex h-full items-center justify-center rounded-sm text-xs font-medium transition-colors',
-              Icon && !option.label ? 'w-8' : 'gap-1.5 px-3',
+              'inline-flex min-h-9 items-center justify-center rounded-md text-[13px] font-medium transition-colors motion-reduce:transition-none',
+              Icon && !option.label ? 'w-10' : 'gap-1.5 px-2.5',
               isActive
-                ? 'bg-background text-foreground shadow-xs'
+                ? 'bg-card text-foreground shadow-sm'
                 : 'text-muted-foreground hover:text-foreground'
             )}
           >
-            {Icon && <Icon className='size-3.5' />}
+            {Icon && <Icon className='size-4' />}
             {option.label}
           </button>
         )
@@ -148,7 +165,6 @@ function SegmentedControl(props: {
 
 export function PricingToolbar(props: PricingToolbarProps) {
   const { t } = useTranslation()
-  const [mobileFiltersOpen, setMobileFiltersOpen] = useState(false)
   const sortLabels = getSortLabels(t)
 
   const handleTokenUnitChange = useCallback(
@@ -167,117 +183,47 @@ export function PricingToolbar(props: PricingToolbarProps) {
   )
 
   return (
-    <div className='border-b pb-3'>
-      <div className='flex flex-wrap items-center justify-between gap-2.5'>
-        <div className='flex items-center gap-2'>
-          <Button
-            type='button'
-            variant='outline'
-            size='sm'
-            onClick={() => setMobileFiltersOpen(true)}
-            className='gap-1.5 xl:hidden'
+    <div className='mb-5 flex flex-col gap-4'>
+      <GroupSelector
+        groups={props.groups}
+        models={props.models}
+        groupRatios={props.groupRatios}
+        usableGroup={props.usableGroup}
+        value={props.groupFilter}
+        onChange={props.onGroupChange}
+      />
+      <Sheet>
+        <div className='flex flex-wrap items-start justify-between gap-2 border-b pb-4'>
+          <VendorSwitcher
+            models={props.models}
+            vendors={props.vendors}
+            value={props.vendorFilter}
+            onChange={props.onVendorChange}
+          />
+          <SheetTrigger
+            render={
+              <Button
+                type='button'
+                variant='outline'
+                aria-label={t('Filter')}
+                className='bg-card h-10 gap-2 rounded-full px-4'
+              />
+            }
           >
-            <Filter className='size-4' />
+            <SlidersHorizontal className='size-4' />
             {t('Filter')}
             {props.activeFilterCount > 0 && (
-              <Badge className='ml-0.5 size-5 justify-center p-0 text-[10px]'>
+              <Badge className='size-5 justify-center rounded-full p-0 text-xs'>
                 {props.activeFilterCount}
               </Badge>
             )}
-          </Button>
-
-          <div className='text-muted-foreground flex items-baseline gap-1 text-sm'>
-            <span className='text-foreground font-semibold tabular-nums'>
-              {props.filteredCount.toLocaleString()}
-            </span>
-            <span>{props.filteredCount === 1 ? t('model') : t('models')}</span>
-            {props.hasActiveFilters && props.totalCount && (
-              <span className='text-muted-foreground text-xs'>
-                / {props.totalCount.toLocaleString()}
-              </span>
-            )}
-          </div>
+          </SheetTrigger>
         </div>
-
-        <div className='order-last flex w-full flex-wrap items-center gap-2 sm:order-none sm:ms-auto sm:w-auto'>
-          <SegmentedControl
-            options={[
-              { value: 'standard', label: t('Standard') },
-              { value: 'recharge', label: t('Recharge') },
-            ]}
-            value={props.showRechargePrice ? 'recharge' : 'standard'}
-            onChange={handleRechargePriceChange}
-            ariaLabel={t('Price display mode')}
-          />
-          <SegmentedControl
-            options={[
-              { value: 'M', label: '/1M' },
-              { value: 'K', label: '/1K' },
-            ]}
-            value={props.tokenUnit}
-            onChange={handleTokenUnitChange}
-            ariaLabel={t('Token unit')}
-          />
-
-          <DropdownMenu modal={false}>
-            <DropdownMenuTrigger
-              render={
-                <Button
-                  type='button'
-                  variant='outline'
-                  size='sm'
-                  className='h-8 gap-1.5 px-3 text-xs'
-                />
-              }
-            >
-              <ArrowUpDown className='size-3.5' />
-              <span>{sortLabels[props.sortBy as SortOption] || t('Sort')}</span>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align='end' className='w-44'>
-              {Object.entries(sortLabels).map(([value, label]) => (
-                <DropdownMenuItem
-                  key={value}
-                  onClick={() => props.onSortChange(value)}
-                  className='gap-2'
-                >
-                  <Check
-                    className={cn(
-                      'size-4 shrink-0',
-                      props.sortBy === value ? 'opacity-100' : 'opacity-0'
-                    )}
-                  />
-                  {label}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        </div>
-
-        <SegmentedControl
-          options={[
-            {
-              value: VIEW_MODES.CARD,
-              icon: Grid2X2,
-              tooltip: t('Card view'),
-            },
-            {
-              value: VIEW_MODES.TABLE,
-              icon: Table2,
-              tooltip: t('Table view'),
-            },
-          ]}
-          value={props.viewMode}
-          onChange={handleViewModeChange}
-          ariaLabel={t('View mode')}
-        />
-      </div>
-
-      <Sheet open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
         <SheetContent
           side='right'
           className={sideDrawerContentClassName('sm:max-w-md')}
         >
-          <SheetHeader className={sideDrawerHeaderClassName()}>
+          <SheetHeader className={sideDrawerHeaderClassName('pr-12 sm:pr-12')}>
             <SheetTitle>{t('Filter')}</SheetTitle>
             <SheetDescription>
               {t('Filter models by provider, group, type, endpoint, and tags.')}
@@ -298,15 +244,135 @@ export function PricingToolbar(props: PricingToolbarProps) {
               vendors={props.vendors}
               groups={props.groups}
               groupRatios={props.groupRatios}
+              usableGroup={props.usableGroup}
               tags={props.tags}
               models={props.models}
               hasActiveFilters={props.hasActiveFilters}
               onClearFilters={props.onClearFilters}
-              className='border-0 bg-transparent p-0 shadow-none'
             />
           </div>
+          <SheetFooter className='flex-row items-center justify-between gap-3 border-t'>
+            <span
+              className='text-muted-foreground text-sm tabular-nums'
+              aria-live='polite'
+            >
+              {props.filteredCount.toLocaleString()}{' '}
+              {props.filteredCount === 1 ? t('model') : t('models')}
+            </span>
+            <SheetClose render={<Button className='h-10 px-6' />}>
+              {t('Done')}
+            </SheetClose>
+          </SheetFooter>
         </SheetContent>
       </Sheet>
+      <div className='flex flex-wrap items-center justify-between gap-3'>
+        <div className='flex flex-wrap items-center gap-3'>
+          <div
+            aria-live='polite'
+            aria-atomic='true'
+            className='text-muted-foreground inline-flex items-baseline gap-1.5 text-sm'
+          >
+            <strong className='text-foreground text-lg tabular-nums'>
+              {props.filteredCount.toLocaleString()}
+            </strong>
+            {props.totalCount != null &&
+              props.filteredCount !== props.totalCount && (
+                <span className='tabular-nums'>
+                  / {props.totalCount.toLocaleString()}
+                </span>
+              )}
+            {props.filteredCount === 1 ? t('model') : t('models')}
+          </div>
+          {props.hasActiveFilters && (
+            <Button
+              variant='link'
+              size='sm'
+              onClick={props.onClearFilters}
+              className='px-0'
+            >
+              {t('Clear filters')}
+            </Button>
+          )}
+        </div>
+
+        <div className='contents md:flex md:max-w-full md:flex-wrap md:items-center md:gap-2'>
+          <div className='flex max-w-full flex-wrap items-center gap-2 max-md:order-last max-md:w-full'>
+            <SegmentedControl
+              options={[
+                { value: 'standard', label: t('Standard') },
+                { value: 'recharge', label: t('Recharge') },
+              ]}
+              value={props.showRechargePrice ? 'recharge' : 'standard'}
+              onChange={handleRechargePriceChange}
+              ariaLabel={t('Price display mode')}
+            />
+            <SegmentedControl
+              options={[
+                { value: 'M', label: '/1M' },
+                { value: 'K', label: '/1K' },
+              ]}
+              value={props.tokenUnit}
+              onChange={handleTokenUnitChange}
+              ariaLabel={t('Token unit')}
+            />
+            <DropdownMenu modal={false}>
+              <DropdownMenuTrigger
+                render={
+                  <Button
+                    type='button'
+                    variant='outline'
+                    size='sm'
+                    className='bg-card h-auto min-h-10 max-w-full gap-1.5 px-3 text-start text-[13px] whitespace-normal'
+                  />
+                }
+              >
+                <ArrowUpDown className='size-3.5' />
+                <span>
+                  {sortLabels[props.sortBy as SortOption] || t('Sort')}
+                </span>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent
+                align='end'
+                className='w-64 max-w-[calc(100vw-2rem)]'
+              >
+                {Object.entries(sortLabels).map(([value, label]) => (
+                  <DropdownMenuItem
+                    key={value}
+                    onClick={() => props.onSortChange(value)}
+                    className='gap-2'
+                  >
+                    <Check
+                      className={cn(
+                        'size-4 shrink-0',
+                        props.sortBy === value ? 'opacity-100' : 'opacity-0'
+                      )}
+                    />
+                    {label}
+                  </DropdownMenuItem>
+                ))}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
+
+          <SegmentedControl
+            options={[
+              {
+                value: VIEW_MODES.CARD,
+                icon: Grid2X2,
+                tooltip: t('Card view'),
+              },
+              {
+                value: VIEW_MODES.TABLE,
+                icon: Table2,
+                tooltip: t('Table view'),
+              },
+            ]}
+            value={props.viewMode}
+            onChange={handleViewModeChange}
+            ariaLabel={t('View mode')}
+          />
+        </div>
+      </div>
     </div>
   )
 }

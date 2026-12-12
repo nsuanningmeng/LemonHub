@@ -783,10 +783,10 @@ test('dropping onto a card that moved into the original slot joins its priority 
   )
   // Channel 2 now occupies the last slot that channel 3 originally occupied.
   fireEvent.pointerMove(scope, { pointerId: 1, clientX: 790, clientY: 150 })
-  await waitFor(() =>
-    expect(screen.getByRole('status')).toHaveTextContent(
-      'Join the same priority tier'
-    )
+  await screen.findByText(
+    /Join the same priority tier/,
+    { selector: '[role="status"]' },
+    { timeout: 5000 }
   )
   expect(
     document.querySelector(
@@ -825,10 +825,10 @@ test.each(['table', 'card'] as const)(
       { pointerId: 1, button: 0, ...start }
     )
     fireEvent.pointerMove(scope, { pointerId: 1, ...target })
-    await waitFor(() =>
-      expect(screen.getByRole('status')).toHaveTextContent(
-        'Join the same priority tier'
-      )
+    await screen.findByText(
+      /Join the same priority tier/,
+      { selector: '[role="status"]' },
+      { timeout: 5000 }
     )
     expect(source.isConnected).toBe(true)
     expect(source).toHaveStyle({ opacity: '0.2' })

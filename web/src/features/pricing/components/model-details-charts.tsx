@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { VChart } from '@visactor/react-vchart'
+import { useReducedMotion } from 'motion/react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -99,6 +100,7 @@ export function LatencyTrendChart(props: {
 }) {
   const { t } = useTranslation()
   const { resolvedTheme, themeReady } = useChartTheme()
+  const reduceMotion = useReducedMotion()
   const { textColor, gridColor } = getChartThemeTokens(resolvedTheme)
 
   const spec = useMemo(() => {
@@ -177,6 +179,7 @@ export function LatencyTrendChart(props: {
           key={`latency-${resolvedTheme}`}
           spec={{
             ...spec,
+            animation: !reduceMotion,
             theme: resolvedTheme === 'dark' ? 'dark' : 'light',
             background: 'transparent',
           }}
@@ -197,6 +200,7 @@ export function UptimeTrendChart(props: {
 }) {
   const { t } = useTranslation()
   const { resolvedTheme, themeReady } = useChartTheme()
+  const reduceMotion = useReducedMotion()
   const { textColor, gridColor } = getChartThemeTokens(resolvedTheme)
 
   const spec = useMemo(() => {
@@ -305,6 +309,7 @@ export function UptimeTrendChart(props: {
           key={`uptime-trend-${resolvedTheme}`}
           spec={{
             ...spec,
+            animation: !reduceMotion,
             theme: resolvedTheme === 'dark' ? 'dark' : 'light',
             background: 'transparent',
           }}
@@ -325,6 +330,7 @@ export function ThroughputBarChart(props: {
 }) {
   const { t } = useTranslation()
   const { resolvedTheme, themeReady } = useChartTheme()
+  const reduceMotion = useReducedMotion()
   const { textColor, gridColor } = getChartThemeTokens(resolvedTheme)
   const { customization } = useThemeCustomization()
   const barRadius = useThemeRadiusPx(
@@ -398,6 +404,7 @@ export function ThroughputBarChart(props: {
           key={`tput-${resolvedTheme}`}
           spec={{
             ...spec,
+            animation: !reduceMotion,
             theme: resolvedTheme === 'dark' ? 'dark' : 'light',
             background: 'transparent',
           }}

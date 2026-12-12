@@ -82,34 +82,30 @@ export function DatabaseStep({ status }: DatabaseStepProps) {
 
   return (
     <div className='space-y-4'>
-      <div className='bg-card flex items-center justify-between rounded-lg border p-4'>
-        <div className='space-y-1'>
-          <p className='text-muted-foreground text-sm font-medium'>
-            {t('Detected database')}
-          </p>
-          <p className='text-foreground text-base font-semibold'>
-            {meta?.label ?? t('Unknown')}
-          </p>
-          <p className='text-muted-foreground text-sm'>
-            {t(
-              meta?.descriptionKey ??
-                'The setup wizard will use this database during initialization.'
-            )}
-          </p>
-        </div>
+      <div className='space-y-2'>
+        <p className='text-muted-foreground text-sm font-medium'>
+          {t('Detected database')}
+        </p>
+
         <StatusBadge
           label={meta?.label ?? t('Unknown')}
           variant={meta?.variant ?? 'info'}
-          className='cursor-default'
+          className='h-auto max-w-full cursor-default whitespace-normal'
           copyable={false}
           icon={Database}
         />
+        <p className='text-muted-foreground text-sm'>
+          {t(
+            meta?.descriptionKey ??
+              'The setup wizard will use this database during initialization.'
+          )}
+        </p>
       </div>
 
       {status?.database_type === 'sqlite' && (
         <Alert className='border-amber-200 bg-amber-50 dark:border-amber-900/60 dark:bg-amber-950/40'>
           <AlertTitle className='flex items-center gap-2'>
-            <HardDrive className='size-4 text-amber-500' />
+            <HardDrive className='size-4 shrink-0 text-amber-700 dark:text-amber-300' />
             {t('Persist your data file')}
           </AlertTitle>
           <AlertDescription>
@@ -137,7 +133,7 @@ export function DatabaseStep({ status }: DatabaseStepProps) {
       {status?.database_type === 'mysql' && (
         <Alert className='border-emerald-200 bg-emerald-50 dark:border-emerald-900/60 dark:bg-emerald-950/40'>
           <AlertTitle className='flex items-center gap-2'>
-            <Server className='size-4 text-emerald-500' />
+            <Server className='size-4 shrink-0 text-emerald-700 dark:text-emerald-300' />
             {t('MySQL detected')}
           </AlertTitle>
           <AlertDescription>
@@ -151,7 +147,7 @@ export function DatabaseStep({ status }: DatabaseStepProps) {
       {status?.database_type === 'postgres' && (
         <Alert className='border-sky-200 bg-sky-50 dark:border-sky-900/60 dark:bg-sky-950/40'>
           <AlertTitle className='flex items-center gap-2'>
-            <Server className='size-4 text-sky-500' />
+            <Server className='size-4 shrink-0 text-sky-700 dark:text-sky-300' />
             {t('PostgreSQL detected')}
           </AlertTitle>
           <AlertDescription>

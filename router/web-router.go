@@ -90,7 +90,7 @@ func SetWebRouter(router *gin.Engine, assets WebAssets) {
 
 // renderIndexHTML injects the resolved site name into the static index HTML's
 // <title> (and matching <meta name="title">) so the browser tab shows the correct
-// site name on first paint instead of flashing the build-time default ("New API")
+// site name on first paint instead of flashing the build-time default ("LemonHub")
 // until client JS fetches /api/status. For a white-label sub-site the site's own
 // name is used; otherwise the configured system name. The response is served
 // no-cache (see the NoRoute handler), so per-domain titles are never cached across
@@ -112,12 +112,16 @@ func renderIndexHTML(c *gin.Context, index []byte) []byte {
 
 // resolveSiteName returns the white-label sub-site's name for the current request
 // (resolved by middleware.SiteResolver from the Host header), falling back to the
-// global system name.
+// configured system name or the built-in frontend branding.
 func resolveSiteName(c *gin.Context) string {
 	if site := middleware.GetRequestSite(c); site != nil {
 		if name := strings.TrimSpace(site.Name); name != "" {
 			return name
 		}
+	}
+	// Match the frontend's stock-brand fallback without changing server settings.
+	if strings.TrimSpace(common.SystemName) == common.DefaultSystemName {
+		return ""
 	}
 	return common.SystemName
 }

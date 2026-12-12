@@ -17,18 +17,20 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Command } from 'lucide-react'
-import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
+import { motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 
 import {
   Sidebar,
   SidebarContent,
+  SidebarHeader,
   SidebarFooter,
   SidebarMenu,
   SidebarMenuItem,
   SidebarMenuButton,
   SidebarRail,
 } from '@/components/ui/sidebar'
+import { useDirection } from '@/context/direction-provider'
 import { useLayout } from '@/context/layout-provider'
 import { useSearch } from '@/context/search-provider'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
@@ -36,6 +38,7 @@ import { MOTION_TRANSITION, MOTION_VARIANTS } from '@/lib/motion'
 
 import { NavGroup } from './nav-group'
 import { SidebarViewHeader } from './sidebar-view-header'
+import { SystemBrand } from './system-brand'
 
 /**
  * Application sidebar.
@@ -56,41 +59,40 @@ import { SidebarViewHeader } from './sidebar-view-header'
  */
 export function AppSidebar() {
   const { t } = useTranslation()
+  const search = useSearch()
+  const { dir } = useDirection()
   const { collapsible, variant } = useLayout()
   const { key, view, navGroups } = useSidebarView()
-  const search = useSearch()
   const shouldReduce = useReducedMotion()
 
   return (
-    <Sidebar collapsible={collapsible} variant={variant}>
+    <Sidebar
+      collapsible={collapsible}
+      variant={variant}
+      side={dir === 'rtl' ? 'right' : 'left'}
+      dir={dir}
+    >
+      <SidebarHeader className='h-16 shrink-0 flex-row items-center px-4 group-data-[collapsible=icon]:justify-center group-data-[collapsible=icon]:px-0 max-md:pe-14 [&>a]:max-w-full group-data-[collapsible=icon]:[&>a>span]:hidden'>
+        <SystemBrand variant='inline' />
+      </SidebarHeader>
       {view && <SidebarViewHeader view={view} />}
-
-      <SidebarContent className='py-1'>
-        <AnimatePresence mode='wait' initial={false}>
-          <motion.nav
-            aria-label={t('Workspace navigation')}
-            key={key}
-            initial={
-              shouldReduce ? false : MOTION_VARIANTS.sidebarSlide.initial
-            }
-            animate={MOTION_VARIANTS.sidebarSlide.animate}
-            exit={shouldReduce ? undefined : MOTION_VARIANTS.sidebarSlide.exit}
-            transition={MOTION_TRANSITION.fast}
-            className='flex flex-col gap-2 pb-3'
-          >
-            {navGroups
-              .filter((group) => group.items.length > 0)
-              .map((props) => (
-                <NavGroup
-                  key={props.id || props.title}
-                  {...props}
-                  supportsIconMode={collapsible === 'icon'}
-                />
-              ))}
-          </motion.nav>
-        </AnimatePresence>
+      <SidebarContent key={key} className='pb-4'>
+        <motion.nav
+          aria-label={t('Workspace navigation')}
+          initial={shouldReduce ? false : MOTION_VARIANTS.sidebarSlide.initial}
+          animate={MOTION_VARIANTS.sidebarSlide.animate}
+          transition={MOTION_TRANSITION.fast}
+          className='flex flex-col gap-2'
+        >
+          {navGroups.map((group) => (
+            <NavGroup
+              key={group.id || group.title}
+              {...group}
+              supportsIconMode={collapsible === 'icon'}
+            />
+          ))}
+        </motion.nav>
       </SidebarContent>
-
       <SidebarFooter className='p-2'>
         <SidebarMenu>
           <SidebarMenuItem>

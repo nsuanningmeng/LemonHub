@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/require"
 )
 
 const sampleIndexHTML = `<!doctype html><html><head>` +
@@ -67,4 +68,13 @@ func TestRenderIndexHTML_EmptyNameKeepsOriginal(t *testing.T) {
 	if string(out) != sampleIndexHTML {
 		t.Fatalf("empty name should keep original HTML, got: %s", string(out))
 	}
+}
+
+func TestRenderIndexHTML_StockNameKeepsFrontendBrand(t *testing.T) {
+	old := common.SystemName
+	common.SystemName = common.DefaultSystemName
+	t.Cleanup(func() { common.SystemName = old })
+
+	index := []byte(`<title>LemonHub</title><meta name="title" content="LemonHub" />`)
+	require.Equal(t, index, renderIndexHTML(newInjectTestContext(), index))
 }

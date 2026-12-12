@@ -119,7 +119,7 @@ export function DataTablePagination<TData>({
         </div>
         <div className='ms-auto flex max-w-full flex-wrap items-center justify-end gap-1 @lg/pagination:gap-1.5'>
           <Button
-            variant='outline'
+            variant='ghost'
             className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0 @max-lg/pagination:hidden'
             onClick={() => table.setPageIndex(0)}
             disabled={!table.getCanPreviousPage()}
@@ -128,7 +128,7 @@ export function DataTablePagination<TData>({
             <DoubleArrowLeftIcon className='h-4 w-4' />
           </Button>
           <Button
-            variant='outline'
+            variant='ghost'
             className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0'
             onClick={() => table.previousPage()}
             disabled={!table.getCanPreviousPage()}
@@ -161,11 +161,11 @@ export function DataTablePagination<TData>({
                 <Button
                   aria-current={currentPage === pageNumber ? 'page' : undefined}
                   aria-label={t('Go to page {{page}}', { page: pageNumber })}
-                  variant={currentPage === pageNumber ? 'default' : 'ghost'}
+                  variant='ghost'
                   className={cn(
                     'h-8 min-w-8 px-2 tabular-nums',
                     currentPage === pageNumber
-                      ? 'font-semibold'
+                      ? 'bg-(--citrus) text-(--citrus-ink) hover:bg-(--citrus) hover:text-(--citrus-ink) font-semibold'
                       : 'text-muted-foreground hover:text-foreground'
                   )}
                   onClick={() => table.setPageIndex((pageNumber as number) - 1)}
@@ -177,7 +177,7 @@ export function DataTablePagination<TData>({
           ))}
 
           <Button
-            variant='outline'
+            variant='ghost'
             className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0'
             onClick={() => table.nextPage()}
             disabled={!table.getCanNextPage()}
@@ -186,7 +186,7 @@ export function DataTablePagination<TData>({
             <ChevronRightIcon className='h-4 w-4' />
           </Button>
           <Button
-            variant='outline'
+            variant='ghost'
             className='text-muted-foreground hover:text-foreground disabled:text-muted-foreground/50 size-8 p-0 @max-lg/pagination:hidden'
             onClick={() => table.setPageIndex(table.getPageCount() - 1)}
             disabled={!table.getCanNextPage()}

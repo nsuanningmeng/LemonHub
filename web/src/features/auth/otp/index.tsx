@@ -26,29 +26,21 @@ export function Otp() {
   const { t } = useTranslation()
   const { redirect } = useSearch({ from: '/(auth)/otp' })
   return (
-    <AuthLayout>
-      <div className='w-full space-y-8'>
-        <div className='space-y-3'>
-          <h1 className='text-3xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]'>
-            {t('Two-factor Authentication')}
-          </h1>
-          <p className='text-muted-foreground text-start text-sm leading-relaxed'>
-            {t('Please enter the authentication code.')}
-          </p>
-          <p className='text-muted-foreground text-start text-sm leading-relaxed'>
+    <AuthLayout
+      title={t('Two-factor Authentication')}
+      description={
+        <>
+          <p>{t('Please enter the authentication code.')}</p>
+          <p>
             {t('Session expired?')}{' '}
-            <Link
-              to='/sign-in'
-              search={{ redirect }}
-              className='hover:text-primary font-medium underline underline-offset-4'
-            >
+            <Link to='/sign-in' search={{ redirect }}>
               {t('Re-login')}
             </Link>
           </p>
-        </div>
-
-        <OtpForm redirectTo={redirect} />
-      </div>
+        </>
+      }
+    >
+      <OtpForm redirectTo={redirect} />
     </AuthLayout>
   )
 }

@@ -24,12 +24,25 @@ import {
   createRouter,
   RouterProvider,
 } from '@tanstack/react-router'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import {
+  cleanup,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { House, KeyRound } from 'lucide-react'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { CommandMenu } from '@/components/command-menu'
-import { SidebarProvider } from '@/components/ui/sidebar'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarProvider,
+  SidebarTrigger,
+} from '@/components/ui/sidebar'
+import { DirectionProvider } from '@/context/direction-provider'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { ROLE } from '@/lib/roles'
@@ -38,6 +51,7 @@ import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { AppSidebar } from '../app-sidebar'
 import { Header } from '../header'
+import { NavGroup } from '../nav-group'
 
 const originalWidth = window.innerWidth
 const originalConfig = useSystemConfigStore.getState()
@@ -49,15 +63,17 @@ let client: QueryClient
 
 function WorkspaceFixture() {
   return (
-    <LayoutProvider>
-      <SearchProvider>
-        <SidebarProvider>
-          <AppSidebar />
-          <Header />
-        </SidebarProvider>
-        <CommandMenu />
-      </SearchProvider>
-    </LayoutProvider>
+    <DirectionProvider>
+      <LayoutProvider>
+        <SearchProvider>
+          <SidebarProvider>
+            <AppSidebar />
+            <Header />
+          </SidebarProvider>
+          <CommandMenu />
+        </SearchProvider>
+      </LayoutProvider>
+    </DirectionProvider>
   )
 }
 
@@ -81,6 +97,8 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
   client.clear()
   useAuthStore.getState().auth.reset()
   useSystemConfigStore.setState(originalConfig, true)
@@ -206,4 +224,122 @@ test('a settings workspace keeps its back route and selected settings section', 
   expect(
     screen.getByRole('button', { name: 'Site & Branding' })
   ).toHaveAttribute('aria-expanded', 'true')
+})
+
+function renderNavigation(collapsible: 'icon' | 'offcanvas' = 'icon') {
+  const router = createRouter({
+    history: createMemoryHistory({ initialEntries: ['/'] }),
+    routeTree: createRootRoute({
+      component: () => (
+        <SidebarProvider>
+          <SidebarTrigger />
+          <Sidebar collapsible={collapsible}>
+            <SidebarContent>
+              <NavGroup
+                supportsIconMode={collapsible === 'icon'}
+                title='General'
+                items={[
+                  { title: 'Overview', url: '/', icon: House },
+                  { title: 'API Keys', url: '/keys', icon: KeyRound },
+                ]}
+              />
+            </SidebarContent>
+          </Sidebar>
+        </SidebarProvider>
+      ),
+    }),
+  })
+  render(<RouterProvider router={router} />)
+}
+
+test('a folded group keeps its links reachable in compact navigation and restores its state on expand', async () => {
+  const user = userEvent.setup()
+  renderNavigation()
+  const group = await screen.findByRole('button', { name: 'General' })
+  group.focus()
+  await user.keyboard('{Enter}')
+  expect(group).toHaveAttribute('aria-expanded', 'false')
+  await waitFor(() =>
+    expect(screen.queryByRole('link', { name: 'API Keys' })).toBeNull()
+  )
+
+  const trigger = screen.getByRole('button', { name: 'Toggle navigation menu' })
+  await user.click(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+  expect(await screen.findByRole('link', { name: 'API Keys' })).toHaveAttribute(
+    'href',
+    '/keys'
+  )
+
+  await user.keyboard('{Control>}b{/Control}')
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(screen.getByRole('button', { name: 'General' })).toHaveAttribute(
+    'aria-expanded',
+    'false'
+  )
+})
+
+test('compact mode keeps long navigation lists vertically scrollable', async () => {
+  const user = userEvent.setup()
+  renderNavigation()
+  await user.click(
+    await screen.findByRole('button', { name: 'Toggle navigation menu' })
+  )
+  const current = screen.getByRole('link', {
+    name: 'Overview',
+    current: 'page',
+  })
+  expect(current.closest('[data-sidebar="content"]')).toHaveClass(
+    'overflow-y-auto',
+    'overflow-x-hidden'
+  )
+})
+
+test('the hidden off-canvas menu cannot receive keyboard focus until reopened', async () => {
+  const user = userEvent.setup()
+  renderNavigation('offcanvas')
+  const trigger = await screen.findByRole('button', {
+    name: 'Toggle navigation menu',
+  })
+  const panel = screen
+    .getByRole('link', { name: 'API Keys' })
+    .closest('[data-slot="sidebar"]')
+  await user.click(trigger)
+  expect(panel).toHaveAttribute('inert')
+  await user.click(trigger)
+  expect(panel).not.toHaveAttribute('inert')
+})
+
+test('on a narrow phone the menu reports the drawer state and closes after choosing a destination', async () => {
+  vi.stubGlobal('innerWidth', 320)
+  const user = userEvent.setup()
+  renderNavigation()
+  const trigger = await screen.findByRole('button', {
+    name: 'Toggle navigation menu',
+  })
+  await waitFor(() => expect(trigger).toHaveAttribute('aria-expanded', 'false'))
+  await user.click(trigger)
+  expect(trigger).toHaveAttribute('aria-expanded', 'true')
+  expect(await screen.findByRole('dialog', { name: 'Console' })).toBeVisible()
+  await user.click(screen.getByRole('link', { name: 'Overview' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  expect(trigger).toHaveAttribute('aria-expanded', 'false')
+})
+
+test('on expansion the navigation labels get their final measure before the rail finishes widening', async () => {
+  const user = userEvent.setup()
+  renderNavigation()
+  const trigger = await screen.findByRole('button', {
+    name: 'Toggle navigation menu',
+  })
+  await user.click(trigger)
+  await user.click(trigger)
+  const current = screen.getByRole('link', { name: 'Overview' })
+  expect(current.closest('[data-slot="sidebar-container"]')).toHaveClass(
+    'w-(--sidebar-width)'
+  )
+  expect(current.closest('[data-slot="sidebar"]')).toHaveClass(
+    'overflow-clip',
+    'motion-reduce:transition-none'
+  )
 })

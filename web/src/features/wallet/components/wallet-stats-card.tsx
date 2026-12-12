@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { Activity, ChartNoAxesCombined, Plus } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -24,6 +25,7 @@ import { formatCompactNumber, formatQuota } from '@/lib/format'
 import { cn } from '@/lib/utils'
 
 import type { UserWalletData } from '../types'
+import { BalancePanel } from './balance-panel'
 
 interface WalletStatsCardProps {
   error?: boolean
@@ -37,27 +39,22 @@ interface WalletStatsCardProps {
 
 export function WalletStatsCard(props: WalletStatsCardProps) {
   const { t } = useTranslation()
-  const user = props.user
-  const requestCount = user?.request_count ?? 0
+  const requestCount = props.user?.request_count ?? 0
+  const formattedRequests = props.compactRequests
+    ? formatCompactNumber(requestCount)
+    : requestCount.toLocaleString()
   const stats = [
     {
-      label: t('Current Balance'),
-      value: user && formatQuota(user.quota),
-      description: t('Remaining quota'),
-    },
-    {
       label: t('Total Usage'),
-      value: user && formatQuota(user.used_quota),
+      value: props.user ? formatQuota(props.user.used_quota) : '—',
       description: t('Total consumed quota'),
+      icon: ChartNoAxesCombined,
     },
     {
       label: t('API Requests'),
-      value:
-        user &&
-        (props.compactRequests
-          ? formatCompactNumber(requestCount)
-          : requestCount.toLocaleString()),
+      value: props.user ? formattedRequests : '—',
       description: t('Total requests made'),
+      icon: Activity,
     },
   ]
 
@@ -65,74 +62,83 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
     <section
       aria-label={t('Current Balance')}
       aria-busy={Boolean(props.loading)}
-      className={cn(
-        'bg-card @container/account min-w-0 overflow-hidden rounded-lg border',
-        props.className
-      )}
+      className={cn('@container/wallet-stats min-w-0', props.className)}
     >
-      <dl
-        aria-busy={Boolean(props.loading)}
-        className='grid grid-cols-2 @xl/account:grid-cols-[1.15fr_1fr_1fr]'
-      >
-        {stats.map((item, index) => (
-          <div
-            key={item.label}
-            className={cn(
-              'min-w-0 px-4 py-3 sm:px-5 sm:py-4',
-              index === 0 &&
-                'bg-muted/50 col-span-2 border-b @xl/account:col-span-1 @xl/account:border-r @xl/account:border-b-0',
-              index === 2 && 'border-l'
-            )}
-          >
-            <dt className='text-muted-foreground text-xs leading-4 font-medium sm:truncate'>
-              {item.label}
-            </dt>
-            <dd className='mt-2'>
-              {props.loading ? (
-                <Skeleton className='h-8 w-24 max-w-full' />
-              ) : (
-                <span
-                  className={cn(
-                    'block max-w-full overflow-x-auto font-semibold tracking-tight whitespace-nowrap tabular-nums',
-                    index === 0 ? 'text-3xl leading-9' : 'text-2xl leading-9'
-                  )}
-                  title={item.value ?? undefined}
-                >
-                  {item.value ?? '—'}
-                </span>
-              )}
-              <span className='text-muted-foreground mt-1 hidden text-xs @xl/account:block'>
-                {item.description}
-              </span>
-              {index === 0 && props.error && (
-                <div role='alert' className='mt-2 text-sm'>
-                  <p>{t('Failed to load')}</p>
-                  {props.onRetry && (
-                    <Button
-                      size='sm'
-                      variant='outline'
-                      onClick={props.onRetry}
-                      className='mt-2'
-                    >
-                      {t('Retry')}
-                    </Button>
-                  )}
-                </div>
-              )}
-              {index === 0 && props.onAddFunds && (
-                <Button
-                  size='sm'
-                  variant='ghost'
-                  className='mt-1'
-                  onClick={props.onAddFunds}
-                >
-                  {t('Add Funds')}
-                </Button>
-              )}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <div className='grid grid-cols-1 gap-4 @min-[44rem]/wallet-stats:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]'>
+        <BalancePanel
+          label={t('Current Balance')}
+          quota={props.user?.quota}
+          loading={props.loading}
+          detail={
+            props.error ? (
+              <div
+                role='alert'
+                className='flex flex-wrap items-center gap-2 text-sm'
+              >
+                <span>{t('Failed to load')}</span>
+                {props.onRetry && (
+                  <Button
+                    size='sm'
+                    variant='ghost'
+                    onClick={props.onRetry}
+                    className='bg-white/10 hover:bg-white/20 hover:text-white'
+                  >
+                    {t('Retry')}
+                  </Button>
+                )}
+              </div>
+            ) : (
+              <p className='text-sm text-white/80'>{t('Remaining quota')}</p>
+            )
+          }
+          action={
+            props.onAddFunds && (
+              <Button
+                variant='ghost'
+                className='h-auto min-h-10 w-fit max-w-full gap-2 bg-(--citrus) px-4 whitespace-normal text-(--citrus-ink) hover:bg-white hover:text-(--citrus-ink) dark:hover:bg-white'
+                onClick={props.onAddFunds}
+              >
+                <Plus aria-hidden />
+                {t('Add Funds')}
+              </Button>
+            )
+          }
+        />
+        <dl
+          aria-busy={props.loading}
+          className='bg-card grid min-w-0 grid-cols-1 divide-y rounded-xl border @min-[20rem]/wallet-stats:grid-cols-2 @min-[20rem]/wallet-stats:divide-x @min-[20rem]/wallet-stats:divide-y-0'
+        >
+          {stats.map((item) => (
+            <div
+              key={item.label}
+              className='flex min-w-0 flex-col justify-center gap-2 p-4 @min-[44rem]/wallet-stats:gap-4 @min-[44rem]/wallet-stats:p-6'
+            >
+              <dt className='text-muted-foreground flex items-center gap-2 text-sm font-medium [overflow-wrap:anywhere]'>
+                <item.icon
+                  className='text-primary size-4 shrink-0'
+                  aria-hidden
+                />
+                {item.label}
+              </dt>
+              <dd>
+                {props.loading ? (
+                  <Skeleton className='h-8 w-24 max-w-full' />
+                ) : (
+                  <div
+                    className='overflow-x-auto text-xl font-semibold tracking-tight whitespace-nowrap tabular-nums @min-[60rem]/wallet-stats:text-2xl'
+                    title={item.value}
+                  >
+                    {item.value}
+                  </div>
+                )}
+                <p className='text-muted-foreground mt-1 text-xs'>
+                  {item.description}
+                </p>
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
     </section>
   )
 }

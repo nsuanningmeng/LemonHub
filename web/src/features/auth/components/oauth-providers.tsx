@@ -36,6 +36,7 @@ import { TelegramLoginDialog } from './telegram-login-dialog'
 type OAuthProvidersProps = {
   status: SystemStatus | null
   disabled?: boolean
+  showSeparator?: boolean
   className?: string
   onWeChatLogin?: () => void
   isWeChatLoading?: boolean
@@ -53,6 +54,7 @@ type ProviderButton = {
 export function OAuthProviders({
   status,
   disabled = false,
+  showSeparator = true,
   className,
   onWeChatLogin,
   isWeChatLoading = false,
@@ -152,18 +154,15 @@ export function OAuthProviders({
   return (
     <>
       <div className={cn('space-y-3', className)}>
-        <div className='relative'>
-          <div className='absolute inset-0 flex items-center'>
-            <span className='w-full border-t' />
+        {showSeparator && (
+          <div className='text-muted-foreground flex items-center gap-3 text-center text-xs'>
+            <span className='flex-1 border-t' />
+            {t('Or continue with')}
+            <span className='flex-1 border-t' />
           </div>
-          <div className='relative flex justify-center text-xs uppercase'>
-            <span className='bg-background text-muted-foreground px-2'>
-              {t('Or continue with')}
-            </span>
-          </div>
-        </div>
+        )}
 
-        <div className='flex flex-col gap-2'>
+        <div className='grid grid-cols-[repeat(auto-fit,minmax(min(100%,11.5rem),1fr))] gap-2'>
           {providerButtons.map(
             ({ key, label, onClick, icon, disabled: extraDisabled }) => (
               <Button
@@ -172,7 +171,7 @@ export function OAuthProviders({
                 type='button'
                 disabled={disabled || isLoading || extraDisabled}
                 onClick={onClick}
-                className='h-auto min-h-11 w-full min-w-0 justify-center gap-2 rounded-lg py-2 whitespace-normal'
+                className='h-auto min-h-11 w-full min-w-0 justify-center gap-2 rounded-lg py-2 whitespace-normal last:odd:col-span-full'
               >
                 {icon}
                 <span className='min-w-0 [overflow-wrap:anywhere]'>

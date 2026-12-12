@@ -66,21 +66,21 @@ async function renderHero(isAuthenticated: boolean) {
 test('signed-out visitors can create a workspace or explore models from the hero', async () => {
   await renderHero(false)
   expect(
-    await screen.findByRole('link', { name: 'Get Started' })
+    await screen.findByRole('link', { name: 'Start building' })
   ).toHaveAttribute('href', '/sign-up')
-  expect(screen.getByRole('link', { name: 'Browse models' })).toHaveAttribute(
-    'href',
-    '/pricing'
-  )
+  expect(
+    screen.getByRole('link', { name: 'Models & pricing' })
+  ).toHaveAttribute('href', '/pricing')
 })
 
 test('signed-in visitors return to their workspace instead of registration', async () => {
   await renderHero(true)
+  expect(await screen.findByRole('link', { name: 'Console' })).toHaveAttribute(
+    'href',
+    '/dashboard'
+  )
   expect(
-    await screen.findByRole('link', { name: 'Go to Dashboard' })
-  ).toHaveAttribute('href', '/dashboard')
-  expect(
-    screen.queryByRole('link', { name: 'Get Started' })
+    screen.queryByRole('link', { name: 'Start building' })
   ).not.toBeInTheDocument()
 })
 

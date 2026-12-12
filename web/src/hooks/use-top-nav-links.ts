@@ -20,6 +20,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { useStatus } from '@/hooks/use-status'
+import { resolveDocsUrl } from '@/lib/content-format'
 import { parseHeaderNavModulesFromStatus } from '@/lib/nav-modules'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -92,11 +93,11 @@ export function useTopNavLinks(homePublicShell = false): TopNavLink[] {
 
   // Docs (supports external links)
   if (modules?.docs !== false) {
-    if (docsLink) {
-      links.push({ title: t('Docs'), href: docsLink, external: true })
-    } else {
-      links.push({ title: t('Docs'), href: '/docs' })
-    }
+    links.push({
+      title: t('Docs'),
+      href: resolveDocsUrl(docsLink),
+      external: true,
+    })
   }
 
   // Affiliate program (代理加盟) — gated by HeaderNavModules, default on so

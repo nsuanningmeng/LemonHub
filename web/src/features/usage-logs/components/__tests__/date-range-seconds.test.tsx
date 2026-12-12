@@ -76,3 +76,16 @@ test('preserves a zero timestamp and converts seconds only for the APIs that req
     end_timestamp: 1000,
   })
 })
+
+test('keeps both boundaries readable when the log date control is narrow', () => {
+  render(
+    <CompactDateTimeRangePicker
+      start={new Date(2026, 8, 1, 8, 10, 15)}
+      end={new Date(2026, 8, 2, 9, 20, 35)}
+      onChange={vi.fn()}
+    />
+  )
+  const trigger = screen.getByRole('button', { name: /08:10:15.*09:20:35/ })
+  expect(trigger).toHaveClass('h-auto', 'whitespace-normal')
+  expect(screen.getByText(/08:10:15/)).not.toHaveClass('truncate')
+})

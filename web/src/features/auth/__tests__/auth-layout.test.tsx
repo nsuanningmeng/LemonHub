@@ -25,14 +25,19 @@ import {
   type RouteComponent,
 } from '@tanstack/react-router'
 import { cleanup, render, screen } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, test } from 'vitest'
 
+import { DEFAULT_DOCS_URL } from '@/lib/constants'
 import { useSystemConfigStore } from '@/stores/system-config-store'
 
 import { AuthLayout } from '../auth-layout'
 import { OAuthProviders } from '../components/oauth-providers'
 import { ForgotPasswordForm } from '../forgot-password/components/forgot-password-form'
+import { OtpForm } from '../otp/components/otp-form'
+import { ResetPasswordConfirm } from '../reset-password-confirm'
 import { UserAuthForm } from '../sign-in/components/user-auth-form'
+import { SignUp } from '../sign-up'
 
 const systemName =
   'LemonHub Enterprise International Research and Engineering Platform'
@@ -116,7 +121,7 @@ test('long provider names wrap inside an expanding button without widening the a
   expect(label).toHaveClass('min-w-0', '[overflow-wrap:anywhere]')
 })
 
-test('long branding fits the compact header and the account form occupies the main landmark', async () => {
+test('long tenant branding stays bounded and the header stays in flow on short screens', async () => {
   renderAuthLayout()
 
   const home = await screen.findByRole('link', { name: 'Go to home' })
@@ -129,6 +134,95 @@ test('long branding fits the compact header and the account form occupies the ma
   expect(screen.getByRole('main')).toContainElement(
     screen.getByRole('region', { name: 'Account access' })
   )
+  expect(home).toHaveAttribute('href', '/')
+  const header = screen.getByRole('banner')
+  expect(header).toContainElement(home)
+  expect(header).not.toHaveClass('absolute')
+  expect(screen.getByRole('main')).toHaveClass('min-w-0')
+  expect(screen.getByRole('button', { name: 'Change language' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Toggle theme' })).toBeEnabled()
+})
+
+test('the decorative illustration leaves short phones clear and switches to a separate column on desktop', async () => {
+  const { container } = renderAuthLayout()
+  await screen.findByRole('main')
+  const illustration = container.querySelector(
+    '[data-slot="auth-illustration"]'
+  )
+  expect(illustration).toHaveAttribute('aria-hidden', 'true')
+  expect(illustration).toHaveClass(
+    'hidden',
+    '[@media(min-height:48rem)]:block',
+    'lg:block',
+    'lg:col-start-2'
+  )
+})
+
+test('provider-only sign in shows the available method without a divider or password fields', async () => {
+  queryClient.setQueryData(['status'], {
+    password_login_enabled: false,
+    oidc_enabled: true,
+    oidc_display_name: providerName,
+  })
+  renderAuthLayout(PasswordFormFixture)
+
+  expect(
+    await screen.findByRole('button', { name: `Continue with ${providerName}` })
+  ).toBeEnabled()
+  expect(screen.queryByLabelText('Password')).not.toBeInTheDocument()
+  expect(screen.queryByText('Or continue with')).not.toBeInTheDocument()
+})
+
+test('registration keeps password length guidance visible while the user types', async () => {
+  const user = userEvent.setup()
+  renderAuthLayout(SignUp)
+  const password = await screen.findByLabelText('Password')
+  await user.type(password, 'abc')
+  expect(password).toHaveAccessibleDescription(
+    expect.stringContaining('Characters needed: 5')
+  )
+})
+
+test('when email verification is required the registration code field is labelled and controls can wrap', async () => {
+  queryClient.setQueryData(['status'], { email_verification: true })
+  renderAuthLayout(SignUp)
+  const code = await screen.findByLabelText('Verification code')
+  expect(code).toHaveAttribute('autocomplete', 'one-time-code')
+  expect(screen.getByRole('button', { name: 'Send code' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Send code' })).toHaveClass(
+    'whitespace-normal'
+  )
+})
+
+test('when password and external sign in coexist, consent gates external providers and policy links appear once', async () => {
+  queryClient.setQueryData(['status'], {
+    password_login_enabled: true,
+    user_agreement_enabled: true,
+    privacy_policy_enabled: true,
+    oidc_enabled: true,
+    oidc_display_name: providerName,
+  })
+  const user = userEvent.setup()
+  renderAuthLayout(PasswordFormFixture)
+  const external = await screen.findByRole('button', {
+    name: `Continue with ${providerName}`,
+  })
+  expect(external).toBeDisabled()
+  expect(screen.getByRole('link', { name: 'User Agreement' })).toHaveAttribute(
+    'href',
+    '/user-agreement'
+  )
+  expect(screen.getByRole('link', { name: 'Privacy Policy' })).toHaveAttribute(
+    'href',
+    '/privacy-policy'
+  )
+
+  const consent = screen.getByRole('checkbox')
+  consent.focus()
+  await user.keyboard(' ')
+  expect(external).toBeEnabled()
+  await user.tab()
+  expect(screen.getByRole('link', { name: 'User Agreement' })).toHaveFocus()
 })
 
 test('password recovery links can wrap beneath translated password labels without overlap', async () => {
@@ -152,10 +246,41 @@ test('translated password reset actions wrap and grow instead of forcing a wider
   const submit = await screen.findByRole('button', { name: 'Send reset email' })
   expect(submit).toHaveClass(
     'h-auto',
-    'min-h-8',
+    'min-h-11',
     'whitespace-normal',
     '[overflow-wrap:anywhere]'
   )
+})
+
+test('backup code entry permits switching back to the authenticator without keeping an incompatible code', async () => {
+  const user = userEvent.setup()
+  renderAuthLayout(OtpForm)
+  await user.click(
+    await screen.findByRole('button', { name: 'Use backup code' })
+  )
+  const backup = screen.getByLabelText('Backup Code')
+  await user.type(backup, 'ABCD-EFGH')
+  expect(
+    screen.getByRole('button', { name: 'Verify and Sign In' })
+  ).toBeEnabled()
+  await user.click(
+    screen.getByRole('button', { name: 'Use authenticator code' })
+  )
+  expect(screen.getByLabelText('Verification Code')).toHaveValue('')
+  expect(
+    screen.getByRole('button', { name: 'Verify and Sign In' })
+  ).toBeDisabled()
+})
+
+test('a missing reset token shows an error and prevents confirmation while keeping the way back to sign in', async () => {
+  renderAuthLayout(() => <ResetPasswordConfirm email='account@example.org' />)
+  expect(await screen.findByRole('alert')).toHaveTextContent(
+    'Invalid reset link'
+  )
+  expect(
+    screen.getByRole('button', { name: 'auth.resetPasswordConfirm.confirm' })
+  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Back to login' })).toBeEnabled()
 })
 
 test('authentication keeps long forms in normal page flow and labels the form region', async () => {
@@ -167,4 +292,38 @@ test('authentication keeps long forms in normal page flow and labels the form re
   const home = screen.getByRole('link', { name: 'Go to home' })
   expect(home).not.toHaveClass('absolute')
   expect(home.closest('.min-h-svh')).toHaveClass('min-w-0')
+})
+
+test.each([
+  { configured: undefined, expected: DEFAULT_DOCS_URL },
+  {
+    configured: 'https://docs.example.test/start',
+    expected: 'https://docs.example.test/start',
+  },
+  { configured: '/guide', expected: '/guide' },
+  { configured: 'javascript:void(0)', expected: DEFAULT_DOCS_URL },
+])(
+  'authentication links to safe configured documentation ($configured)',
+  async ({ configured, expected }) => {
+    queryClient.setQueryData(['status'], { docs_link: configured })
+    renderAuthLayout()
+    const docs = await screen.findByRole('link', { name: 'Docs' })
+    expect(docs).toHaveAttribute('href', expected)
+    expect(docs).toHaveAttribute('rel', 'noopener noreferrer')
+  }
+)
+
+test('disabled support destinations remain hidden even if a custom docs link reuses their path', async () => {
+  queryClient.setQueryData(['status'], {
+    docs_link: '/pricing',
+    HeaderNavModules: JSON.stringify({
+      pricing: { enabled: true, requireAuth: true },
+      contact: false,
+    }),
+  })
+  renderAuthLayout()
+  await screen.findByRole('main')
+  expect(
+    screen.queryByRole('navigation', { name: 'Resources' })
+  ).not.toBeInTheDocument()
 })

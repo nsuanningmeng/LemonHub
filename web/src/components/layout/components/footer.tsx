@@ -230,7 +230,7 @@ export function Footer(props: FooterProps) {
           props.className
         )}
       >
-        <div className='mx-auto w-full max-w-[76rem] px-5 py-5 md:px-8'>
+        <div className='mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-8'>
           <div className='flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center'>
             <HtmlContent
               variant='embedded'
@@ -242,7 +242,7 @@ export function Footer(props: FooterProps) {
                 'text-muted-foreground flex w-full flex-wrap items-center text-xs sm:w-auto sm:justify-end',
                 isHome
                   ? 'gap-x-4 gap-y-2'
-                  : 'justify-center gap-x-3 gap-y-1 border-t pt-4 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-5'
+                  : 'justify-center gap-x-3 gap-y-1 border-t pt-4 sm:border-t-0 sm:border-s sm:pt-0 sm:ps-5'
               )}
             >
               <LegalLinks />
@@ -262,7 +262,7 @@ export function Footer(props: FooterProps) {
         props.className
       )}
     >
-      <div className='mx-auto max-w-[76rem] px-5 py-6 md:px-8 md:py-9'>
+      <div className='mx-auto max-w-7xl px-4 py-8 sm:px-6 md:py-10 lg:px-8'>
         <div className='flex flex-col justify-between gap-10 md:flex-row md:gap-16'>
           {/* Brand column */}
           <div className='min-w-0'>
@@ -273,9 +273,9 @@ export function Footer(props: FooterProps) {
               <img
                 src={displayLogo}
                 alt={displayName}
-                className='size-7 shrink-0 object-contain'
+                className='size-8 shrink-0 rounded-lg object-contain'
               />
-              <span className='min-w-0 text-base font-semibold tracking-tight [overflow-wrap:anywhere]'>
+              <span className='min-w-0 text-lg font-bold tracking-tight [overflow-wrap:anywhere]'>
                 {displayName}
               </span>
             </Link>
@@ -291,7 +291,7 @@ export function Footer(props: FooterProps) {
             <div className='grid grid-cols-2 gap-6 sm:grid-cols-3 md:gap-10'>
               {displayColumns.map((column) => (
                 <div key={column.title}>
-                  <p className='text-muted-foreground mb-3 font-mono text-xs font-medium'>
+                  <p className='text-muted-foreground mb-3 text-xs font-medium tracking-wider uppercase'>
                     {t(column.title)}
                   </p>
                   <ul className='space-y-2.5'>

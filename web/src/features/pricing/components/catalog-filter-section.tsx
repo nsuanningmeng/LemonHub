@@ -55,23 +55,23 @@ function FilterChip(props: {
       onClick={props.onClick}
       aria-pressed={props.active}
       className={cn(
-        'group inline-flex min-h-7 max-w-full items-center gap-1.5 rounded-md border px-2 py-1 text-xs font-medium transition-colors',
+        'group inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm font-medium transition-colors motion-reduce:transition-none',
         props.active
-          ? 'border-primary bg-primary text-primary-foreground'
-          : 'border-transparent text-muted-foreground hover:bg-muted hover:text-foreground'
+          ? 'border-primary/40 bg-accent text-accent-foreground'
+          : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
       )}
       title={props.option.label}
     >
       {props.option.icon && (
         <span className='shrink-0'>{props.option.icon}</span>
       )}
-      <span className='truncate'>{props.option.label}</span>
+      <span className='wrap-anywhere'>{props.option.label}</span>
       {(props.option.suffix || props.option.count != null) && (
         <span
           className={cn(
             'rounded-sm px-1 font-mono tabular-nums',
             props.active
-              ? 'bg-primary-foreground/15 text-primary-foreground'
+              ? 'bg-card text-foreground'
               : 'bg-muted text-muted-foreground'
           )}
         >
@@ -124,7 +124,7 @@ export function FilterSection(props: FilterSectionProps) {
         </span>
         <ChevronDown className='text-muted-foreground size-4 transition-transform group-data-[panel-open]:rotate-180' />
       </CollapsibleTrigger>
-      <CollapsibleContent>
+      <CollapsibleContent className='h-(--collapsible-panel-height) overflow-hidden data-ending-style:h-0 data-starting-style:h-0 motion-safe:transition-[height] motion-safe:duration-200 motion-safe:ease-out'>
         <FilterOptions {...props} />
       </CollapsibleContent>
     </Collapsible>

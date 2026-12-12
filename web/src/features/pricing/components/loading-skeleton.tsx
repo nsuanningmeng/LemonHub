@@ -31,42 +31,74 @@ export function LoadingSkeleton(props: LoadingSkeletonProps) {
   const viewMode = props.viewMode ?? VIEW_MODES.CARD
 
   return (
-    <div role='status' aria-label={t('Loading models')} aria-busy='true'>
+    <div
+      className='space-y-5'
+      role='status'
+      aria-busy='true'
+      aria-label={t('Loading models')}
+    >
+      <div className='flex flex-wrap gap-2'>
+        {['a', 'b', 'c', 'd'].map((id) => (
+          <Skeleton key={id} className='h-10 w-24 rounded-full' />
+        ))}
+      </div>
+      <Skeleton className='h-10 w-full' />
       {viewMode === VIEW_MODES.TABLE ? (
         <TableContentSkeleton />
       ) : (
-        <div className='grid grid-cols-1 gap-3 md:grid-cols-2'>
-          {['first', 'second', 'third', 'fourth'].map((key) => (
-            <div key={key} className='bg-card space-y-4 rounded-lg border p-5'>
-              <div className='flex items-center gap-3'>
-                <Skeleton className='size-9 rounded-md' />
-                <Skeleton className='h-5 w-2/5' />
-              </div>
-              <Skeleton className='h-4 w-3/5' />
-              <Skeleton className='h-6 w-4/5' />
-              <Skeleton className='h-4 w-1/3' />
-            </div>
-          ))}
-        </div>
+        <CardContentSkeleton />
       )}
+    </div>
+  )
+}
+
+function CardContentSkeleton() {
+  return (
+    <div className='grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3'>
+      {['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map((id) => (
+        <div
+          key={id}
+          className='bg-card min-w-0 space-y-5 rounded-xl border p-5'
+        >
+          <div className='flex items-center gap-3'>
+            <Skeleton className='size-9 shrink-0 rounded-full' />
+            <div className='min-w-0 flex-1 space-y-2'>
+              <Skeleton className='h-5 w-2/3' />
+              <Skeleton className='h-3 w-1/3' />
+            </div>
+          </div>
+          <Skeleton className='h-10 w-full' />
+          <Skeleton className='h-12 w-3/4' />
+          <Skeleton className='h-8 w-full' />
+        </div>
+      ))}
     </div>
   )
 }
 
 function TableContentSkeleton() {
   return (
-    <div className='bg-card overflow-hidden rounded-lg border'>
-      <div className='bg-muted h-9 border-b' />
-      {['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map((row) => (
-        <div
-          key={row}
-          className='flex h-12 items-center justify-between gap-4 border-b px-3 last:border-0'
-        >
-          <Skeleton className='h-4 w-1/3' />
-          <Skeleton className='h-4 w-1/5' />
-          <Skeleton className='h-4 w-1/6' />
-        </div>
-      ))}
+    <div className='space-y-4'>
+      <div className='bg-card divide-y rounded-xl border'>
+        {['header', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map(
+          (id) => (
+            <div
+              key={id}
+              className='grid grid-cols-[2fr_1fr_1fr] gap-4 px-4 py-5 md:grid-cols-[2fr_1fr_1fr_1fr_1fr]'
+            >
+              <Skeleton className='h-5' />
+              <Skeleton className='h-5' />
+              <Skeleton className='h-5' />
+              <Skeleton className='hidden h-5 md:block' />
+              <Skeleton className='hidden h-5 md:block' />
+            </div>
+          )
+        )}
+      </div>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <Skeleton className='h-5 w-32' />
+        <Skeleton className='h-8 w-36' />
+      </div>
     </div>
   )
 }

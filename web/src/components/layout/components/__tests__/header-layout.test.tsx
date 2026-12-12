@@ -263,6 +263,13 @@ test('mobile search keeps an accessible name while the text and keyboard hint wa
 test('the platform menu keeps internal and external destinations accessible', async () => {
   await renderHeader()
   const menu = screen.getByRole('button', { name: 'Open menu' })
+  const nav = screen.getByRole('navigation')
+  expect(
+    within(nav).getByRole('link', { name: 'Model marketplace' })
+  ).toHaveClass('hidden', '@5xl/content:inline-flex')
+  expect(
+    within(nav).getByRole('link', { name: 'Documentation' })
+  ).toHaveAttribute('rel', 'noopener noreferrer')
   await userEvent.setup().click(menu)
   const items = await screen.findByRole('menu')
   expect(
@@ -281,7 +288,9 @@ test('a sidebar group can hide its links and reopen with the keyboard', async ()
   group.focus()
   await user.keyboard('{Enter}')
   expect(group).toHaveAttribute('aria-expanded', 'false')
-  expect(screen.queryByRole('link', { name: 'Usage Logs' })).toBeNull()
+  await waitFor(() =>
+    expect(screen.queryByRole('link', { name: 'Usage Logs' })).toBeNull()
+  )
   await user.keyboard(' ')
   expect(screen.getByRole('link', { name: 'Usage Logs' })).toHaveAttribute(
     'href',

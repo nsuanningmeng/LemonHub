@@ -26,9 +26,10 @@ import { cn } from '@/lib/utils'
 
 import { ENDPOINT_TYPES, FILTER_ALL, getEndpointTypeLabels } from '../constants'
 import { parseTags } from '../lib/filters'
-import type { PricingModel, PricingVendor } from '../types'
+import type { PricingGroups, PricingModel, PricingVendor } from '../types'
 import { CatalogBillingFilter } from './catalog-billing-filter'
 import { FilterSection, type FilterOption } from './catalog-filter-section'
+import { GroupSelector } from './group-selector'
 
 export interface PricingSidebarProps {
   quotaTypeFilter: string
@@ -44,6 +45,7 @@ export interface PricingSidebarProps {
   vendors: PricingVendor[]
   groups: string[]
   groupRatios?: Record<string, number>
+  usableGroup?: PricingGroups
   tags: string[]
   models: PricingModel[]
   hasActiveFilters: boolean
@@ -56,14 +58,6 @@ function countBy(
   predicate: (model: PricingModel) => boolean
 ): number {
   return models.reduce((count, model) => count + (predicate(model) ? 1 : 0), 0)
-}
-
-function formatGroupRatio(ratio: number | undefined): string | undefined {
-  if (ratio == null) return undefined
-  const formatted = Number.isInteger(ratio)
-    ? ratio.toString()
-    : ratio.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')
-  return `x${formatted}`
 }
 
 export function PricingSidebar(props: PricingSidebarProps) {
@@ -87,18 +81,6 @@ export function PricingSidebar(props: PricingSidebarProps) {
         icon: vendor.icon ? getLobeIcon(vendor.icon, 14) : undefined,
       }))
       .filter((vendor) => vendor.count > 0),
-  ]
-
-  const groupOptions: FilterOption[] = [
-    {
-      value: FILTER_ALL,
-      label: t('All Groups'),
-    },
-    ...props.groups.map((group) => ({
-      value: group,
-      label: group,
-      suffix: formatGroupRatio(props.groupRatios?.[group]),
-    })),
   ]
 
   const tagOptions: FilterOption[] = [
@@ -151,7 +133,7 @@ export function PricingSidebar(props: PricingSidebarProps) {
           size='sm'
           onClick={props.onClearFilters}
           disabled={!props.hasActiveFilters}
-          className='h-7 gap-1.5 px-2 text-xs'
+          className='h-9 gap-1.5 px-2 text-sm'
         >
           <RotateCcw className='size-3.5' />
           {t('Reset')}
@@ -165,13 +147,20 @@ export function PricingSidebar(props: PricingSidebarProps) {
       )}
 
       <div className='space-y-1'>
-        <FilterSection
-          defaultOpen
-          title={t('Groups')}
-          value={props.groupFilter}
-          options={groupOptions}
-          onChange={props.onGroupChange}
-        />
+        {props.groups.length > 0 && (
+          <div className='border-b pb-4'>
+            <h3 className='py-2.5 text-sm font-semibold'>{t('Groups')}</h3>
+            <GroupSelector
+              compact
+              groups={props.groups}
+              models={props.models}
+              groupRatios={props.groupRatios}
+              usableGroup={props.usableGroup}
+              value={props.groupFilter}
+              onChange={props.onGroupChange}
+            />
+          </div>
+        )}
         <FilterSection
           defaultOpen
           title={t('All Vendors')}

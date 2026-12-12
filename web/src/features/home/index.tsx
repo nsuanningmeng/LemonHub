@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { HtmlContent } from '@/components/html-content'
@@ -23,18 +24,24 @@ import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
 import { RichContent } from '@/components/rich-content'
 import { useIframePreferences } from '@/hooks/use-iframe-preferences'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { isLikelyHtml } from '@/lib/content-format'
 import { useAuthStore } from '@/stores/auth-store'
 
 import '@/styles/home.css'
 
-import { Features, Hero, HowItWorks } from './components'
+import { Features, Hero, HowItWorks, ProviderStrip } from './components'
 import { useHomePageContent } from './hooks'
 
 export function Home() {
   const { t } = useTranslation()
-  const { auth } = useAuthStore()
-  const isAuthenticated = !!auth.user
+  const isAuthenticated = useAuthStore((state) => !!state.auth.user)
+  const [paused, setPaused] = useState(false)
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
+  const connection = (
+    navigator as Navigator & { connection?: { saveData?: boolean } }
+  ).connection
+  const staticProviders = reducedMotion || !!connection?.saveData
   const { content, isLoaded, isUrl } = useHomePageContent()
 
   const { iframeRef, syncPreferences } = useIframePreferences(
@@ -132,8 +139,18 @@ export function Home() {
 
   return (
     <PublicLayout showMainContainer={false}>
-      <main id='main-content' className='gateway-home'>
+      <main
+        id='main-content'
+        className='pt-16'
+        data-paused={paused}
+        data-static={staticProviders}
+      >
         <Hero isAuthenticated={isAuthenticated} />
+        <ProviderStrip
+          paused={paused}
+          stationary={staticProviders}
+          onToggle={() => setPaused((value) => !value)}
+        />
         <HowItWorks />
         <Features />
       </main>

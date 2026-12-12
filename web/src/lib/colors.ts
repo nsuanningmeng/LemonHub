@@ -123,22 +123,24 @@ export type AnnouncementType =
   | 'error'
 
 /**
- * Announcement status color mapping
+ * Shared by the announcement type picker and every announcement dot.
  */
 export const ANNOUNCEMENT_TYPE_COLORS: Record<AnnouncementType, string> = {
-  default: 'bg-neutral',
-  ongoing: 'bg-info',
-  success: 'bg-success',
-  warning: 'bg-warning',
-  error: 'bg-destructive',
+  default: 'bg-gray-500',
+  ongoing: 'bg-blue-500',
+  success: 'bg-green-500',
+  warning: 'bg-orange-500',
+  error: 'bg-red-500',
 }
 
 /**
  * Get announcement status color class
  */
 export function getAnnouncementColorClass(type?: string): string {
-  const validType = (type || 'default') as AnnouncementType
-  return ANNOUNCEMENT_TYPE_COLORS[validType] || ANNOUNCEMENT_TYPE_COLORS.default
+  if (!type || !Object.hasOwn(ANNOUNCEMENT_TYPE_COLORS, type)) {
+    return ANNOUNCEMENT_TYPE_COLORS.default
+  }
+  return ANNOUNCEMENT_TYPE_COLORS[type as AnnouncementType]
 }
 
 /**

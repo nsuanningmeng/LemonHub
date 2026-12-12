@@ -92,7 +92,10 @@ test.each([false, true])(
     )
     const main = screen.getByRole('main')
     expect(main).toHaveClass('overflow-y-auto')
-    expect(screen.getByRole('article').parentElement).toHaveClass('shrink-0')
+    expect(screen.getByRole('article').parentElement).toHaveClass(
+      'shrink-0',
+      '[@media(max-height:30rem)]:pb-1!'
+    )
     expect(screen.getByRole('article').parentElement).not.toHaveClass(
       'overflow-hidden',
       'flex-1'
@@ -102,3 +105,19 @@ test.each([false, true])(
     )
   }
 )
+
+test('long page names wrap and the main work area accepts skip navigation', () => {
+  const title = 'API key usage and administration for a long workspace name'
+  render(
+    <SectionPageLayout>
+      <SectionPageLayout.Title>{title}</SectionPageLayout.Title>
+      <SectionPageLayout.Content>Usage</SectionPageLayout.Content>
+    </SectionPageLayout>
+  )
+  expect(screen.getByRole('heading', { name: title, level: 1 })).toHaveClass(
+    'wrap-anywhere'
+  )
+  expect(screen.getByRole('main')).toHaveAttribute('id', 'content')
+  screen.getByRole('main').focus()
+  expect(screen.getByRole('main')).toHaveFocus()
+})

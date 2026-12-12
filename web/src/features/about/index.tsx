@@ -27,27 +27,32 @@ import {
   DocumentTitle,
 } from '@/features/public-documents/document-layout'
 import { useIframePreferences } from '@/hooks/use-iframe-preferences'
+import { useSystemConfig } from '@/hooks/use-system-config'
 import { isHttpUrl, isLikelyHtml } from '@/lib/content-format'
 
 import { getAboutContent } from './api'
 
 function EmptyAboutState() {
   const { t } = useTranslation()
+  const { systemName, logo } = useSystemConfig()
   const currentYear = new Date().getFullYear()
 
   return (
     <DocumentLayout>
       <DocumentTitle>{t('About')}</DocumentTitle>
       <div className='space-y-3'>
-        <h2 className='text-xl font-semibold'>{t('Project information')}</h2>
+        <img className='size-16 object-contain' src={logo} alt='' />
+        <h2 className='text-3xl font-semibold wrap-anywhere'>{systemName}</h2>
         <p className='text-muted-foreground max-w-prose leading-relaxed'>
-          {t('This site runs on New API, an open-source API gateway.')}
+          {t(
+            'Compare model prices, connect with one API key, and track usage and costs in one place.'
+          )}
         </p>
       </div>
       <div className='text-muted-foreground [&_a]:decoration-border mt-10 space-y-3 border-t pt-6 text-sm leading-relaxed [overflow-wrap:anywhere] [&_a]:underline [&_a]:underline-offset-4 hover:[&_a]:decoration-current'>
         <p>
           <a
-            href='https://github.com/QuantumNous/new-api'
+            href='https://github.com/nsuanningmeng/LemonHub'
             target='_blank'
             rel='noopener noreferrer'
             className='text-primary hover:underline'

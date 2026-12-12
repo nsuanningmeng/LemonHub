@@ -63,13 +63,17 @@ test('a configured tenant sees its own hero copy, endpoint and documentation alo
   )
   expect(screen.getByText('Research tenant')).toBeVisible()
   expect(screen.getByText('https://models.example.test/v1')).toBeVisible()
-  expect(screen.getByRole('link', { name: 'Go to Dashboard' })).toHaveAttribute(
+  expect(screen.getByRole('link', { name: 'Console' })).toHaveAttribute(
     'href',
     '/dashboard'
   )
   expect(screen.getByRole('link', { name: 'Docs' })).toHaveAttribute(
     'href',
     '/guide'
+  )
+  expect(screen.getByRole('link', { name: 'Docs' })).not.toHaveAttribute(
+    'target',
+    '_blank'
   )
   client.clear()
 })

@@ -49,7 +49,7 @@ test('an unbroken model identifier wraps while its copy action remains reachable
           enable_groups: ['default'],
         }}
         groupRatio={{ default: 1 }}
-        usableGroup={{ default: { desc: 'Default', ratio: 1 } }}
+        usableGroup={{ default: 'Primary inference pool' }}
         endpointMap={{}}
         autoGroups={[]}
         priceRate={1}
@@ -66,6 +66,7 @@ test('an unbroken model identifier wraps while its copy action remains reachable
   expect(screen.getByRole('button', { name: 'Copy model name' })).toHaveClass(
     'shrink-0'
   )
+  expect(screen.getByText('Primary inference pool')).toBeVisible()
   client.clear()
 })
 

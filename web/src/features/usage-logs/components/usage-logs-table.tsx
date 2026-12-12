@@ -75,7 +75,7 @@ interface UsageLogsTableProps {
 
 export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
   const { t } = useTranslation()
-  const { isAdminView: isAdmin } = useLogsViewScope()
+  const { isAdminView: isAdmin, viewerId } = useLogsViewScope()
   const isMobile = useMediaQuery('(max-width: 640px)')
   const searchParams = route.useSearch()
 
@@ -122,6 +122,7 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       'logs',
       logCategory,
       isAdmin,
+      viewerId,
       pagination.pageIndex + 1,
       pagination.pageSize,
       columnFilters,
@@ -146,10 +147,12 @@ export function UsageLogsTable({ logCategory }: UsageLogsTableProps) {
       return result.data || DEFAULT_LOGS_DATA
     },
     placeholderData: (previousData, previousQuery) => {
-      if (previousQuery?.queryKey[1] === logCategory) {
-        return previousData
-      }
-      return undefined
+      const [, category, admin, account] = previousQuery?.queryKey ?? []
+      return category === logCategory &&
+        admin === isAdmin &&
+        account === viewerId
+        ? previousData
+        : undefined
     },
   })
 

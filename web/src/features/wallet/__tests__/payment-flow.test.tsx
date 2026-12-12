@@ -24,7 +24,9 @@ import {
   RouterProvider,
 } from '@tanstack/react-router'
 import {
+  act,
   cleanup,
+  fireEvent,
   render,
   screen,
   waitFor,
@@ -261,8 +263,16 @@ test('order history is available from the wallet toolbar while absent subscripti
       screen.queryByRole('region', { name: 'Subscription Plans' })
     ).not.toBeInTheDocument()
   )
+  await user.click(screen.getByRole('button', { name: /^100 Pay/ }))
   await user.click(screen.getByRole('button', { name: 'Order History' }))
   expect(await screen.findByRole('dialog')).toBeVisible()
+  await user.keyboard('{Escape}')
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(screen.getByRole('spinbutton', { name: 'Custom Amount' })).toHaveValue(
+    100
+  )
 })
 
 test('disabled Epay methods do not appear or receive quotes when Stripe remains enabled', async () => {
@@ -471,4 +481,58 @@ test('keyboard preset selection and custom entry expose the active amount', asyn
   await user.clear(amount)
   await user.type(amount, '20')
   expect(preset).toHaveAttribute('aria-pressed', 'false')
+})
+
+test('an invalid custom amount discards the preset and cannot reopen confirmation from a late quote', async () => {
+  const post = vi.spyOn(api, 'post').mockResolvedValue({
+    data: { message: 'success', data: '100.00' },
+  })
+  const user = userEvent.setup()
+  await renderWallet()
+  const input = screen.getByRole('spinbutton', { name: 'Custom Amount' })
+  const preset = screen.getByRole('button', { name: /^100 Pay/ })
+  const quote = screen.getByText('Amount to pay:').closest('[role="status"]')
+  await user.click(preset)
+  expect(quote).toHaveTextContent('100')
+
+  let finishQuote!: () => void
+  const pending = new Promise<{ data: { message: string; data: string } }>(
+    (resolve) => {
+      finishQuote = () =>
+        resolve({ data: { message: 'success', data: '100.00' } })
+    }
+  )
+  post.mockReturnValueOnce(pending)
+  await user.click(screen.getByRole('button', { name: 'Alipay' }))
+  expect(quote).toHaveAttribute('aria-busy', 'true')
+  post.mockClear()
+
+  // A paste replaces the old value in a single event, with no prior clear.
+  fireEvent.change(input, { target: { value: '-25' } })
+  await act(async () => {
+    finishQuote()
+    await pending
+  })
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(preset).toHaveAttribute('aria-pressed', 'false')
+  expect(input).toHaveValue(-25)
+  expect(input).toHaveAttribute('aria-invalid', 'true')
+  expect(quote).toHaveAttribute('aria-busy', 'false')
+  expect(quote).toHaveTextContent('—')
+  expect(screen.getByRole('button', { name: /^Alipay/ })).toBeDisabled()
+
+  for (const value of ['1.5', '1e2', '', '0']) {
+    fireEvent.change(input, { target: { value } })
+    expect(screen.getByRole('button', { name: /^Alipay/ })).toBeDisabled()
+  }
+  expect(post).not.toHaveBeenCalled()
+
+  post.mockResolvedValue({ data: { message: 'success', data: '125.00' } })
+  fireEvent.change(input, { target: { value: '125' } })
+  await waitFor(() => expect(quote).toHaveTextContent('125'))
+  expect(screen.getByRole('button', { name: 'Alipay' })).toBeEnabled()
+  expect(input).not.toHaveAttribute('aria-invalid', 'true')
+  expect(post.mock.calls.every(([url]) => url === '/api/user/amount')).toBe(
+    true
+  )
 })

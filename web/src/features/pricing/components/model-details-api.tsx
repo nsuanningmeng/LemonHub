@@ -502,13 +502,17 @@ function CodeSamplesSection(props: {
 
       <div className='flex flex-wrap items-center gap-2'>
         {endpoints.length > 1 && (
-          <Tabs value={endpointType} onValueChange={setEndpointType}>
-            <TabsList className='bg-muted/40 h-8 p-0.5'>
+          <Tabs
+            value={endpointType}
+            onValueChange={setEndpointType}
+            className='max-w-full min-w-0'
+          >
+            <TabsList className='bg-muted max-w-full flex-wrap justify-start gap-1 p-1 group-data-horizontal/tabs:h-auto'>
               {endpoints.map((ep) => (
                 <TabsTrigger
                   key={ep.type}
                   value={ep.type}
-                  className='h-7 px-2.5 text-xs'
+                  className='h-auto min-h-9 max-w-full flex-auto px-2.5 text-xs wrap-anywhere whitespace-normal'
                 >
                   {ep.type}
                 </TabsTrigger>
@@ -520,11 +524,15 @@ function CodeSamplesSection(props: {
         <Tabs
           value={lang}
           onValueChange={(v) => setLang(v as Lang)}
-          className='ml-auto'
+          className='max-w-full min-w-0 sm:ml-auto'
         >
-          <TabsList className='bg-muted/40 h-8 p-0.5'>
+          <TabsList className='bg-muted max-w-full flex-wrap justify-start gap-1 p-1 group-data-horizontal/tabs:h-auto'>
             {(Object.keys(LANG_LABELS) as Lang[]).map((l) => (
-              <TabsTrigger key={l} value={l} className='h-7 px-2.5 text-xs'>
+              <TabsTrigger
+                key={l}
+                value={l}
+                className='h-auto min-h-9 max-w-full flex-auto px-2.5 text-xs wrap-anywhere whitespace-normal'
+              >
                 {LANG_LABELS[l]}
               </TabsTrigger>
             ))}

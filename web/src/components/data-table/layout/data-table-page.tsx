@@ -337,13 +337,13 @@ export function DataTablePage<TData>(props: DataTablePageProps<TData>) {
       <VStack
         gap={0}
         className={cn(
-          'isolate min-w-0 overflow-hidden',
-          fixedHeight ? 'h-full min-h-0' : 'shrink-0',
+          'isolate min-w-0',
+          fixedHeight ? 'h-full min-h-0 overflow-y-auto' : 'shrink-0',
           props.className
         )}
       >
         {toolbarNode != null && (
-          <header className='shrink-0 pb-4'>{toolbarNode}</header>
+          <header className='shrink-0 pb-2.5 sm:pb-4'>{toolbarNode}</header>
         )}
         {hasError && (
           <section
@@ -450,7 +450,7 @@ function renderMobile<TData>(
           getColumnClassName={props.getColumnClassName}
           pinnedColumns={props.pinnedColumns}
           containerClassName={cn(
-            'rounded-none border-0 transition-opacity duration-150',
+            'motion-safe:transition-opacity motion-safe:duration-150',
             isFetchingOnly && 'pointer-events-none opacity-60',
             props.tableClassName
           )}
@@ -491,7 +491,10 @@ function renderMobile<TData>(
   }
 
   return (
-    <div className='min-w-0' aria-busy={props.isLoading || props.isFetching}>
+    <div
+      className='motion-safe:animate-in motion-safe:fade-in min-w-0 motion-safe:duration-200'
+      aria-busy={props.isLoading || props.isFetching}
+    >
       {mobileContent}
     </div>
   )
@@ -514,8 +517,8 @@ function renderDesktop<TData>(
     return (
       <div
         className={cn(
-          fixedHeight && 'min-h-0 flex-1 overflow-y-auto',
-          'transition-opacity duration-150',
+          fixedHeight && 'min-h-28 flex-1 overflow-y-auto',
+          'motion-safe:animate-in motion-safe:fade-in motion-safe:transition-opacity motion-safe:duration-150',
           isFetchingOnly && 'pointer-events-none opacity-60'
         )}
       >
@@ -558,8 +561,8 @@ function renderDesktop<TData>(
       pinnedColumns={props.pinnedColumns}
       containerProps={{ 'aria-busy': props.isLoading || props.isFetching }}
       containerClassName={cn(
-        fixedHeight && 'min-h-0 flex-1',
-        'rounded-none border-0 transition-opacity duration-150',
+        fixedHeight && 'min-h-28 flex-1',
+        'motion-safe:transition-opacity motion-safe:duration-150',
         isFetchingOnly && 'pointer-events-none opacity-60',
         props.tableClassName
       )}

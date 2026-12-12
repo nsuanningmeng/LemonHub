@@ -272,7 +272,8 @@ export function SubscriptionPlansCard({
       <TitledCard
         title={t('Subscription Plans')}
         icon={<Crown className='h-4 w-4' />}
-        iconTone='warning'
+        iconClassName='text-primary bg-transparent'
+        headerClassName='border-b-0 !pb-1 sm:!pb-1'
         disableHoverEffect
         contentClassName='space-y-3'
       >
@@ -296,12 +297,13 @@ export function SubscriptionPlansCard({
         title={t('Subscription Plans')}
         description={t('Subscribe to a plan for model access')}
         icon={<Crown className='h-4 w-4' />}
-        iconTone='warning'
+        iconClassName='text-primary bg-transparent'
+        headerClassName='border-b-0 !pb-1 sm:!pb-1'
         disableHoverEffect
         contentClassName='space-y-4 sm:space-y-5'
       >
         {/* My subscriptions & billing preference */}
-        <div className='bg-muted/35 rounded-md p-3 sm:p-4'>
+        <div className='bg-muted/60 rounded-lg p-3 sm:p-4'>
           <div className='flex flex-wrap items-center justify-between gap-2.5 sm:gap-3'>
             <div className='flex min-w-0 flex-wrap items-center gap-2'>
               <span className='text-sm font-medium'>
@@ -335,7 +337,7 @@ export function SubscriptionPlansCard({
                 )}
               </span>
             </div>
-            <div className='flex w-full items-center gap-2 sm:w-auto'>
+            <div className='flex w-full max-w-full min-w-0 items-center gap-2 sm:w-auto'>
               <Select
                 items={[
                   {
@@ -368,7 +370,10 @@ export function SubscriptionPlansCard({
                 value={billingPreference}
                 onValueChange={(v) => v !== null && handlePreferenceChange(v)}
               >
-                <SelectTrigger className='h-8 flex-1 text-xs sm:w-[140px] sm:flex-none'>
+                <SelectTrigger
+                  aria-label={t('Billing')}
+                  className='min-h-9 min-w-0 flex-1 text-xs sm:w-auto'
+                >
                   <SelectValue>
                     {getBillingPreferenceLabel(billingPreference, t)}
                   </SelectValue>
@@ -401,12 +406,13 @@ export function SubscriptionPlansCard({
               <Button
                 variant='ghost'
                 size='icon'
-                className='h-8 w-8'
+                className='size-9 shrink-0'
+                aria-label={t('Refresh')}
                 onClick={handleRefresh}
                 disabled={refreshing}
               >
                 <RefreshCw
-                  className={`h-3.5 w-3.5 ${refreshing ? 'animate-spin' : ''}`}
+                  className={`h-3.5 w-3.5 ${refreshing ? 'motion-safe:animate-spin' : ''}`}
                 />
               </Button>
             </div>
@@ -481,10 +487,10 @@ export function SubscriptionPlansCard({
                   return (
                     <div
                       key={subscription?.id}
-                      className='bg-background rounded-md border p-3 text-xs'
+                      className='bg-card rounded-lg border p-3 text-xs wrap-anywhere'
                     >
-                      <div className='flex items-center justify-between'>
-                        <div className='flex items-center gap-2'>
+                      <div className='flex flex-wrap items-center justify-between gap-2'>
+                        <div className='flex min-w-0 flex-wrap items-center gap-2'>
                           <span className='font-medium'>
                             {planTitle
                               ? `${planTitle} · ${t('Subscription')} #${subscription?.id}`
@@ -590,12 +596,12 @@ export function SubscriptionPlansCard({
                   key={plan.id}
                   data-card-hover='false'
                   className={cn(
-                    'gap-0 rounded-md py-0',
+                    'gap-0 rounded-lg py-0',
                     isPopular && 'border-primary/70'
                   )}
                 >
                   <CardContent className='flex h-full flex-col p-3.5 sm:p-4'>
-                    <div className='mb-2 flex items-start justify-between gap-3'>
+                    <div className='mb-2 flex flex-wrap items-start justify-between gap-2'>
                       <div className='min-w-0'>
                         <h4 className='font-semibold wrap-anywhere'>
                           {plan.title || t('Subscription Plans')}
@@ -641,7 +647,11 @@ export function SubscriptionPlansCard({
                     {reached ? (
                       <Tooltip>
                         <TooltipTrigger render={<div />}>
-                          <Button variant='outline' className='w-full' disabled>
+                          <Button
+                            variant='outline'
+                            className='h-auto min-h-10 w-full whitespace-normal'
+                            disabled
+                          >
                             {t('Limit Reached')}
                           </Button>
                         </TooltipTrigger>
@@ -652,7 +662,7 @@ export function SubscriptionPlansCard({
                     ) : (
                       <Button
                         variant='outline'
-                        className='w-full'
+                        className='h-auto min-h-10 w-full whitespace-normal'
                         onClick={() => {
                           setSelectedPlan(p)
                           setPurchaseOpen(true)

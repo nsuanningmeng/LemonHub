@@ -25,7 +25,6 @@ import {
   AccordionItem,
   AccordionTrigger,
 } from '@/components/ui/accordion'
-import { IconBadge } from '@/components/ui/icon-badge'
 import { Markdown } from '@/components/ui/markdown'
 import { useFAQ } from '@/features/dashboard/hooks/use-status-data'
 import type { FAQItem } from '@/features/dashboard/types'
@@ -38,12 +37,9 @@ export function FAQPanel() {
 
   return (
     <PanelWrapper
-      headerTone='violet'
       title={
         <span className='flex items-center gap-2'>
-          <IconBadge tone='chart-4' size='sm'>
-            <HelpCircle />
-          </IconBadge>
+          <HelpCircle className='text-primary size-4 shrink-0' aria-hidden />
           {t('FAQ')}
         </span>
       }
@@ -59,12 +55,12 @@ export function FAQPanel() {
           return (
             <AccordionItem key={key} value={value} className='border-border/60'>
               <AccordionTrigger className='text-start hover:no-underline'>
-                <Markdown className='text-sm leading-relaxed font-semibold'>
+                <Markdown className='min-w-0 text-sm leading-relaxed font-semibold wrap-anywhere'>
                   {item.question}
                 </Markdown>
               </AccordionTrigger>
               <AccordionContent>
-                <Markdown className='text-muted-foreground text-sm'>
+                <Markdown className='text-muted-foreground text-sm wrap-anywhere'>
                   {item.answer}
                 </Markdown>
               </AccordionContent>

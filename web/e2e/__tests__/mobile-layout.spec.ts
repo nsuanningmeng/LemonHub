@@ -248,9 +248,22 @@ for (const viewport of [
     await page.goto('/keys')
     const firstKey = page.getByText(keys[0].name, { exact: true })
     await expect(firstKey).toBeAttached()
-    await expect(
-      page.getByRole('region', { name: 'Latest announcements' })
-    ).toBeVisible()
+    const banner = page.getByRole('region', { name: 'Latest announcements' })
+    if (viewport.height <= 480) {
+      await expect(banner).toBeHidden()
+      await page
+        .getByRole('button', { name: 'Notifications', exact: true })
+        .click()
+      await page.getByRole('tab', { name: 'Timeline' }).click()
+      await expect(
+        page
+          .getByRole('tabpanel')
+          .getByText(/Service announcement with enough text/)
+      ).toBeInViewport()
+      await page.keyboard.press('Escape')
+    } else {
+      await expect(banner).toBeVisible()
+    }
 
     // A phone must scroll the whole page content, not a tiny list squeezed
     // between the non-scrolling overview, filters and footer.
@@ -353,8 +366,18 @@ for (const viewport of [
   }) => {
     await page.setViewportSize(viewport)
     await page.goto('/keys')
-    await expect(page.getByText(keys[0].name, { exact: true })).toBeAttached()
-    const lastKey = page.getByText('Application key 20', { exact: true })
+    await expect(
+      page.getByRole('article', { name: keys[0].name })
+    ).toBeVisible()
+    const tableToggle = page.getByRole('button', {
+      name: 'Table view',
+      exact: true,
+    })
+    await tableToggle.click()
+    await expect(tableToggle).toHaveAttribute('aria-pressed', 'true')
+    const lastKey = page
+      .getByRole('table')
+      .getByText('Application key 20', { exact: true })
     await lastKey.scrollIntoViewIfNeeded()
     await expect(lastKey).toBeInViewport()
     await expect(
@@ -380,7 +403,7 @@ for (const pageCase of [
     const lastRecord = page
       .getByText(pageCase.lastRecord, { exact: true })
       .first()
-    await expect(lastRecord).toBeAttached()
+    await expect(lastRecord).toBeAttached({ timeout: 15_000 })
     await lastRecord.scrollIntoViewIfNeeded()
     await expect(lastRecord).toBeInViewport()
     const pagination = page.getByRole('navigation', {

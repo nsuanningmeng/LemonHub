@@ -77,42 +77,59 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
   const serverUrl = props.serverUrl ?? window.location.origin
   const baseUrl = `${serverUrl}/v1`
   return (
-    <section className='gateway-examples' aria-label={t('API examples')}>
-      <div className='gateway-connection'>
-        <div className='gateway-address'>
-          <span>{t('Base URL')}</span>
-          <div>
-            <code>{baseUrl}</code>
-            <CopyButton value={baseUrl} aria-label={t('Copy URL')} />
-          </div>
-        </div>
-        <label className='gateway-model-input'>
-          <span>{t('Model name')}</span>
-          <Input
-            value={model}
-            onChange={(event) => setModel(event.target.value)}
-            placeholder='your-model'
-            spellCheck={false}
-            autoComplete='off'
-          />
-        </label>
-      </div>
-      <Tabs defaultValue='Chat'>
-        <TabsList aria-label={t('API examples')} variant='line'>
+    <section
+      aria-label={t('API examples')}
+      className='min-w-0 overflow-hidden rounded-2xl bg-[#122d24] text-[#f6f8f4]'
+    >
+      <Tabs defaultValue='Chat' className='min-w-0 gap-0'>
+        <TabsList
+          aria-label={t('API examples')}
+          variant='line'
+          className='w-full max-w-full justify-start gap-0 overflow-x-auto border-b border-white/15 px-2 py-0 group-data-horizontal/tabs:h-14 sm:px-4'
+        >
           {EXAMPLES.map((item) => (
-            <TabsTrigger key={item.name} value={item.name}>
+            <TabsTrigger
+              key={item.name}
+              value={item.name}
+              className='h-full flex-none rounded-none px-2 text-[13px] text-white/75 after:inset-x-2 after:bg-(--citrus) group-data-[variant=line]/tabs-list:after:bottom-0 hover:text-white focus-visible:-outline-offset-4 data-active:text-(--citrus) sm:px-4 sm:text-sm dark:text-white/75 dark:hover:text-white dark:data-active:text-(--citrus)'
+            >
               {item.name === 'Chat' ? t('Chat') : item.name}
             </TabsTrigger>
           ))}
         </TabsList>
+        <div className='flex flex-wrap items-center gap-2 px-4 pt-4 sm:px-7'>
+          <label className='flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-2 text-sm text-white/80'>
+            {t('Model name')}
+            <Input
+              className='min-w-0 flex-1 basis-28 border-white/30 bg-white/5 font-mono text-white placeholder:text-white/65 focus-visible:border-(--citrus) focus-visible:ring-(--citrus)/50 dark:bg-white/5'
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+              placeholder='your-model'
+              spellCheck={false}
+              autoComplete='off'
+            />
+          </label>
+          <CopyButton
+            value={baseUrl}
+            aria-label={t('Copy URL')}
+            tooltip={baseUrl}
+            size='sm'
+            className='h-9 gap-2 text-white/80 hover:bg-white/10 hover:text-white'
+          >
+            {t('Base URL')}
+          </CopyButton>
+        </div>
         {EXAMPLES.map((item) => {
           const path = item.path.replace(
             '{model}',
             encodeURIComponent(modelName)
           )
-          const body = JSON.stringify(item.body(modelName), null, 2)
+          const fields = Object.entries(item.body(modelName)).map(
+            ([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`
+          )
+          const body = `{\n    ${fields.join(',\n    ')}\n  }`
           const command = [
-            `curl -X POST ${shellLiteral(serverUrl + path)}`,
+            `curl --globoff -X POST ${shellLiteral(serverUrl + path)}`,
             ...item.headers.map((header) => `  -H "${header}"`),
             '  -H "Content-Type: application/json"',
             `  -d ${shellLiteral(body)}`,
@@ -121,15 +138,16 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
             ? JSON.stringify(item.response, null, 2)
             : command
           return (
-            <TabsContent value={item.name} key={item.name}>
-              <div className='gateway-endpoint'>
-                <span>POST</span>
-                <code>{path}</code>
-              </div>
-              <div className='gateway-sample-toolbar'>
-                <div className='gateway-sample-views'>
+            <TabsContent
+              value={item.name}
+              key={item.name}
+              className='min-w-0 px-4 pt-2 pb-6 sm:px-7'
+            >
+              <div className='flex flex-wrap items-center justify-between gap-1'>
+                <div className='flex flex-wrap gap-1 text-sm text-white/75'>
                   <button
                     type='button'
+                    className='flex min-h-9 items-center gap-1.5 rounded-md px-1.5 hover:text-white focus-visible:outline-2 aria-pressed:text-(--citrus)'
                     aria-pressed={!response}
                     onClick={() => setResponse(false)}
                   >
@@ -138,6 +156,7 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
                   </button>
                   <button
                     type='button'
+                    className='flex min-h-9 items-center gap-1.5 rounded-md px-1.5 hover:text-white focus-visible:outline-2 aria-pressed:text-(--citrus)'
                     aria-pressed={response}
                     onClick={() => setResponse(true)}
                   >
@@ -145,13 +164,27 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
                     {t('Response')}
                   </button>
                 </div>
-                <CopyButton value={content} aria-label={t('Copy code')} />
+                <CopyButton
+                  value={content}
+                  aria-label={t('Copy code')}
+                  className='size-9 hover:bg-white/10 hover:text-white'
+                />
               </div>
               <pre
                 tabIndex={0}
+                className='mt-2 min-h-52 overflow-auto rounded-md font-mono text-[13px] leading-6 wrap-anywhere whitespace-pre-wrap focus-visible:outline-2 sm:text-sm'
                 aria-label={response ? t('Response') : t('Request')}
               >
-                <code>{content}</code>
+                <code>
+                  {response ? (
+                    content
+                  ) : (
+                    <>
+                      <span className='text-(--citrus)'>curl</span>
+                      {content.slice(4)}
+                    </>
+                  )}
+                </code>
               </pre>
             </TabsContent>
           )

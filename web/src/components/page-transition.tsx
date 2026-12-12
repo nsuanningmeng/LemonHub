@@ -21,6 +21,7 @@ import { motion, useReducedMotion, type Variants } from 'motion/react'
 import type { ReactNode } from 'react'
 
 import {
+  supportsRouteTransitions,
   CARD_ITEM_VARIANTS,
   CARD_STAGGER_VARIANTS,
   MOTION_TRANSITION,
@@ -39,7 +40,7 @@ interface PageTransitionProps {
 export function PageTransition(props: PageTransitionProps) {
   const shouldReduce = useReducedMotion()
 
-  if (shouldReduce) {
+  if (shouldReduce || supportsRouteTransitions) {
     return <div className={props.className}>{props.children}</div>
   }
 
@@ -65,9 +66,12 @@ export function AnimatedOutlet() {
     select: (s) => s.matches.at(-1)?.routeId ?? s.location.pathname,
   })
 
-  if (shouldReduce) {
+  if (shouldReduce || supportsRouteTransitions) {
     return (
-      <div data-slot='workspace-page' className='flex min-h-0 flex-1 flex-col'>
+      <div
+        data-slot='workspace-page'
+        className='flex min-h-0 min-w-0 flex-1 flex-col'
+      >
         <Outlet />
       </div>
     )
@@ -79,8 +83,8 @@ export function AnimatedOutlet() {
       data-slot='workspace-page'
       initial={MOTION_VARIANTS.pageEnter.initial}
       animate={MOTION_VARIANTS.pageEnter.animate}
-      transition={MOTION_TRANSITION.fast}
-      className='flex min-h-0 flex-1 flex-col'
+      transition={MOTION_TRANSITION.default}
+      className='flex min-h-0 min-w-0 flex-1 flex-col'
     >
       <Outlet />
     </motion.div>

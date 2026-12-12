@@ -145,8 +145,8 @@ test('a long delete confirmation stays readable and cancellable on a narrow phon
 }) => {
   await page.goto('/keys')
   await page
+    .getByRole('article', { name: token.name.trim(), exact: true })
     .getByRole('button', { name: 'Open menu', exact: true })
-    .last()
     .click()
   await page.getByRole('menuitem', { name: 'Delete', exact: true }).click()
   await page.setViewportSize({ width: 320, height: 400 })

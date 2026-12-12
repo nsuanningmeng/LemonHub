@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { ChevronLeft, ChevronRight } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
@@ -41,6 +41,7 @@ export interface ModelCardGridProps {
 
 export function ModelCardGrid(props: ModelCardGridProps) {
   const { t } = useTranslation()
+  const gridRef = useRef<HTMLDivElement>(null)
   const [page, setPage] = useState(1)
   const pageSize = DEFAULT_PRICING_PAGE_SIZE
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
@@ -50,6 +51,11 @@ export function ModelCardGrid(props: ModelCardGridProps) {
   useEffect(() => {
     setPage(1)
   }, [props.models, props.selectedGroup])
+
+  const changePage = (nextPage: number) => {
+    setPage(nextPage)
+    gridRef.current?.scrollIntoView({ block: 'start' })
+  }
 
   const perfQuery = useQuery({
     queryKey: ['perf-metrics-summary', 24],
@@ -77,8 +83,11 @@ export function ModelCardGrid(props: ModelCardGridProps) {
   }
 
   return (
-    <div className='space-y-4 sm:space-y-5'>
-      <div className='grid grid-cols-1 gap-3 md:grid-cols-2'>
+    <div ref={gridRef} className='scroll-mt-20 space-y-4 sm:space-y-5'>
+      <div
+        key={currentPage}
+        className='motion-safe:animate-in motion-safe:fade-in grid grid-cols-1 gap-4 motion-safe:duration-200 md:grid-cols-2 xl:grid-cols-3'
+      >
         {pagedModels.map((model) => (
           <ModelCard
             key={model.id ?? model.model_name}
@@ -96,21 +105,21 @@ export function ModelCardGrid(props: ModelCardGridProps) {
       </div>
 
       {totalPages > 1 && (
-        <div className='text-muted-foreground flex flex-col items-center justify-between gap-3 border-t px-4 py-3 text-sm sm:flex-row'>
+        <div className='text-muted-foreground flex flex-col items-center justify-between gap-3 border-t py-3 text-sm sm:flex-row'>
           <p className='text-muted-foreground'>
             {t('Page {{current}} of {{total}}', {
               current: currentPage,
               total: totalPages,
             })}
           </p>
-          <div className='flex items-center gap-2'>
+          <div className='flex flex-wrap items-center justify-center gap-2'>
             <Button
               type='button'
               variant='outline'
               size='sm'
-              onClick={() => setPage((current) => Math.max(1, current - 1))}
+              onClick={() => changePage(currentPage - 1)}
               disabled={currentPage <= 1}
-              className='gap-1.5'
+              className='h-10 gap-1.5'
             >
               <ChevronLeft className='size-4' />
               {t('Previous page')}
@@ -119,11 +128,9 @@ export function ModelCardGrid(props: ModelCardGridProps) {
               type='button'
               variant='outline'
               size='sm'
-              onClick={() =>
-                setPage((current) => Math.min(totalPages, current + 1))
-              }
+              onClick={() => changePage(currentPage + 1)}
               disabled={currentPage >= totalPages}
-              className='gap-1.5'
+              className='h-10 gap-1.5'
             >
               {t('Next page')}
               <ChevronRight className='size-4' />

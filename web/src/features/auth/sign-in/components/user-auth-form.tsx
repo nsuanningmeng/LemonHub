@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { Link } from '@tanstack/react-router'
 import axios from 'axios'
-import { Loader2, LogIn, KeyRound } from 'lucide-react'
+import { ArrowRight, Loader2, KeyRound } from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -313,69 +313,20 @@ export function UserAuthForm({
     return (
       <p
         role='status'
-        className='surface-peach rounded-xl p-4 text-sm leading-relaxed'
+        className='bg-muted rounded-xl p-4 text-sm leading-relaxed'
       >
         {t('Sign-in is currently unavailable. Please contact support.')}
       </p>
     )
   }
 
-  const alternativeLoginMethods = (
-    <>
-      {passkeyLoginEnabled && (
-        <div className='mt-2 space-y-1'>
-          <Button
-            type='button'
-            variant='outline'
-            disabled={passkeyButtonDisabled}
-            onClick={handlePasskeyLogin}
-            className='h-11 w-full justify-center gap-2 rounded-lg'
-          >
-            {isPasskeyLoading ? (
-              <Loader2 className='h-4 w-4 animate-spin' />
-            ) : (
-              <KeyRound className='h-4 w-4' />
-            )}
-            {t('Sign in with Passkey')}
-          </Button>
-          {!passkeySupported && (
-            <p className='text-muted-foreground text-xs'>
-              {t('Passkey is not supported on this device.')}
-            </p>
-          )}
-        </div>
-      )}
-
-      {/* OAuth Providers */}
-      <OAuthProviders
-        status={status}
-        redirectTo={redirectTo}
-        disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
-        onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
-        isWeChatLoading={isWeChatSubmitting}
-      />
-    </>
-  )
-
-  const legalConsent = (
-    <LegalConsent
-      status={status}
-      checked={agreedToLegal}
-      onCheckedChange={setAgreedToLegal}
-      className='mt-1'
-    />
-  )
-
   return (
     <Form {...form}>
       <form
         onSubmit={form.handleSubmit(onSubmit)}
-        className={cn('grid gap-4', className)}
+        className={cn('grid grid-cols-1 gap-5', className)}
         {...props}
       >
-        {hasAlternativeLogin && legalConsent}
-        {hasAlternativeLogin && alternativeLoginMethods}
-
         {passwordLoginEnabled && (
           <>
             {/* Username Field */}
@@ -387,7 +338,9 @@ export function UserAuthForm({
                   <FormLabel>{t('Username or Email')}</FormLabel>
                   <FormControl>
                     <Input
-                      placeholder={t('Enter your username or email')}
+                      autoComplete='username'
+                      className='h-11'
+                      placeholder={t('name@example.com')}
                       {...field}
                     />
                   </FormControl>
@@ -406,13 +359,15 @@ export function UserAuthForm({
                     <FormLabel>{t('Password')}</FormLabel>
                     <Link
                       to='/forgot-password'
-                      className='text-muted-foreground text-sm font-medium hover:opacity-75'
+                      className='text-primary text-sm font-medium underline-offset-4 hover:underline'
                     >
                       {t('Forgot password?')}
                     </Link>
                   </div>
                   <FormControl>
                     <PasswordInput
+                      autoComplete='current-password'
+                      className='[&_button]:size-9 [&_input]:h-11 [&_input]:pe-11'
                       placeholder={t('Enter password')}
                       {...field}
                     />
@@ -424,7 +379,7 @@ export function UserAuthForm({
 
             {/* Human verification */}
             {isCaptchaEnabled && (
-              <div className='mt-2'>
+              <div className='min-w-0 overflow-x-auto'>
                 <CaptchaWidget
                   key={captchaWidgetKey}
                   onVerify={setCaptchaToken}
@@ -435,19 +390,64 @@ export function UserAuthForm({
           </>
         )}
 
-        {!hasAlternativeLogin && legalConsent}
+        <LegalConsent
+          status={status}
+          checked={agreedToLegal}
+          onCheckedChange={setAgreedToLegal}
+          className='mt-1'
+        />
+
         {passwordLoginEnabled && (
           <Button
             type='submit'
-            className='mt-2 w-full justify-center gap-2'
+            className='h-auto min-h-11 w-full gap-2 py-2 text-base font-semibold [overflow-wrap:anywhere] whitespace-normal'
             disabled={isLoading}
           >
-            {isLoading ? <Loader2 className='animate-spin' /> : <LogIn />}
             {t('Sign in')}
+            {isLoading ? (
+              <Loader2 className='animate-spin' />
+            ) : (
+              <ArrowRight
+                aria-hidden='true'
+                className='motion-safe:transition-transform motion-safe:group-hover/button:translate-x-0.5'
+              />
+            )}
           </Button>
         )}
 
-        {!hasAlternativeLogin && alternativeLoginMethods}
+        {passkeyLoginEnabled && (
+          <div className='space-y-2'>
+            <Button
+              type='button'
+              variant='outline'
+              disabled={passkeyButtonDisabled}
+              onClick={handlePasskeyLogin}
+              className='h-auto min-h-11 w-full gap-2 py-2 whitespace-normal'
+            >
+              {isPasskeyLoading ? (
+                <Loader2 className='h-4 w-4 animate-spin' />
+              ) : (
+                <KeyRound className='h-4 w-4' />
+              )}
+              {t('Sign in with Passkey')}
+            </Button>
+            {!passkeySupported && (
+              <p className='text-muted-foreground text-xs'>
+                {t('Passkey is not supported on this device.')}
+              </p>
+            )}
+          </div>
+        )}
+
+        {/* OAuth Providers */}
+        <OAuthProviders
+          status={status}
+          redirectTo={redirectTo}
+          showSeparator={passwordLoginEnabled || passkeyLoginEnabled}
+          disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
+          onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
+          isWeChatLoading={isWeChatSubmitting}
+        />
       </form>
 
       {hasWeChatLogin && (

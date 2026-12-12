@@ -16,11 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { ArrowUpRight, Copy } from 'lucide-react'
-import { memo, type ReactNode } from 'react'
+import { ArrowUpRight } from 'lucide-react'
+import { memo, useId, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
+import { CopyButton } from '@/components/copy-button'
 import { getLobeIcon } from '@/lib/lobe-icon'
 
 import { DEFAULT_TOKEN_UNIT, FILTER_ALL, QUOTA_TYPES } from '../constants'
@@ -53,7 +53,7 @@ export interface ModelCardProps {
 
 export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const { t } = useTranslation()
-  const { copyToClipboard } = useCopyToClipboard()
+  const modelLabel = useId()
   const tokenUnit = props.tokenUnit ?? DEFAULT_TOKEN_UNIT
   const priceRate = props.priceRate ?? 1
   const usdExchangeRate = props.usdExchangeRate ?? 1
@@ -91,12 +91,12 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   const bottomTags = tags.slice(0, 2)
   const hiddenCount = Math.max(tags.length - 2, 0)
 
-  const handleCopy = (e: React.MouseEvent) => {
-    e.stopPropagation()
-    copyToClipboard(props.model.model_name || '')
-  }
-
+  const priceLabel =
+    'text-muted-foreground min-w-0 text-xs leading-5 wrap-anywhere'
+  const priceValue =
+    'text-foreground block text-base leading-6 font-semibold tabular-nums'
   let priceSummary: ReactNode
+  let showUnit = isTokenBased
   if (dynamicSummary) {
     const visibleEntries = [
       ...dynamicSummary.primaryEntries,
@@ -104,6 +104,10 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         (entry) => entry.field === 'cacheReadPrice'
       ),
     ]
+    showUnit =
+      isTokenBased &&
+      !dynamicSummary.isSpecialExpression &&
+      visibleEntries.length > 0
     if (dynamicSummary.isSpecialExpression) {
       priceSummary = (
         <span className='text-amber-700 dark:text-amber-300'>
@@ -114,14 +118,9 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       priceSummary = (
         <>
           {visibleEntries.map((entry) => (
-            <span
-              key={entry.key}
-              className='text-muted-foreground whitespace-nowrap'
-            >
+            <span key={entry.key} className={priceLabel}>
               {t(entry.shortLabel)}{' '}
-              <span className='text-foreground font-mono font-semibold'>
-                {entry.formatted}
-              </span>
+              <span className={priceValue}>{entry.formatted}</span>
             </span>
           ))}
         </>
@@ -134,115 +133,78 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
       )
     }
   } else if (isTokenBased) {
-    priceSummary = (
-      <>
-        <span className='text-muted-foreground whitespace-nowrap'>
-          {t('Input')}{' '}
-          <span className='text-foreground font-mono font-semibold'>
-            {formatPrice(
-              props.model,
-              'input',
-              tokenUnit,
-              showRechargePrice,
-              priceRate,
-              usdExchangeRate,
-              props.selectedGroup
-            )}
-          </span>
+    const fields = [
+      { type: 'input', label: t('Input') },
+      { type: 'output', label: t('Output') },
+      { type: 'cache', label: t('Cached') },
+    ] as const
+    priceSummary = fields.map((field) => {
+      if (field.type === 'cache' && !hasCachedPrice) return null
+      const price = formatPrice(
+        props.model,
+        field.type,
+        tokenUnit,
+        showRechargePrice,
+        priceRate,
+        usdExchangeRate,
+        props.selectedGroup
+      )
+      return (
+        <span key={field.type} className={priceLabel}>
+          {field.label} <span className={priceValue}>{price}</span>
         </span>
-        <span className='text-muted-foreground whitespace-nowrap'>
-          {t('Output')}{' '}
-          <span className='text-foreground font-mono font-semibold'>
-            {formatPrice(
-              props.model,
-              'output',
-              tokenUnit,
-              showRechargePrice,
-              priceRate,
-              usdExchangeRate,
-              props.selectedGroup
-            )}
-          </span>
-        </span>
-        {hasCachedPrice && (
-          <span className='text-muted-foreground whitespace-nowrap'>
-            {t('Cached')}{' '}
-            <span className='text-foreground font-mono font-semibold'>
-              {formatPrice(
-                props.model,
-                'cache',
-                tokenUnit,
-                showRechargePrice,
-                priceRate,
-                usdExchangeRate,
-                props.selectedGroup
-              )}
-            </span>
-          </span>
-        )}
-      </>
-    )
+      )
+    })
   } else {
+    const price = formatRequestPrice(
+      props.model,
+      showRechargePrice,
+      priceRate,
+      usdExchangeRate,
+      props.selectedGroup
+    )
     priceSummary = (
-      <span className='text-muted-foreground whitespace-nowrap'>
-        <span className='text-foreground font-mono font-semibold'>
-          {formatRequestPrice(
-            props.model,
-            showRechargePrice,
-            priceRate,
-            usdExchangeRate,
-            props.selectedGroup
-          )}
-        </span>{' '}
-        / {t('request')}
+      <span className={priceLabel}>
+        {t('Per request')} <span className={priceValue}>{price}</span>
       </span>
     )
   }
 
   return (
     <article
-      aria-label={props.model.model_name}
-      className='bg-card flex min-w-0 flex-col rounded-lg border p-4 sm:p-5'
+      aria-labelledby={modelLabel}
+      className='group bg-card hover:border-primary/50 relative flex min-w-0 flex-col rounded-xl border p-4 transition-colors motion-reduce:transition-none sm:p-5'
     >
       <div className='flex items-start gap-3'>
         <span
-          className='bg-muted flex size-9 shrink-0 items-center justify-center rounded-md'
-          aria-hidden='true'
+          aria-hidden
+          className='text-primary mt-1 flex size-8 shrink-0 items-center justify-center font-bold'
         >
-          {modelIcon || (
-            <span className='font-mono text-base font-semibold'>{initial}</span>
-          )}
+          {modelIcon || initial}
         </span>
         <div className='min-w-0 flex-1'>
-          <h2 className='font-mono text-base leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]'>
+          <h2
+            id={modelLabel}
+            className='text-base leading-snug font-bold tracking-tight [overflow-wrap:anywhere] sm:text-lg'
+          >
             <button
               type='button'
               onClick={props.onClick}
-              title={t('Details')}
-              className='text-start wrap-anywhere underline-offset-4 hover:underline'
+              className='relative z-10 text-start wrap-anywhere underline-offset-4 hover:underline'
             >
-              {props.model.model_name}{' '}
-              <ArrowUpRight
-                aria-hidden='true'
-                className='text-muted-foreground inline size-3.5 align-baseline'
-              />
+              {props.model.model_name}
             </button>
           </h2>
-          {props.model.vendor_name && (
-            <p className='text-muted-foreground mt-1 text-xs'>
-              {props.model.vendor_name}
-            </p>
-          )}
+          <div className='text-muted-foreground mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs wrap-anywhere'>
+            {props.model.vendor_name && <span>{props.model.vendor_name}</span>}
+            <ModelBillingModeBadge model={props.model} />
+          </div>
         </div>
-        <button
-          type='button'
-          onClick={handleCopy}
-          className='text-muted-foreground hover:bg-muted hover:text-foreground inline-grid size-8 shrink-0 place-items-center rounded-md'
-          title={t('Copy model name')}
-          aria-label={t('Copy model name')}
-        >
-          <Copy aria-hidden='true' className='size-4' />
-        </button>
+        <CopyButton
+          value={props.model.model_name}
+          tooltip={t('Copy model name')}
+          className='text-muted-foreground hover:text-foreground relative z-10 size-9'
+        />
       </div>
 
       {props.model.description && (
@@ -251,46 +213,34 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         </p>
       )}
 
-      <div className='mt-4 flex flex-wrap items-baseline gap-x-4 gap-y-1 border-y py-2.5 text-sm'>
+      <div className='text-muted-foreground mt-2 flex flex-1 flex-wrap items-start gap-x-3 gap-y-1 text-xs leading-5 wrap-anywhere'>
+        {primaryGroup && <span>{primaryGroup}</span>}
+        {Array.from(bottomTags, (item) => (
+          <span key={item}>{item}</span>
+        ))}
+        {hiddenCount > 0 && <span>+{hiddenCount}</span>}
+      </div>
+
+      <div className='mt-4 flex flex-wrap items-end gap-x-3 gap-y-2 sm:gap-x-5'>
         {priceSummary}
-        {isTokenBased && (
-          <span className='text-muted-foreground ms-auto font-mono text-xs'>
+        {showUnit && (
+          <span className='text-muted-foreground ml-auto text-xs leading-6'>
             / {tokenUnitLabel}
           </span>
         )}
       </div>
 
-      <div className='mt-3 grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-3 gap-y-1'>
-        <div className='flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1'>
-          {primaryGroup && (
-            <span className='text-muted-foreground max-w-full text-sm font-medium wrap-anywhere'>
-              {primaryGroup}
-            </span>
-          )}
-          <ModelBillingModeBadge model={props.model} />
-        </div>
-        <ModelPerfBadge
-          perf={props.perf}
-          status={props.perfStatus}
-          className='row-span-2 self-start'
-        />
-
-        <div className='flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-0.5 sm:gap-x-3 sm:gap-y-1'>
-          {bottomTags.map((item) => (
-            <span
-              key={item}
-              className='text-muted-foreground max-w-full text-xs wrap-anywhere'
-            >
-              {item}
-            </span>
-          ))}
-
-          {hiddenCount > 0 && (
-            <span className='text-muted-foreground text-xs'>
-              +{hiddenCount}
-            </span>
-          )}
-        </div>
+      <div className='mt-4 flex flex-wrap items-center justify-between gap-2 border-t pt-3'>
+        <ModelPerfBadge perf={props.perf} status={props.perfStatus} />
+        <button
+          type='button'
+          aria-describedby={modelLabel}
+          onClick={props.onClick}
+          className='text-primary focus-visible:after:ring-ring ml-auto inline-flex min-h-9 items-center gap-1.5 text-sm font-medium after:absolute after:inset-0 after:rounded-xl focus-visible:outline-none focus-visible:after:ring-2'
+        >
+          {t('Details')}
+          <ArrowUpRight className='size-4 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5 motion-safe:group-hover:-translate-y-0.5' />
+        </button>
       </div>
     </article>
   )

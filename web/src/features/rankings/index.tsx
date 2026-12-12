@@ -20,6 +20,7 @@ import { useNavigate, useSearch } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { PublicLayout } from '@/components/layout'
+import { PageTransition } from '@/components/page-transition'
 import { Skeleton } from '@/components/ui/skeleton'
 
 import {
@@ -31,14 +32,14 @@ import {
 import { useRankings } from './hooks/use-rankings'
 import type { RankingPeriod } from './types'
 
-const VALID_PERIODS: RankingPeriod[] = ['today', 'week', 'month', 'year']
+const VALID_PERIODS = new Set<RankingPeriod>(['today', 'week', 'month', 'year'])
 
 export function Rankings() {
   const { t } = useTranslation()
   const search = useSearch({ from: '/rankings/' })
   const navigate = useNavigate()
 
-  const period: RankingPeriod = VALID_PERIODS.includes(
+  const period: RankingPeriod = VALID_PERIODS.has(
     search.period as RankingPeriod
   )
     ? (search.period as RankingPeriod)
@@ -57,9 +58,22 @@ export function Rankings() {
   let content
   if (rankingsQuery.isLoading) {
     content = <RankingsLoading />
-  } else if (snapshot) {
+  } else if (!snapshot) {
     content = (
-      <div className='grid items-start gap-6 xl:grid-cols-[minmax(0,2fr)_minmax(0,0.85fr)]'>
+      <RankingsError
+        message={
+          rankingsQuery.error instanceof Error
+            ? rankingsQuery.error.message
+            : t('Unable to load rankings data')
+        }
+      />
+    )
+  } else {
+    content = (
+      <div
+        key={period}
+        className='motion-safe:animate-in motion-safe:fade-in space-y-5 motion-safe:duration-200'
+      >
         {[
           snapshot.models,
           snapshot.vendors,
@@ -73,13 +87,12 @@ export function Rankings() {
             {t('Choose another period to see model activity.')}
           </p>
         )}
-        <div className='min-w-0 space-y-6'>
+        <div className='grid items-start gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]'>
           <ModelsSection
             history={snapshot.models_history}
             rows={snapshot.models}
             period={period}
           />
-
           <MarketShareSection
             history={snapshot.vendor_share_history}
             rows={snapshot.vendors}
@@ -92,35 +105,28 @@ export function Rankings() {
         />
       </div>
     )
-  } else {
-    content = (
-      <RankingsError
-        message={
-          rankingsQuery.error instanceof Error
-            ? rankingsQuery.error.message
-            : t('Unable to load rankings data')
-        }
-      />
-    )
   }
 
   return (
     <PublicLayout showMainContainer={false}>
-      <main className='mx-auto w-full max-w-[76rem] space-y-6 px-5 pt-28 pb-12 sm:px-8 md:pt-32'>
-        <RankingsHero period={period} onPeriodChange={handlePeriodChange} />
-
-        {content}
-      </main>
+      <PageTransition className='mx-auto w-full max-w-7xl px-4 pt-24 pb-12 sm:px-6 sm:pt-28 lg:px-8'>
+        <main className='space-y-6 sm:space-y-8'>
+          <RankingsHero period={period} onPeriodChange={handlePeriodChange} />
+          {content}
+        </main>
+      </PageTransition>
     </PublicLayout>
   )
 }
 
 function RankingsLoading() {
   return (
-    <div aria-busy='true' className='space-y-6'>
-      <Skeleton className='h-[420px] w-full rounded-xl' />
-      <Skeleton className='h-[360px] w-full rounded-xl' />
-      <Skeleton className='h-[180px] w-full rounded-xl' />
+    <div
+      aria-busy='true'
+      className='grid gap-5 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]'
+    >
+      <Skeleton className='h-[40rem] w-full rounded-xl' />
+      <Skeleton className='h-[40rem] w-full rounded-xl' />
     </div>
   )
 }
@@ -128,11 +134,14 @@ function RankingsLoading() {
 function RankingsError(props: { message: string }) {
   const { t } = useTranslation()
   return (
-    <div role='alert' className='border-destructive border-s-2 py-1 ps-4'>
+    <div
+      role='alert'
+      className='bg-card rounded-xl border border-dashed px-6 py-12 text-center'
+    >
       <h2 className='text-foreground text-base font-semibold'>
         {t('Unable to load rankings')}
       </h2>
-      <p className='text-muted-foreground mt-2 max-w-prose text-sm'>
+      <p className='text-muted-foreground mx-auto mt-2 max-w-md text-sm wrap-anywhere'>
         {props.message}
       </p>
     </div>

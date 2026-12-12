@@ -92,13 +92,13 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
   return (
     <PageFooterProvider container={footerContainer}>
       <Main className={!fixedLayout ? 'overflow-y-auto' : undefined}>
-        <div className='shrink-0 px-4 pt-4 pb-3 sm:px-6 sm:pt-5 sm:pb-4'>
+        <div className='shrink-0 px-3 pt-4 pb-3 @xl/content:px-5 @3xl/content:px-7 @3xl/content:pt-6 @3xl/content:pb-4 [@media(max-height:30rem)]:py-1.5!'>
           {breadcrumb != null && (
             <div className='mb-2 sm:mb-3'>{breadcrumb}</div>
           )}
           <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:gap-x-4'>
             <div className='min-w-0 flex-1 basis-32'>
-              <h1 className='text-xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-2xl'>
+              <h1 className='text-xl font-bold tracking-tight wrap-anywhere @xl/content:text-2xl'>
                 {title}
               </h1>
               {description && (
@@ -108,7 +108,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
               )}
             </div>
             {actions != null && (
-              <div className='flex max-w-full min-w-0 flex-wrap items-center justify-end gap-2 sm:gap-x-4'>
+              <div className='flex max-w-full min-w-0 flex-wrap items-center gap-2 @xl/content:justify-end @3xl/content:gap-x-3'>
                 {actions}
               </div>
             )}
@@ -117,7 +117,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
 
         <div
           className={cn(
-            'min-w-0 px-4 pt-1 pb-4 sm:px-6 sm:pt-1.5 sm:pb-6',
+            'min-w-0 px-3 pt-1 pb-4 @xl/content:px-5 @3xl/content:px-7 @3xl/content:pb-6 [@media(max-height:30rem)]:pb-1!',
             fixedLayout ? 'min-h-0 flex-1' : 'shrink-0',
             fixedLayout &&
               (props.fixedContent ? 'overflow-hidden' : 'overflow-auto')
@@ -128,7 +128,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
 
         <div
           ref={setFooterContainer}
-          className='bg-background shrink-0 border-t px-4 py-2.5 empty:hidden sm:px-6 sm:py-3'
+          className='bg-card shrink-0 border-t px-3 py-2.5 empty:hidden @xl/content:px-5 @3xl/content:px-7 @3xl/content:py-3 [@media(max-height:30rem)]:py-1!'
         />
       </Main>
     </PageFooterProvider>

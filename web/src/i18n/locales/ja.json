@@ -2535,7 +2535,7 @@
     "High-risk status code retry risk check 2": "上流プロバイダーと連絡を取り、現在のタイムアウトは上流サービスのボトルネックによるもので、現時点では上流側で解決できないことを確認したため、妥協策として強制リトライを選択します。",
     "High-risk status code retry risk check 3": "二重または多重課金のリスクをすべて自発的に受け入れ、このリトライによる請求異常について本プロジェクトのリポジトリに Issue や苦情を提出しません。",
     "High-risk status code retry risk check 4": "深刻なクライアントタイムアウトやサービス停止を含むシステム安定性のリスクを自発的に受け入れ、その結果生じるリクエスト滞留やサービス停止の責任を負います。",
-    "High-risk status code retry risk disclaimer": "### ⚠️ 高リスク操作：504/524 ステータスコードのリトライに関するリスク通知と免責事項\n\n本プロジェクトは既定で、`400`（不正なリクエスト）、`504`（ゲートウェイタイムアウト）、`524`（タイムアウト発生）をリトライしません。504 と 524 は通常、**リクエストが上流 AI サービスに正常に到達して上流側で処理が始まっているものの、上流処理に時間がかかりすぎて接続が切断された**ことを意味します。多くの場合、これは上流サービス側のボトルネックです。\n\nこれらのタイムアウトコードでリダイレクトまたはリトライを有効にすることは、**極めて高リスクな操作**です。有効にする前に、次の重大な影響を必ず読み、理解してください。\n\n#### 1. 主なリスク（必ずお読みください）\n\n1. 💸 二重・多重課金：多くの上流 AI プロバイダーは、処理開始後にネットワークタイムアウト（504/524）で中断されたリクエストにも**通常どおり課金します**。リトライでは新しい上流リクエストが送信されるため、**二重または多重課金**になる可能性があります。\n2. ⏳ 深刻なクライアントタイムアウト：すでにタイムアウトしたリクエストにリトライを重ねると、総待ち時間が何倍にもなり、最終クライアントで深刻または許容できないタイムアウトが発生する可能性があります。\n3. 💥 リクエスト滞留とサービス停止：強制リトライはスレッドと接続を長時間占有します。高負荷時には深刻な**リクエスト滞留**、リソース枯渇、連鎖障害を招き、プロキシサービスが停止する可能性があります。\n\n#### 2. リスクの確認\n\nそれでもこの機能を有効にする場合は、以下のすべてを確認したものとみなされます。",
+    "High-risk status code retry risk disclaimer": "### 高リスク操作：504/524 ステータスコードのリトライに関するリスク通知と免責事項\n\n本プロジェクトは既定で、`400`（不正なリクエスト）、`504`（ゲートウェイタイムアウト）、`524`（タイムアウト発生）をリトライしません。504 と 524 は通常、**リクエストが上流 AI サービスに正常に到達して上流側で処理が始まっているものの、上流処理に時間がかかりすぎて接続が切断された**ことを意味します。多くの場合、これは上流サービス側のボトルネックです。\n\nこれらのタイムアウトコードでリダイレクトまたはリトライを有効にすることは、**極めて高リスクな操作**です。有効にする前に、次の重大な影響を必ず読み、理解してください。\n\n#### 1. 主なリスク（必ずお読みください）\n\n1. 二重・多重課金：多くの上流 AI プロバイダーは、処理開始後にネットワークタイムアウト（504/524）で中断されたリクエストにも**通常どおり課金します**。リトライでは新しい上流リクエストが送信されるため、**二重または多重課金**になる可能性があります。\n2. 深刻なクライアントタイムアウト：すでにタイムアウトしたリクエストにリトライを重ねると、総待ち時間が何倍にもなり、最終クライアントで深刻または許容できないタイムアウトが発生する可能性があります。\n3. リクエスト滞留とサービス停止：強制リトライはスレッドと接続を長時間占有します。高負荷時には深刻な**リクエスト滞留**、リソース枯渇、連鎖障害を招き、プロキシサービスが停止する可能性があります。\n\n#### 2. リスクの確認\n\nそれでもこの機能を有効にする場合は、以下のすべてを確認したものとみなされます。",
     "Higher priority channels are selected first": "優先度の高いチャネルが先に選択されます",
     "Historical Usage": "履歴使用状況",
     "History of MjProxy-style image tasks.": "MjProxyスタイルの画像タスクの履歴",
@@ -6252,7 +6252,7 @@
     "More possibility.": "可能性を広げる",
     "Bring your models, keys and usage into one thoughtful workspace. Connect once, then get back to what you are building.": "モデル、キー、利用状況を使いやすいワークスペースにまとめます。一度接続したら、開発に集中できます。",
     "Open your workspace": "ワークスペースを開く",
-    "Start building": "開発を始める",
+    "Start building": "接続を開始",
     "Explore the models": "モデルを探索",
     "Your stack. Your choice.": "技術の選択はあなた次第",
     "One connection, familiar protocols": "ひとつの接続で、使い慣れたプロトコルを",
@@ -6655,6 +6655,18 @@
     "Rank by": "集計基準",
     "Show password": "パスワードを表示",
     "Sort method": "並べ替え方法",
-    "Uppercase and lowercase letters": "英大文字と小文字"
+    "Uppercase and lowercase letters": "英大文字と小文字",
+    "Many AI models.": "多彩な AI モデルへ",
+    "Compare model prices, connect with one API key, and track usage and costs in one place.": "モデルの料金を比較し、1 つの API キーで接続。使用量とコストをまとめて確認できます。",
+    "Models & pricing": "モデルと料金",
+    "Copy API address": "API アドレスをコピー",
+    "Resume animation": "アニメーションを再開",
+    "Your first API request": "最初の API リクエスト",
+    "Choose a model and check its price.": "モデルを選択して料金を確認します。",
+    "Create an API key in the console.": "コンソールで API キーを作成します。",
+    "Set LEMONHUB_API_KEY and replace your-model with the model ID.": "LEMONHUB_API_KEY を設定し、your-model をモデル ID に置き換えます。",
+    "Control model access and spending limits for each key.": "キーごとに利用可能なモデルと支出上限を設定します。",
+    "Copy curl with full API key": "完全な API キーを含む curl をコピー",
+    "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "このコマンドを実行すると、API キーの全文が {{origin}} に送信されます。信頼できる送信先の場合のみ続行してください。"
   }
 }

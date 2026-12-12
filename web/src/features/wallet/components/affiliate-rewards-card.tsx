@@ -53,9 +53,9 @@ export function AffiliateRewardsCard({
         role='region'
         aria-label={t('Referral Program')}
         data-card-hover='false'
-        className='bg-muted/20 py-0'
+        className='bg-card @container/affiliate min-w-0 py-0'
       >
-        <CardContent className='grid gap-4 p-3 sm:p-4 lg:grid-cols-[minmax(220px,1fr)_minmax(220px,0.72fr)_minmax(320px,1.15fr)] lg:items-center'>
+        <CardContent className='grid gap-4 p-3 sm:p-4 @min-[52rem]/affiliate:grid-cols-[minmax(220px,1fr)_minmax(220px,0.72fr)_minmax(320px,1.15fr)] @min-[52rem]/affiliate:items-center'>
           <div>
             <Skeleton className='h-5 w-32' />
             <Skeleton className='mt-2 h-4 w-48' />
@@ -75,9 +75,9 @@ export function AffiliateRewardsCard({
       role='region'
       aria-label={t('Referral Program')}
       data-card-hover='false'
-      className='bg-muted/20 py-0'
+      className='bg-card @container/affiliate min-w-0 py-0'
     >
-      <CardContent className='grid gap-3 p-3 sm:gap-4 sm:p-4 lg:grid-cols-[minmax(200px,1fr)_minmax(180px,0.65fr)_minmax(280px,1fr)] lg:items-center'>
+      <CardContent className='grid gap-3 p-3 sm:gap-4 sm:p-4 @min-[52rem]/affiliate:grid-cols-[minmax(200px,1fr)_minmax(180px,0.65fr)_minmax(280px,1fr)] @min-[52rem]/affiliate:items-center'>
         <div className='flex min-w-0 items-center gap-2.5'>
           <IconBadge tone='chart-3'>
             <Share2 />
@@ -104,9 +104,7 @@ export function AffiliateRewardsCard({
                 {t('View Details')}
               </Button>
             </div>
-            <p
-              className={`text-muted-foreground text-xs ${isCashSettled ? 'line-clamp-2' : 'line-clamp-1'}`}
-            >
+            <p className='text-muted-foreground mt-1 text-xs leading-relaxed wrap-anywhere'>
               {isCashSettled
                 ? t(
                     'Commission is settled off-platform in cash and is not credited to your balance.'
@@ -150,7 +148,7 @@ export function AffiliateRewardsCard({
             value={affiliateLink}
             aria-label={t('Referral link')}
             readOnly
-            className='border-muted bg-background/70 h-9 min-w-0 flex-1 font-mono text-xs'
+            className='bg-muted/50 h-9 min-w-0 flex-[1_1_10rem] font-mono text-xs'
           />
           <CopyButton
             value={affiliateLink}
@@ -164,7 +162,7 @@ export function AffiliateRewardsCard({
             <Button
               onClick={onTransfer}
               disabled={!complianceConfirmed}
-              className='h-9 shrink-0 px-3'
+              className='h-auto min-h-9 max-w-full px-3 whitespace-normal'
               size='sm'
             >
               {t('Transfer to Balance')}
@@ -172,7 +170,7 @@ export function AffiliateRewardsCard({
           )}
         </div>
         {!complianceConfirmed ? (
-          <p className='text-muted-foreground text-xs lg:col-span-3'>
+          <p className='text-muted-foreground text-xs @min-[52rem]/affiliate:col-span-3'>
             {t(
               'Referral reward transfer is disabled until the administrator confirms compliance terms.'
             )}

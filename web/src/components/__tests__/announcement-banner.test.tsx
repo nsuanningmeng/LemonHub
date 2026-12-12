@@ -71,6 +71,33 @@ function renderBanner(announcements: AnnouncementItem[], enabled = true) {
 }
 
 describe('Announcement banner', () => {
+  test('the marquee and its loop copy use the colors from the announcement type picker', () => {
+    const colors = [
+      ['default', 'bg-gray-500'],
+      ['ongoing', 'bg-blue-500'],
+      ['success', 'bg-green-500'],
+      ['warning', 'bg-orange-500'],
+      ['error', 'bg-red-500'],
+    ] as const
+    const { container } = renderBanner(
+      colors.map(([type], id) => ({ id, type, content: type }))
+    )
+
+    for (const [type, color] of colors) {
+      const buttons = within(container).getAllByText(type)
+      expect(buttons).toHaveLength(2)
+      for (const button of buttons) {
+        expect(button.querySelector('span[aria-hidden]')).toHaveClass(color)
+      }
+    }
+  })
+
+  test('an older announcement without a type uses the default gray dot', () => {
+    renderBanner([{ content: 'Older update' }])
+    const button = screen.getByRole('button', { name: 'Older update' })
+    expect(button.querySelector('span[aria-hidden]')).toHaveClass('bg-gray-500')
+  })
+
   test('shows the newest five announcements in descending date order without an automatic dialog', () => {
     renderBanner([
       { id: 3, content: 'Update C', publishDate: '2026-09-03T00:00:00Z' },

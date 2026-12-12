@@ -35,42 +35,18 @@ type ModelLeaderboardProps = {
 }
 
 /**
- * Two-column model leaderboard list: "rank · model
- * (with vendor below) · tokens (with growth below)" rendering. Splits
- * `rows` evenly between the two columns so the visual rhythm matches a
- * single ranked list rather than two independent lists.
- *
  * Both the model name and vendor name are clickable: model jumps to
  * `/pricing/{modelName}` and vendor jumps to `/pricing?vendor={vendor}`.
  */
 export function ModelLeaderboard(props: ModelLeaderboardProps) {
-  const limited = props.limit ? props.rows.slice(0, props.limit) : props.rows
-  const half = Math.ceil(limited.length / 2)
-  const left = limited.slice(0, half)
-  const right = limited.slice(half)
-  const variant = props.variant ?? 'default'
-
-  if (limited.length === 0) {
-    return null
-  }
-
-  return (
-    <div className='grid grid-cols-1 gap-x-8 md:grid-cols-2'>
-      <ModelList rows={left} variant={variant} />
-      {right.length > 0 && <ModelList rows={right} variant={variant} />}
-    </div>
-  )
-}
-
-function ModelList(props: {
-  rows: ModelRanking[]
-  variant: 'default' | 'compact'
-}) {
   const { t } = useTranslation()
   const compact = props.variant === 'compact'
+  const limited = props.limit ? props.rows.slice(0, props.limit) : props.rows
+  if (!limited.length) return null
+
   return (
-    <ul>
-      {props.rows.map((row) => (
+    <ul className='divide-border/70 divide-y'>
+      {limited.map((row) => (
         <li
           key={row.model_name}
           className={
@@ -79,7 +55,7 @@ function ModelList(props: {
               : 'flex items-center gap-3 py-2.5'
           }
         >
-          <span className='text-muted-foreground w-6 shrink-0 text-right font-mono text-xs tabular-nums'>
+          <span className='text-muted-foreground w-5 shrink-0 text-xs tabular-nums'>
             {row.rank}.
           </span>
           <span className='shrink-0'>
@@ -90,30 +66,22 @@ function ModelList(props: {
               modelName={row.model_name}
               className={
                 compact
-                  ? 'text-foreground block truncate font-mono text-xs font-medium'
-                  : 'text-foreground block truncate font-mono text-sm font-medium'
+                  ? 'text-foreground block text-xs font-medium wrap-anywhere'
+                  : 'text-foreground block text-sm font-medium wrap-anywhere'
               }
             >
               {row.model_name}
             </ModelLink>
-            <p
-              className={
-                compact
-                  ? 'text-muted-foreground truncate text-xs'
-                  : 'text-muted-foreground truncate text-xs'
-              }
-            >
-              <VendorLink vendor={row.vendor}>
-                {row.vendor.toLowerCase()}
-              </VendorLink>
+            <p className='text-muted-foreground text-xs wrap-anywhere'>
+              <VendorLink vendor={row.vendor}>{row.vendor}</VendorLink>
             </p>
           </div>
-          <div className='shrink-0 text-right'>
+          <div className='max-w-[40%] shrink-0 text-right wrap-anywhere'>
             <div
               className={
                 compact
-                  ? 'text-foreground font-mono text-xs font-semibold tabular-nums'
-                  : 'text-foreground font-mono text-sm font-semibold tabular-nums'
+                  ? 'text-foreground text-xs font-semibold tabular-nums'
+                  : 'text-foreground text-sm font-semibold tabular-nums'
               }
             >
               {formatTokens(row.total_tokens)}
@@ -126,10 +94,7 @@ function ModelList(props: {
                 </>
               )}
             </div>
-            <GrowthText
-              value={row.growth_pct}
-              className={compact ? 'text-[10px]' : 'text-xs'}
-            />
+            <GrowthText value={row.growth_pct} className='text-xs' />
           </div>
         </li>
       ))}

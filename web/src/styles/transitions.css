@@ -1,0 +1,82 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+/* Body content changes while the header stays anchored. No snapshots for
+   query-string updates, in-place filters or a reduced-motion preference. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:active-view-transition-type(navigate)::view-transition-old(root) {
+    animation: page-leave 150ms ease-out both;
+  }
+
+  :root:active-view-transition-type(navigate)::view-transition-new(root) {
+    animation: page-open 250ms cubic-bezier(0.33, 1, 0.68, 1) both;
+  }
+
+  .site-header {
+    view-transition-name: site-header;
+  }
+
+  /* Use a local entrance on browsers without typed view transitions. */
+  @supports not selector(:active-view-transition-type(navigate)) {
+    .public-surface > main,
+    [data-slot='auth-illustration'] + div > main {
+      animation: page-open 250ms cubic-bezier(0.33, 1, 0.68, 1);
+    }
+  }
+
+  [data-slot='tabs-content']:not([hidden]) {
+    animation: panel-open 180ms cubic-bezier(0.33, 1, 0.68, 1);
+  }
+  [data-slot='sheet-content'] {
+    transition-property: opacity, translate, transform;
+    transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+    transition-duration: 260ms;
+  }
+  [data-slot='sheet-content'][data-ending-style] {
+    transition-duration: 170ms;
+  }
+}
+@keyframes page-leave {
+  to {
+    opacity: 0;
+  }
+}
+@keyframes page-open {
+  from {
+    opacity: 0.35;
+  }
+}
+@keyframes panel-open {
+  from {
+    opacity: 0.4;
+    transform: translateY(4px);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-delay: 0s !important;
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-delay: 0s !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

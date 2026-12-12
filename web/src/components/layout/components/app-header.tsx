@@ -24,6 +24,8 @@ import { LanguageSwitcher } from '@/components/language-switcher'
 import { NotificationPopover } from '@/components/notification-popover'
 import { ProfileDropdown } from '@/components/profile-dropdown'
 import { Search } from '@/components/search'
+import { useSidebar } from '@/components/ui/sidebar'
+import { useLayout } from '@/context/layout-provider'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useSidebarView } from '@/hooks/use-sidebar-view'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
@@ -118,29 +120,32 @@ export function AppHeader({
   const dynamicLinks = useTopNavLinks()
   const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
 
-  // Notifications hook
+  const { isMobile, open } = useSidebar()
+  const { collapsible } = useLayout()
+  const showBrand = isMobile || (!open && collapsible === 'offcanvas')
   const notifications = useNotifications()
 
   return (
     <Header>
-      <SystemBrand variant='inline' />
-      <span className='text-muted-foreground hidden min-w-0 items-center gap-3 text-sm md:flex'>
-        <span aria-hidden='true' className='text-border text-xl font-light'>
-          /
-        </span>
-        <span className='max-w-36 truncate'>
+      {showBrand && (
+        <div className='@container/brand flex min-w-0 flex-1 items-center md:max-w-56 @max-[9rem]/brand:[&_span]:hidden'>
+          <SystemBrand variant='inline' />
+        </div>
+      )}
+      {!showBrand && !leftContent && (
+        <span className='text-muted-foreground hidden max-w-36 min-w-0 truncate text-sm @3xl/content:block'>
           {activeItem?.title ?? t('Console')}
         </span>
-      </span>
-
-      {leftContent ? (
-        <div className='ms-2 flex items-center'>{leftContent}</div>
-      ) : null}
-
+      )}
+      {leftContent && (
+        <div className='flex min-w-0 items-center'>{leftContent}</div>
+      )}
+      {showSearch && (
+        <Search className='bg-muted/60 border-transparent sm:w-40 lg:w-52 xl:w-64' />
+      )}
       {rightContent ?? (
-        <div className='ms-auto flex min-w-min flex-1 items-center justify-end gap-0.5 sm:gap-1'>
+        <div className='ms-auto flex shrink-0 items-center gap-0 sm:gap-1 @3xl/content:gap-2'>
           {showTopNav && links.length > 0 && <TopNav links={links} />}
-          {showSearch && <Search />}
           {showNotifications && (
             <NotificationPopover
               open={notifications.popoverOpen}
@@ -155,7 +160,11 @@ export function AppHeader({
           )}
           <LanguageSwitcher />
           {showConfigDrawer && <ConfigDrawer />}
-          {showProfileDropdown && <ProfileDropdown />}
+          {showProfileDropdown && (
+            <div className='flex items-center px-1 @xl/content:ms-1 @xl/content:border-s @xl/content:ps-4 [&>button]:size-8'>
+              <ProfileDropdown />
+            </div>
+          )}
         </div>
       )}
     </Header>

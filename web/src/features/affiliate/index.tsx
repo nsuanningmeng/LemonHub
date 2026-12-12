@@ -20,6 +20,7 @@ import { Link } from '@tanstack/react-router'
 import { ArrowRight, Check } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import storefront from '@/assets/storefront.svg'
 import { PublicLayout } from '@/components/layout'
 import { Footer } from '@/components/layout/components/footer'
 import {
@@ -73,12 +74,12 @@ function AffiliateSection(props: {
 function AffiliateHero() {
   const { t } = useTranslation()
   return (
-    <header className='grid items-end gap-10 pt-28 pb-12 md:pt-36 md:pb-16 lg:grid-cols-[1.2fr_1fr] lg:gap-20'>
+    <header className='grid items-center gap-10 pt-28 pb-12 md:pt-36 md:pb-16 lg:grid-cols-[1.2fr_1fr] lg:gap-20'>
       <div>
         <p className='text-primary mb-3 text-sm font-medium'>
           {t('Affiliate Program · Now Recruiting')}
         </p>
-        <h1 className='max-w-2xl text-4xl leading-[1.04] font-semibold tracking-tight text-balance sm:text-6xl'>
+        <h1 className='max-w-2xl text-4xl leading-[1.14] font-semibold tracking-tight text-balance wrap-anywhere sm:text-6xl'>
           {t('Become Our Exclusive Agent')}
         </h1>
         <p className='text-muted-foreground mt-5 max-w-xl text-base leading-relaxed'>
@@ -86,6 +87,18 @@ function AffiliateHero() {
             'With just a domain, you can own an AI site under your own brand. Stock at a wholesale discount, set your own retail price, and keep the full margin — user payments land directly in your own account, while the platform handles the tech and models.'
           )}
         </p>
+        <ul className='mt-6'>
+          {HERO_SELLING_POINTS.map(({ icon: Icon, text }) => (
+            <li key={text} className='flex items-start gap-4 py-1.5'>
+              <Icon
+                aria-hidden='true'
+                className='text-primary mt-0.5 size-5 shrink-0'
+                strokeWidth={1.65}
+              />
+              <span className='text-sm leading-relaxed'>{t(text)}</span>
+            </li>
+          ))}
+        </ul>
         <div className='mt-6 flex flex-wrap items-center gap-3'>
           <Link to='/contact' className={buttonVariants({ size: 'lg' })}>
             {t('Apply Now')}
@@ -99,18 +112,13 @@ function AffiliateHero() {
           </a>
         </div>
       </div>
-      <ul className='border-primary/60 divide-border divide-y border-t-2'>
-        {HERO_SELLING_POINTS.map(({ icon: Icon, text }) => (
-          <li key={text} className='flex items-start gap-4 py-5'>
-            <Icon
-              aria-hidden='true'
-              className='text-primary mt-0.5 size-5 shrink-0'
-              strokeWidth={1.65}
-            />
-            <span className='text-base leading-relaxed'>{t(text)}</span>
-          </li>
-        ))}
-      </ul>
+      <img
+        src={storefront}
+        alt=''
+        width={544}
+        height={406}
+        className='mx-auto w-full max-w-lg'
+      />
     </header>
   )
 }

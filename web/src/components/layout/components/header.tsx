@@ -25,13 +25,16 @@ export function Header({ className, children, ...props }: HeaderProps) {
   return (
     <header
       className={cn(
-        'bg-sidebar border-sidebar-border sticky top-0 z-40 h-(--app-header-height) w-full shrink-0 border-b',
+        'bg-card relative z-40 h-14 w-full min-w-0 shrink-0 border-b @xl/content:h-16 [@media(max-height:30rem)]:max-h-[3rem]',
         className
       )}
       {...props}
     >
-      <div className='flex h-full items-center gap-1 px-2 sm:gap-3 sm:px-4'>
-        <SidebarTrigger variant='ghost' className='size-8' />
+      <div className='flex h-full min-w-0 items-center gap-1 px-2 max-[360px]:gap-0 max-[360px]:px-1 @xl/content:gap-3 @xl/content:px-5 @3xl/content:px-7'>
+        <SidebarTrigger
+          variant='ghost'
+          className='size-9 shrink-0 aria-expanded:bg-transparent'
+        />
         {children}
       </div>
     </header>

@@ -20,6 +20,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { createContext, useContext, useState, type ReactNode } from 'react'
 
 import { useIsAdmin } from '@/hooks/use-admin'
+import { useAuthStore } from '@/stores/auth-store'
 
 import type { ChannelAffinityInfo } from '../types'
 
@@ -93,10 +94,12 @@ export function useUsageLogsContext() {
  */
 export function useLogsViewScope() {
   const canManageScope = useIsAdmin()
+  const viewerId = useAuthStore((state) => state.auth.user?.id)
   const { viewScope, setViewScope } = useUsageLogsContext()
 
   return {
     canManageScope,
+    viewerId,
     viewScope,
     setViewScope,
     isAdminView: canManageScope && viewScope === 'all',

@@ -52,9 +52,9 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
 
   if (rootInitialized) {
     return (
-      <Alert className='border-sky-200 bg-sky-50 dark:border-sky-900/60 dark:bg-sky-950/40'>
+      <Alert className='border-primary/15 bg-primary/5'>
         <AlertDescription className='flex items-start gap-2'>
-          <ShieldCheck className='mt-0.5 size-4 text-sky-500' />
+          <ShieldCheck className='text-primary mt-0.5 size-4 shrink-0' />
           {t(
             'The administrator account is already initialized. You can keep your existing credentials and continue to the next step.'
           )}
@@ -64,7 +64,7 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
   }
 
   return (
-    <div className='grid gap-4 sm:grid-cols-2'>
+    <div className='grid grid-cols-1 gap-5'>
       <FormField
         control={form.control}
         name='username'
@@ -73,6 +73,7 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
             <FormLabel>{t('Administrator username')}</FormLabel>
             <FormControl>
               <Input
+                className='h-11'
                 {...field}
                 placeholder={t('Choose a username')}
                 autoComplete='username'
@@ -95,8 +96,9 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
             <FormLabel>{t('Password')}</FormLabel>
             <FormControl describedBy='setup-admin-password-strength'>
               <PasswordInput
+                className='[&_button]:size-9 [&_input]:h-11 [&_input]:pe-11'
                 {...field}
-                placeholder={t('Set a secure password (min. 8 characters)')}
+                placeholder={t('Enter password')}
                 autoComplete='new-password'
                 onChange={(event) => {
                   form.clearErrors(['password', 'confirmPassword'])
@@ -118,12 +120,13 @@ export function AdminStep({ form, rootInitialized }: AdminStepProps) {
         control={form.control}
         name='confirmPassword'
         render={({ field, fieldState }) => (
-          <FormItem className='sm:col-span-2'>
+          <FormItem>
             <FormLabel>{t('Confirm password')}</FormLabel>
             <FormControl describedBy='setup-admin-password-confirmation-status'>
               <PasswordInput
+                className='[&_button]:size-9 [&_input]:h-11 [&_input]:pe-11'
                 {...field}
-                placeholder={t('Repeat the administrator password')}
+                placeholder={t('Confirm password')}
                 autoComplete='new-password'
                 onChange={(event) => {
                   form.clearErrors('confirmPassword')

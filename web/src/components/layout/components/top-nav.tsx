@@ -17,11 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { Menu } from 'lucide-react'
-import { useMemo } from 'react'
+import { ArrowUpRight, LayoutGrid } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { Button } from '@/components/ui/button'
+import { Button, buttonVariants } from '@/components/ui/button'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -36,100 +35,81 @@ type TopNavProps = React.HTMLAttributes<HTMLElement> & {
   links: TopNavLink[]
 }
 
-/**
- * 顶部导航栏组件
- * 在大屏幕显示水平导航，在小屏幕显示下拉菜单
- */
+// The full site directory stays available at every size. Wide workspaces
+// also surface direct access to the API catalog and documentation.
 export function TopNav({ className, links, ...props }: TopNavProps) {
   const { t } = useTranslation()
-  // 规范化链接，确保所有可选属性都有默认值
-  const normalizedLinks = useMemo(
-    () =>
-      links.map((link) => ({
-        isActive: false,
-        disabled: false,
-        external: false,
-        ...link,
-      })),
-    [links]
+  const shortcuts = links
+    .filter(
+      (link) =>
+        !link.disabled &&
+        (link.href === '/pricing' || link.href === '/docs' || link.external)
+    )
+    .slice(0, 2)
+
+  const shortcutClass = cn(
+    buttonVariants({ variant: 'ghost' }),
+    'text-muted-foreground hidden max-w-40 @5xl/content:inline-flex'
   )
 
   return (
-    <div className='@container/topnav flex min-w-8 flex-1 justify-end sm:me-1'>
-      {/* Compact menu when the toolbar leaves too little room for links. */}
-      <div className='@min-[47rem]/topnav:hidden'>
-        <DropdownMenu modal={false}>
-          <DropdownMenuTrigger
-            render={<Button size='icon' variant='ghost' className='size-8' />}
-            aria-label={t('Open menu')}
+    <nav className={cn('flex items-center gap-2', className)} {...props}>
+      {shortcuts.map((link) =>
+        link.external ? (
+          <a
+            key={link.href}
+            className={shortcutClass}
+            href={link.href}
+            target='_blank'
+            rel='noopener noreferrer'
           >
-            <Menu />
-          </DropdownMenuTrigger>
-          <DropdownMenuContent side='bottom' align='start'>
-            {normalizedLinks.map(
-              ({ title, href, isActive, disabled, external }) => (
-                <DropdownMenuItem
-                  disabled={disabled}
-                  key={`${title}-${href}`}
-                  render={
-                    external ? (
-                      <a
-                        href={disabled ? undefined : href}
-                        target='_blank'
-                        rel='noopener noreferrer'
-                        className={!isActive ? 'text-muted-foreground' : ''}
-                      >
-                        {t(title)}
-                      </a>
-                    ) : (
-                      <Link
-                        to={href}
-                        className={!isActive ? 'text-muted-foreground' : ''}
-                        disabled={disabled}
-                      >
-                        {t(title)}
-                      </Link>
-                    )
-                  }
+            <span className='truncate'>{t(link.title)}</span>
+            <ArrowUpRight aria-hidden='true' />
+          </a>
+        ) : (
+          <Link key={link.href} className={shortcutClass} to={link.href}>
+            <span className='truncate'>{t(link.title)}</span>
+          </Link>
+        )
+      )}
+      <DropdownMenu modal={false}>
+        <DropdownMenuTrigger
+          render={<Button size='icon-lg' variant='ghost' />}
+          aria-label={t('Open menu')}
+          title={t('Open menu')}
+        >
+          <LayoutGrid className='size-4.5' aria-hidden='true' />
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align='end' className='w-56'>
+          {links.map((link) => (
+            <DropdownMenuItem
+              key={link.href}
+              className='min-h-9 px-2'
+              disabled={link.disabled}
+              render={
+                link.external ? (
+                  <a
+                    href={link.disabled ? undefined : link.href}
+                    aria-disabled={link.disabled}
+                    target='_blank'
+                    rel='noopener noreferrer'
+                  />
+                ) : (
+                  <Link to={link.href} disabled={link.disabled} />
+                )
+              }
+            >
+              <span className='min-w-0 wrap-anywhere'>{t(link.title)}</span>
+              {link.external && (
+                <ArrowUpRight
+                  aria-hidden='true'
+                  className='ms-auto opacity-65'
                 />
-              )
-            )}
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
-
-      {/* 桌面端水平导航 */}
-      <nav
-        className={cn(
-          'hidden min-w-0 items-center gap-3 overflow-x-auto whitespace-nowrap @min-[47rem]/topnav:flex',
-          className
-        )}
-        {...props}
-      >
-        {normalizedLinks.map(({ title, href, isActive, disabled, external }) =>
-          external ? (
-            <a
-              key={`${title}-${href}`}
-              href={disabled ? undefined : href}
-              aria-disabled={disabled || undefined}
-              target='_blank'
-              rel='noopener noreferrer'
-              className={`hover:text-primary text-sm font-medium transition-colors ${isActive ? '' : 'text-muted-foreground'}`}
-            >
-              {t(title)}
-            </a>
-          ) : (
-            <Link
-              key={`${title}-${href}`}
-              to={href}
-              disabled={disabled}
-              className={`hover:text-primary text-sm font-medium transition-colors ${isActive ? '' : 'text-muted-foreground'}`}
-            >
-              {t(title)}
-            </Link>
-          )
-        )}
-      </nav>
-    </div>
+              )}
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </nav>
   )
 }

@@ -17,6 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { VChart } from '@visactor/react-vchart'
+import { BarChart3 } from 'lucide-react'
+import { useReducedMotion } from 'motion/react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -44,16 +46,17 @@ type ModelsSectionProps = {
 
 /**
  * Combined "Top Models" card: a stacked bar chart showing token usage by
- * model over time, paired below with a two-column LLM Leaderboard. The
+ * model over time, paired below with a model leaderboard. The
  * chart anchors the eye while the leaderboard provides the detailed key.
  */
 export function ModelsSection(props: ModelsSectionProps) {
   const { t } = useTranslation()
   const { resolvedTheme, themeReady } = useChartTheme()
+  const reduceMotion = useReducedMotion()
   const chartTextColor =
     resolvedTheme === 'dark'
       ? 'rgba(255, 255, 255, 0.68)'
-      : 'rgba(15, 23, 42, 0.58)'
+      : 'rgba(23, 46, 36, 0.75)'
   const chartGridColor =
     resolvedTheme === 'dark'
       ? 'rgba(255, 255, 255, 0.12)'
@@ -86,11 +89,23 @@ export function ModelsSection(props: ModelsSectionProps) {
       seriesField: 'model',
       stack: true,
       legends: { visible: false },
+      color: [
+        '#237658',
+        '#c7a350',
+        '#63ae94',
+        '#c98468',
+        '#88a6d7',
+        '#5d5091',
+        '#bb788a',
+        '#337580',
+        '#7fac57',
+        '#bd8b5e',
+      ],
       axes: [
         {
           orient: 'bottom',
           label: {
-            style: { fill: chartTextColor, fontSize: 10 },
+            style: { fill: chartTextColor, fontSize: 11 },
             autoHide: true,
             autoLimit: true,
           },
@@ -100,7 +115,7 @@ export function ModelsSection(props: ModelsSectionProps) {
           orient: 'left',
           label: {
             formatMethod: (val: number | string) => formatTokens(Number(val)),
-            style: { fill: chartTextColor, fontSize: 10 },
+            style: { fill: chartTextColor, fontSize: 11 },
           },
           grid: {
             visible: true,
@@ -158,16 +173,17 @@ export function ModelsSection(props: ModelsSectionProps) {
           },
         },
       },
-      animation: false,
+      animationAppear: { duration: 300 },
     }
   }, [chartGridColor, chartTextColor, orderedPoints, t])
 
   return (
-    <section className='bg-card overflow-hidden rounded-lg border'>
+    <section className='bg-card min-w-0 overflow-hidden rounded-xl border'>
       {/* Chart block ----------------------------------------------------- */}
-      <header className='flex items-start justify-between gap-4 px-5 py-4'>
+      <header className='flex flex-wrap items-start justify-between gap-4 px-5 py-4'>
         <div className='min-w-0 flex-1'>
-          <h2 className='text-foreground inline-flex items-center gap-2 text-xl font-semibold tracking-tight'>
+          <h2 className='text-foreground inline-flex items-center gap-2 text-lg font-semibold'>
+            <BarChart3 className='text-primary size-4' />
             {t('Top Models')}
           </h2>
           <p className='text-muted-foreground mt-1 text-sm'>
@@ -175,27 +191,30 @@ export function ModelsSection(props: ModelsSectionProps) {
           </p>
         </div>
         <div className='shrink-0 text-right'>
-          <div className='text-foreground font-mono text-2xl font-semibold tabular-nums'>
+          <div className='text-primary text-2xl font-semibold tracking-tight tabular-nums'>
             {formatTokens(totalTokens)}
           </div>
-          <div className='text-muted-foreground text-xs'>{t('tokens')}</div>
+          <div className='text-muted-foreground text-xs font-medium'>
+            {t('tokens')}
+          </div>
         </div>
       </header>
 
-      <div className='px-5 pb-5'>
-        <div className={spec ? 'h-60 sm:h-72' : 'min-h-20'}>
+      <div className='px-2 pb-5 sm:px-5'>
+        <div className='h-60 sm:h-72'>
           {themeReady && spec ? (
             <VChart
               key={`models-history-${resolvedTheme}-${props.period}`}
               spec={{
                 ...spec,
+                animation: !reduceMotion,
                 theme: resolvedTheme === 'dark' ? 'dark' : 'light',
                 background: 'transparent',
               }}
               option={VCHART_OPTION}
             />
           ) : (
-            <div className='text-muted-foreground bg-muted/50 flex min-h-20 items-center justify-center rounded-md text-sm'>
+            <div className='text-muted-foreground flex h-full items-center justify-center text-xs'>
               {t('No history data available')}
             </div>
           )}

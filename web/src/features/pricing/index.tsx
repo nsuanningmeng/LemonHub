@@ -28,7 +28,6 @@ import {
   EmptyState,
   SearchBar,
   PricingTable,
-  PricingSidebar,
   PricingToolbar,
   ModelCardGrid,
   ModelDetailsDrawer,
@@ -41,6 +40,7 @@ import { usePricingData } from './hooks/use-pricing-data'
 export function Pricing() {
   const { t } = useTranslation()
   const modelTrigger = useRef<HTMLElement | null>(null)
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
     null
   )
@@ -96,6 +96,7 @@ export function Pricing() {
         ? active
         : null
     setSelectedModelName(modelName)
+    setDetailsOpen(true)
   }, [])
 
   const selectedModel = useMemo(
@@ -122,7 +123,6 @@ export function Pricing() {
   }, [clearFilters, clearSearch])
 
   const renderPricingContent = () => {
-    if (isLoading) return <LoadingSkeleton viewMode={viewMode} />
     if (error && !models.length) {
       return (
         <ErrorState
@@ -171,17 +171,14 @@ export function Pricing() {
 
   return (
     <PublicLayout showMainContainer={false}>
-      <main
-        id='main-content'
-        className='mx-auto w-full max-w-[76rem] px-5 pt-24 pb-12 sm:px-8 sm:pt-28'
-      >
-        <PageTransition>
-          <header className='mb-6 grid gap-5 border-b pb-6 sm:mb-8 sm:pb-8 lg:grid-cols-[minmax(0,1fr)_minmax(18rem,28rem)] lg:items-end lg:gap-10'>
-            <div>
-              <h1 className='text-4xl leading-tight font-semibold tracking-tight sm:text-5xl'>
+      <PageTransition className='mx-auto w-full max-w-7xl px-4 pt-24 pb-12 sm:px-6 sm:pt-28 lg:px-8'>
+        <main id='main-content' className='min-w-0'>
+          <header className='mb-6 grid items-center gap-5 md:mb-8 md:grid-cols-2 md:gap-10'>
+            <div className='min-w-0'>
+              <h1 className='text-[clamp(2rem,4vw,2.75rem)] leading-tight font-bold tracking-tight'>
                 {t('Model Square')}
               </h1>
-              <p className='text-muted-foreground mt-3 max-w-xl text-sm leading-relaxed sm:text-base'>
+              <p className='text-muted-foreground mt-2 max-w-prose text-sm leading-relaxed text-pretty'>
                 {t(
                   'Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.'
                 )}
@@ -195,9 +192,7 @@ export function Pricing() {
                 value={searchInput}
                 onChange={setSearchInput}
                 onClear={clearSearch}
-                placeholder={t(
-                  'Search model name, provider, endpoint, or tag...'
-                )}
+                hint={t('Search model name, provider, endpoint, or tag...')}
               />
               <CatalogBillingFilter
                 models={models}
@@ -206,33 +201,10 @@ export function Pricing() {
               />
             </section>
           </header>
-
-          <div className='grid items-start gap-6 xl:grid-cols-[15rem_minmax(0,1fr)] xl:gap-8'>
-            <PricingSidebar
-              quotaTypeFilter={quotaTypeFilter}
-              endpointTypeFilter={endpointTypeFilter}
-              vendorFilter={vendorFilter}
-              groupFilter={groupFilter}
-              tagFilter={tagFilter}
-              onQuotaTypeChange={setQuotaTypeFilter}
-              onEndpointTypeChange={setEndpointTypeFilter}
-              onVendorChange={setVendorFilter}
-              onGroupChange={setGroupFilter}
-              onTagChange={setTagFilter}
-              vendors={vendors || []}
-              groups={availableGroups}
-              groupRatios={groupRatio}
-              tags={availableTags}
-              models={models || []}
-              hasActiveFilters={hasActiveFilters}
-              onClearFilters={clearFilters}
-              className='hover-scrollbar sticky top-20 hidden max-h-[calc(100dvh-6rem)] overflow-y-auto border-e pe-5 xl:block'
-            />
-
-            <section
-              aria-label={t('Model catalog')}
-              className='min-w-0 space-y-4'
-            >
+          {isLoading ? (
+            <LoadingSkeleton viewMode={viewMode} />
+          ) : (
+            <section aria-label={t('Model catalog')} className='min-w-0'>
               <PricingToolbar
                 filteredCount={filteredModels.length}
                 totalCount={models?.length}
@@ -257,6 +229,7 @@ export function Pricing() {
                 vendors={vendors || []}
                 groups={availableGroups}
                 groupRatios={groupRatio}
+                usableGroup={usableGroup}
                 tags={availableTags}
                 models={models || []}
                 hasActiveFilters={hasActiveFilters}
@@ -266,33 +239,34 @@ export function Pricing() {
 
               {renderPricingContent()}
             </section>
-          </div>
-
-          {selectedModel && (
-            <ModelDetailsDrawer
-              triggerRef={modelTrigger}
-              open={Boolean(selectedModel)}
-              onOpenChange={(open) => {
-                if (!open) setSelectedModelName(null)
-              }}
-              model={selectedModel}
-              groupRatio={groupRatio || {}}
-              usableGroup={usableGroup || {}}
-              endpointMap={
-                (endpointMap as Record<
-                  string,
-                  { path?: string; method?: string }
-                >) || {}
-              }
-              autoGroups={autoGroups || []}
-              priceRate={priceRate ?? 1}
-              usdExchangeRate={usdExchangeRate ?? 1}
-              tokenUnit={tokenUnit}
-              showRechargePrice={showRechargePrice}
-            />
           )}
-        </PageTransition>
-      </main>
+        </main>
+
+        {selectedModel && (
+          <ModelDetailsDrawer
+            triggerRef={modelTrigger}
+            open={detailsOpen}
+            onOpenChange={setDetailsOpen}
+            onOpenChangeComplete={(open) => {
+              if (!open) setSelectedModelName(null)
+            }}
+            model={selectedModel}
+            groupRatio={groupRatio || {}}
+            usableGroup={usableGroup || {}}
+            endpointMap={
+              (endpointMap as Record<
+                string,
+                { path?: string; method?: string }
+              >) || {}
+            }
+            autoGroups={autoGroups || []}
+            priceRate={priceRate ?? 1}
+            usdExchangeRate={usdExchangeRate ?? 1}
+            tokenUnit={tokenUnit}
+            showRechargePrice={showRechargePrice}
+          />
+        )}
+      </PageTransition>
     </PublicLayout>
   )
 }

@@ -16,12 +16,33 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
-import { MOTION_VARIANTS } from '../motion'
+import { MOTION_VARIANTS, navigationTransition } from '../motion'
 
 test('page entry releases its compositor filter and avoids zero blur on Android renderers', () => {
   const animation = MOTION_VARIANTS.pageEnter.animate
-  expect(animation.filter).not.toBe('blur(0px)')
+  expect(animation).not.toHaveProperty('filter')
   expect(animation).toMatchObject({ transitionEnd: { filter: 'none' } })
+})
+
+test('full navigation transitions skip the first paint and changes to query parameters', () => {
+  expect(navigationTransition({ pathChanged: true })).toBe(false)
+  expect(navigationTransition({ pathChanged: false, fromLocation: {} })).toBe(
+    false
+  )
+  expect(
+    navigationTransition({ pathChanged: true, fromLocation: {} })
+  ).toContain('navigate')
+})
+
+test('a changed motion preference takes effect on the next navigation without a reload', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }))
+  try {
+    expect(navigationTransition({ pathChanged: true, fromLocation: {} })).toBe(
+      false
+    )
+  } finally {
+    vi.unstubAllGlobals()
+  }
 })

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -26,14 +26,7 @@ import { toast } from 'sonner'
 import { ErrorState } from '@/components/error-state'
 import { LanguageSwitcher } from '@/components/language-switcher'
 import { LoadingState } from '@/components/loading-state'
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardFooter,
-  CardHeader,
-  CardTitle,
-} from '@/components/ui/card'
+import { ThemeSwitch } from '@/components/theme-switch'
 import { Form } from '@/components/ui/form'
 import { Skeleton } from '@/components/ui/skeleton'
 import { useSystemConfig } from '@/hooks/use-system-config'
@@ -67,6 +60,16 @@ export function SetupWizard() {
 
   const [currentStep, setCurrentStep] = useState(0)
   const [setupStatus, setSetupStatus] = useState<SetupStatus | undefined>()
+  const stepHeading = useRef<HTMLHeadingElement>(null)
+  const previousStep = useRef(currentStep)
+  const step = SETUP_STEPS[currentStep]
+
+  useEffect(() => {
+    if (previousStep.current !== currentStep) {
+      stepHeading.current?.focus()
+      previousStep.current = currentStep
+    }
+  }, [currentStep])
 
   const form = useForm<SetupFormValues>({
     defaultValues: DEFAULT_FORM_VALUES,
@@ -263,90 +266,90 @@ export function SetupWizard() {
     mutation.mutate(payload)
   }
 
-  let stepBody = (
-    <Form {...form}>
-      <form className='space-y-6' onSubmit={(event) => event.preventDefault()}>
-        {currentStepComponent}
-      </form>
-    </Form>
-  )
-  if (isLoading) {
-    stepBody = <LoadingState message={t('Loading setup status…')} />
-  } else if (isError) {
-    stepBody = (
+  const statusFailed =
+    isError ||
+    (!isLoading && (!statusResponse?.success || !statusResponse.data))
+
+  let stepPanel = <LoadingState message={t('Loading setup status…')} />
+  if (statusFailed) {
+    stepPanel = (
       <ErrorState
         title={t('We could not load the setup status.')}
         onRetry={() => refetch()}
       />
     )
+  } else if (setupStatus && !statusResponse?.data?.status) {
+    stepPanel = (
+      <>
+        <div
+          key={step.titleKey}
+          className='motion-safe:animate-in motion-safe:fade-in-75 motion-safe:slide-in-from-bottom-1 motion-safe:duration-200 motion-safe:ease-out'
+        >
+          <h2
+            id='setup-current-step'
+            ref={stepHeading}
+            tabIndex={-1}
+            className='text-2xl font-semibold tracking-tight text-balance outline-none sm:text-3xl'
+          >
+            {t(step.titleKey)}
+          </h2>
+          <p className='text-muted-foreground mt-2 mb-7 text-sm leading-relaxed'>
+            {t(step.descriptionKey)}
+          </p>
+          <Form {...form}>
+            <form onSubmit={(event) => event.preventDefault()}>
+              {currentStepComponent}
+            </form>
+          </Form>
+        </div>
+
+        <StepNavigation
+          currentStep={currentStep}
+          totalSteps={SETUP_STEPS.length}
+          onBack={handlePreviousStep}
+          onNext={handleNextStep}
+          onSubmit={handleSubmit}
+          isSubmitting={mutation.isPending}
+        />
+      </>
+    )
   }
 
   return (
-    <main className='bg-background relative min-h-svh py-8 sm:py-12'>
-      <div className='absolute top-4 right-4 sm:top-6 sm:right-6'>
-        <LanguageSwitcher />
-      </div>
-      <div className='mx-auto flex max-w-4xl flex-col gap-6 px-5 sm:gap-8 sm:px-8'>
-        <div className='flex flex-col items-start gap-3 pe-9'>
-          <div className='relative h-12 w-12'>
-            {systemConfigLoading ? (
-              <Skeleton className='absolute inset-0 rounded-md' />
-            ) : (
-              <img
-                src={logo}
-                alt={t('System logo')}
-                className='h-12 w-12 object-contain'
-              />
-            )}
+    <div className='mx-auto flex min-h-svh w-full max-w-5xl min-w-0 flex-col px-4 pb-8 [overflow-wrap:anywhere] sm:px-8 sm:pb-16'>
+      <header className='flex min-h-20 items-center justify-between gap-3'>
+        {systemConfigLoading ? (
+          <Skeleton className='h-8 w-40 max-w-full' />
+        ) : (
+          <div className='flex min-w-0 items-center gap-2'>
+            <img
+              src={logo}
+              alt={t('System logo')}
+              className='size-9 shrink-0 object-contain'
+            />
+            <span
+              className='min-w-0 truncate text-xl font-bold tracking-tight'
+              title={systemName}
+            >
+              {systemName}
+            </span>
           </div>
-          {systemConfigLoading ? (
-            <Skeleton className='h-7 w-40' />
-          ) : (
-            <h1 className='text-3xl font-semibold tracking-tight sm:text-4xl'>
-              {t('Initialize')} {systemName}
-            </h1>
-          )}
-          <p className='text-muted-foreground text-sm text-pretty sm:text-base'>
-            {t(
-              'Follow the guided steps to prepare your workspace before the first login.'
-            )}
-          </p>
+        )}
+        <div className='flex shrink-0 items-center gap-1'>
+          <LanguageSwitcher />
+          <ThemeSwitch />
         </div>
+      </header>
 
-        <Card className='gap-0'>
-          <CardHeader className='px-5 pb-4 sm:px-6'>
-            <CardTitle className='text-xl font-semibold'>
-              {t('System setup wizard')}
-            </CardTitle>
-            <CardDescription>
-              {t('Complete these steps to finish the initial installation.')}
-            </CardDescription>
-          </CardHeader>
-
-          <CardContent className='space-y-5 border-y px-5 py-5 sm:px-6'>
-            <SetupProgress currentStep={currentStep} />
-            <section aria-labelledby='setup-current-step'>
-              <h2 id='setup-current-step' className='sr-only'>
-                {t(SETUP_STEPS[currentStep].titleKey)}
-              </h2>
-              {stepBody}
-            </section>
-          </CardContent>
-
-          {!isLoading && !isError && (
-            <CardFooter className='w-full justify-end border-0'>
-              <StepNavigation
-                currentStep={currentStep}
-                totalSteps={SETUP_STEPS.length}
-                onBack={handlePreviousStep}
-                onNext={handleNextStep}
-                onSubmit={handleSubmit}
-                isSubmitting={mutation.isPending}
-              />
-            </CardFooter>
-          )}
-        </Card>
-      </div>
-    </main>
+      <main className='bg-card my-auto grid min-w-0 grid-cols-1 rounded-2xl border md:min-h-[32rem] md:grid-cols-[35%_minmax(0,1fr)]'>
+        <SetupProgress currentStep={currentStep} />
+        <section
+          aria-labelledby='setup-current-step'
+          className='flex min-w-0 flex-col justify-between gap-8 p-5 sm:p-8 lg:p-12'
+        >
+          {stepPanel}
+        </section>
+      </main>
+    </div>
   )
 }

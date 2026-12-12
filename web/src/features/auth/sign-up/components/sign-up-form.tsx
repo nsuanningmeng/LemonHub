@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { Loader2 } from 'lucide-react'
+import { ArrowRight, Loader2 } from 'lucide-react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
@@ -261,7 +261,7 @@ export function SignUpForm({
     return (
       <p
         role='status'
-        className='surface-peach rounded-xl p-4 text-sm leading-relaxed'
+        className='bg-muted rounded-xl p-4 text-sm leading-relaxed'
       >
         {t('Registration is currently unavailable.')}
       </p>
@@ -272,7 +272,7 @@ export function SignUpForm({
     <Form {...form}>
       <form
         onSubmit={form.handleSubmit(onSubmit)}
-        className={cn('grid gap-4', className)}
+        className={cn('grid grid-cols-1 gap-5', className)}
         {...props}
       >
         {passwordEnabled && (
@@ -285,7 +285,12 @@ export function SignUpForm({
                 <FormItem>
                   <FormLabel>{t('Username')}</FormLabel>
                   <FormControl>
-                    <Input placeholder={t('Enter your username')} {...field} />
+                    <Input
+                      className='h-11'
+                      autoComplete='username'
+                      placeholder={t('Enter your username')}
+                      {...field}
+                    />
                   </FormControl>
                   <FormMessage />
                 </FormItem>
@@ -303,6 +308,7 @@ export function SignUpForm({
                   <FormControl describedBy='sign-up-password-strength'>
                     <PasswordInput
                       autoComplete='new-password'
+                      className='[&_button]:size-9 [&_input]:h-11 [&_input]:pe-11'
                       placeholder={t('Enter password (8-20 characters)')}
                       {...field}
                     />
@@ -326,6 +332,7 @@ export function SignUpForm({
                   <FormControl describedBy='sign-up-confirmation'>
                     <PasswordInput
                       autoComplete='new-password'
+                      className='[&_button]:size-9 [&_input]:h-11 [&_input]:pe-11'
                       placeholder={t('Confirm password')}
                       {...field}
                     />
@@ -357,6 +364,8 @@ export function SignUpForm({
                         <Input
                           placeholder={t('name@example.com')}
                           type='email'
+                          autoComplete='email'
+                          className='h-11'
                           {...field}
                         />
                       </FormControl>
@@ -366,10 +375,15 @@ export function SignUpForm({
                 />
 
                 {/* Verification Code Field */}
-                <div className='flex items-end gap-2'>
-                  <div className='flex-1'>
+                <div className='flex flex-wrap items-end gap-2'>
+                  <div className='grid min-w-0 flex-[1_1_10rem] gap-2'>
+                    <Label htmlFor='registration-code'>
+                      {t('Verification code')}
+                    </Label>
                     <Input
-                      placeholder={t('Verification code')}
+                      id='registration-code'
+                      autoComplete='one-time-code'
+                      className='h-11'
                       value={verificationCode}
                       onChange={(e) => setVerificationCode(e.target.value)}
                     />
@@ -377,6 +391,7 @@ export function SignUpForm({
                   <Button
                     variant='outline'
                     type='button'
+                    className='h-auto min-h-11 max-w-full grow py-2 [overflow-wrap:anywhere] whitespace-normal'
                     disabled={
                       isLoading ||
                       isSendingCode ||
@@ -394,7 +409,7 @@ export function SignUpForm({
 
             {/* Human verification */}
             {isCaptchaEnabled && (
-              <div className='mt-2'>
+              <div className='min-w-0 overflow-x-auto'>
                 <CaptchaWidget
                   key={turnstileWidgetKey}
                   onVerify={setCaptchaToken}
@@ -413,21 +428,25 @@ export function SignUpForm({
         />
 
         {passwordEnabled && (
-          <>
-            {/* Submit Button */}
-            <Button
-              type='submit'
-              className='mt-2 w-full justify-center gap-2'
-              disabled={
-                isLoading ||
-                (requiresLegalConsent && !agreedToLegal) ||
-                !captchaReady
-              }
-            >
-              {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
-              {t('Create account')}
-            </Button>
-          </>
+          <Button
+            type='submit'
+            className='mt-2 h-auto min-h-11 w-full gap-2 py-2 text-base font-semibold [overflow-wrap:anywhere] whitespace-normal'
+            disabled={
+              isLoading ||
+              (requiresLegalConsent && !agreedToLegal) ||
+              !captchaReady
+            }
+          >
+            {t('Create account')}
+            {isLoading ? (
+              <Loader2 className='animate-spin' />
+            ) : (
+              <ArrowRight
+                aria-hidden='true'
+                className='motion-safe:transition-transform motion-safe:group-hover/button:translate-x-0.5'
+              />
+            )}
+          </Button>
         )}
 
         {oauthRegisterEnabled && (
@@ -436,7 +455,7 @@ export function SignUpForm({
             disabled={isLoading || (requiresLegalConsent && !agreedToLegal)}
             onWeChatLogin={hasWeChatLogin ? handleOpenWeChatDialog : undefined}
             isWeChatLoading={isWeChatSubmitting}
-            className='pt-2'
+            showSeparator={passwordEnabled}
           />
         )}
       </form>

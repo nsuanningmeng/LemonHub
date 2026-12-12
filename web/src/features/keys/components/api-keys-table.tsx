@@ -19,7 +19,6 @@ For commercial licensing, please contact support@quantumnous.com
 import { VStack } from '@astryxdesign/core/VStack'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import type { Table as TanstackTable } from '@tanstack/react-table'
 import { KeyRound } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -32,174 +31,25 @@ import {
   useDataTable,
 } from '@/components/data-table'
 import { ErrorState } from '@/components/error-state'
-import { StatusBadge } from '@/components/status-badge'
-import {
-  Empty,
-  EmptyDescription,
-  EmptyHeader,
-  EmptyMedia,
-  EmptyTitle,
-} from '@/components/ui/empty'
 import { Input } from '@/components/ui/input'
-import { Skeleton } from '@/components/ui/skeleton'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
-import { formatQuota } from '@/lib/format'
-import { cn } from '@/lib/utils'
 
 import { getApiKeys, searchApiKeys } from '../api'
 import {
   API_KEY_STATUS,
   API_KEY_STATUS_OPTIONS,
-  API_KEY_STATUSES,
   ERROR_MESSAGES,
 } from '../constants'
-import {
-  getApiKeyEffectiveStatus,
-  type ApiKey,
-  type ApiKeyStatus,
-} from '../types'
-import { ApiKeyCell, UnlimitedQuotaBadge } from './api-keys-cells'
+import { getApiKeyEffectiveStatus, type ApiKeyStatus } from '../types'
+import { ApiKeyCard } from './api-key-card'
 import { useApiKeysColumns } from './api-keys-columns'
 import { ApiKeysOverview } from './api-keys-overview'
 import { ApiKeysPrimaryButtons } from './api-keys-primary-buttons'
 import { useApiKeys } from './api-keys-provider'
 import { DataTableBulkActions } from './data-table-bulk-actions'
-import { DataTableRowActions } from './data-table-row-actions'
 
 const route = getRouteApi('/_authenticated/keys/')
 const API_KEYS_COLUMN_VISIBILITY_STORAGE_KEY = 'api-keys:column-visibility'
-const API_KEYS_MOBILE_SKELETON_IDS = Array.from(
-  { length: 5 },
-  (_, index) => `api-key-mobile-skeleton-${index + 1}`
-)
-
-function isDisabledApiKeyRow(apiKey: ApiKey) {
-  return getApiKeyEffectiveStatus(apiKey) !== API_KEY_STATUS.ENABLED
-}
-
-function ApiKeysMobileSkeleton() {
-  return (
-    <div className='divide-border overflow-hidden rounded-lg border'>
-      {API_KEYS_MOBILE_SKELETON_IDS.map((id) => (
-        <div
-          key={id}
-          className='space-y-2 border-b px-3 py-2.5 last:border-b-0'
-        >
-          <div className='flex items-center justify-between'>
-            <Skeleton className='h-4 w-32' />
-            <Skeleton className='h-5 w-16 rounded-md' />
-          </div>
-          <div className='flex items-center justify-between gap-3'>
-            <Skeleton className='h-7 w-44' />
-            <Skeleton className='h-8 w-16' />
-          </div>
-          <Skeleton className='h-3 w-28' />
-        </div>
-      ))}
-    </div>
-  )
-}
-
-function ApiKeysMobileList({
-  table,
-  isLoading,
-  isFiltered,
-}: {
-  table: TanstackTable<ApiKey>
-  isLoading: boolean
-  isFiltered: boolean
-}) {
-  const { t } = useTranslation()
-  const rows = table.getRowModel().rows
-
-  if (isLoading) return <ApiKeysMobileSkeleton />
-
-  if (!rows.length) {
-    return (
-      <div className='rounded-lg border p-8'>
-        <Empty className='border-none p-0'>
-          <EmptyHeader>
-            <EmptyMedia
-              variant='icon'
-              className='bg-brand-highlight/25 text-foreground'
-            >
-              <KeyRound className='size-6' />
-            </EmptyMedia>
-            <EmptyTitle>{t('No API Keys Found')}</EmptyTitle>
-            <EmptyDescription>
-              {isFiltered
-                ? t(
-                    'No keys match these filters. Try another name, key or status.'
-                  )
-                : t(
-                    'Create your first key to connect an app to your model workspace.'
-                  )}
-            </EmptyDescription>
-          </EmptyHeader>
-          {!isFiltered && <ApiKeysPrimaryButtons />}
-        </Empty>
-      </div>
-    )
-  }
-
-  return (
-    <div className='divide-border overflow-hidden rounded-lg border'>
-      {rows.map((row) => {
-        const apiKey = row.original
-        const statusConfig = API_KEY_STATUSES[getApiKeyEffectiveStatus(apiKey)]
-        const total = apiKey.used_quota + apiKey.remain_quota
-
-        return (
-          <div
-            key={row.id}
-            className={cn(
-              'bg-card space-y-2.5 border-b p-4 last:border-b-0',
-              isDisabledApiKeyRow(apiKey) && DISABLED_ROW_MOBILE
-            )}
-          >
-            <div className='flex items-start justify-between gap-3'>
-              <div className='min-w-0'>
-                <div className='text-sm font-semibold wrap-anywhere'>
-                  {apiKey.name}
-                </div>
-              </div>
-              {statusConfig && (
-                <StatusBadge
-                  label={t(statusConfig.label)}
-                  variant={statusConfig.variant}
-                  copyable={false}
-                  className='shrink-0'
-                />
-              )}
-            </div>
-
-            <div className='flex min-w-0 items-center justify-between gap-2'>
-              <div className='min-w-0 flex-1 [&_button:first-child]:max-w-full [&_button:first-child]:truncate [&_button:first-child]:px-0'>
-                <ApiKeyCell apiKey={apiKey} />
-              </div>
-              <DataTableRowActions row={row} />
-            </div>
-
-            <div className='flex items-center justify-between gap-2 border-t pt-2 text-xs'>
-              <span className='text-muted-foreground'>{t('Quota')}</span>
-              {apiKey.unlimited_quota ? (
-                <UnlimitedQuotaBadge used={apiKey.used_quota} />
-              ) : (
-                <span className='font-medium tabular-nums'>
-                  {formatQuota(apiKey.remain_quota)}
-                  <span className='text-muted-foreground font-normal'>
-                    {' / '}
-                    {formatQuota(total)}
-                  </span>
-                </span>
-              )}
-            </div>
-          </div>
-        )
-      })}
-    </div>
-  )
-}
 
 export function ApiKeysTable() {
   const { t } = useTranslation()
@@ -361,6 +211,14 @@ export function ApiKeysTable() {
         emptyIcon={<KeyRound aria-hidden='true' className='size-6' />}
         emptyAction={!isFiltered ? <ApiKeysPrimaryButtons /> : undefined}
         fixedHeight={false}
+        defaultViewMode='card'
+        enableCardView
+        viewModeStorageKey='api-keys:view-mode'
+        cardGridClassName='grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] items-start gap-3 sm:gap-4 [&>[data-slot=data-table-card]]:min-w-0 [&>[data-slot=data-table-card]]:p-4'
+        renderCard={(row) => <ApiKeyCard row={row} />}
+        getColumnClassName={(id) =>
+          id === 'select' ? 'max-[641px]:hidden' : undefined
+        }
         skeletonKeyPrefix='api-keys-skeleton'
         applyHeaderSize
         toolbarProps={{
@@ -372,7 +230,7 @@ export function ApiKeysTable() {
               aria-label={t('API key')}
               value={tokenFilterInput}
               onChange={(e) => setTokenFilterInput(e.target.value)}
-              className='w-full sm:w-50 lg:w-60'
+              className='w-full sm:w-40 @3xl/content:w-50 @5xl/content:w-60'
             />
           ),
           filters: [
@@ -384,16 +242,14 @@ export function ApiKeysTable() {
             },
           ],
         }}
-        mobile={
-          <ApiKeysMobileList
-            table={table}
-            isLoading={isLoading}
-            isFiltered={isFiltered}
-          />
-        }
-        getRowClassName={(row) =>
-          isDisabledApiKeyRow(row.original) ? DISABLED_ROW_DESKTOP : undefined
-        }
+        getRowClassName={(row, { isMobile }) => {
+          if (
+            getApiKeyEffectiveStatus(row.original) === API_KEY_STATUS.ENABLED
+          ) {
+            return
+          }
+          return isMobile ? DISABLED_ROW_MOBILE : DISABLED_ROW_DESKTOP
+        }}
         bulkActions={<DataTableBulkActions table={table} />}
       />
     </VStack>

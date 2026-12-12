@@ -16,62 +16,75 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Gauge, Network, ReceiptText, ShieldCheck } from 'lucide-react'
+import CherryStudio from '@lobehub/icons/es/CherryStudio/components/Color'
+import { Link } from '@tanstack/react-router'
+import { ArrowUpRight, ChartNoAxesCombined, KeyRound } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 export function Features() {
   const { t } = useTranslation()
-  const capabilities = [
-    {
-      icon: Network,
-      title: t('Load Balancing'),
-      description: t(
-        'Support for high concurrency with automatic load balancing'
-      ),
-    },
-    {
-      icon: ReceiptText,
-      title: t('Transparent Billing'),
-      description: t('Pay-as-you-go with real-time usage monitoring'),
-    },
-    {
-      icon: ShieldCheck,
-      title: t('Team Collaboration'),
-      description: t(
-        'Multi-user management with flexible permission allocation'
-      ),
-    },
-    {
-      icon: Gauge,
-      title: t('Cost Tracking'),
-      description: t(
-        'Track usage, costs and performance with real-time analytics'
-      ),
-    },
-  ]
   return (
-    <section
-      className='gateway-capabilities'
-      aria-labelledby='capabilities-title'
-    >
-      <div className='gateway-container gateway-capabilities-inner'>
-        <div>
-          <h2 id='capabilities-title' className='gateway-section-title'>
-            {t('Capabilities')}
-          </h2>
+    <section className='mx-auto grid max-w-7xl min-w-0 gap-4 px-4 pb-16 sm:grid-cols-2 sm:px-6 lg:grid-cols-[1.2fr_1fr_1fr] lg:px-8 lg:pb-24'>
+      <div className='bg-secondary text-secondary-foreground flex min-w-0 flex-col justify-between gap-8 rounded-2xl p-6 sm:col-span-2 lg:col-span-1'>
+        <h2 className='text-2xl font-bold tracking-tight'>
+          {t('Supported Applications')}
+        </h2>
+        <div className='flex flex-wrap items-center gap-x-6 gap-y-3'>
+          <a
+            className='flex min-h-10 items-center gap-1.5 font-semibold underline-offset-4 hover:underline'
+            href='https://cherry-ai.com'
+            target='_blank'
+            rel='noopener noreferrer'
+          >
+            <CherryStudio size={24} aria-hidden />
+            Cherry Studio
+            <ArrowUpRight aria-hidden className='size-4' />
+          </a>
+          <a
+            className='flex min-h-10 items-center gap-1.5 font-semibold underline-offset-4 hover:underline'
+            href='https://ccswitch.io'
+            target='_blank'
+            rel='noopener noreferrer'
+          >
+            CC Switch
+            <ArrowUpRight aria-hidden className='size-4' />
+          </a>
         </div>
-        <ul>
-          {capabilities.map(({ icon: Icon, title, description }) => (
-            <li key={title}>
-              <Icon size={20} aria-hidden='true' />
-              <div>
-                <h3>{title}</h3>
-                <p>{description}</p>
-              </div>
-            </li>
-          ))}
-        </ul>
       </div>
+      {[
+        {
+          to: '/keys',
+          icon: KeyRound,
+          title: t('API Keys'),
+          detail: t('Control model access and spending limits for each key.'),
+        },
+        {
+          to: '/usage-logs',
+          icon: ChartNoAxesCombined,
+          title: t('Usage Logs'),
+          detail: t(
+            'Track usage, costs and performance with real-time analytics'
+          ),
+        },
+      ].map(({ to, icon: Icon, title, detail }) => (
+        <Link
+          key={to}
+          to={to}
+          className='group bg-card hover:border-primary flex min-w-0 flex-col gap-3 rounded-2xl border p-6 transition-colors'
+        >
+          <div className='text-primary flex items-center justify-between'>
+            <Icon aria-hidden className='size-6' />
+            <ArrowUpRight
+              aria-hidden
+              className='size-5 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5 motion-safe:group-hover:-translate-y-0.5'
+            />
+          </div>
+          <h2 className='mt-4 text-xl font-semibold'>{title}</h2>
+          <p className='text-muted-foreground text-sm leading-relaxed'>
+            {detail}
+          </p>
+        </Link>
+      ))}
     </section>
   )
 }

@@ -26,6 +26,7 @@ import {
 import { RouterProvider, createRouter } from '@tanstack/react-router'
 import { AxiosError } from 'axios'
 import i18next from 'i18next'
+import { MotionConfig } from 'motion/react'
 import { StrictMode } from 'react'
 import ReactDOM from 'react-dom/client'
 import { toast } from 'sonner'
@@ -36,6 +37,7 @@ import { applySystemMetadataToDom } from '@/lib/dom-utils'
 import '@/lib/dayjs'
 import { initializeFrontendCache } from '@/lib/frontend-cache'
 import { handleServerError } from '@/lib/handle-server-error'
+import { navigationTransition, supportsRouteTransitions } from '@/lib/motion'
 
 import { DirectionProvider } from './context/direction-provider'
 import { FontProvider } from './context/font-provider'
@@ -94,6 +96,9 @@ const router = createRouter({
   routeTree,
   context: { queryClient },
   defaultPreload: 'intent',
+  defaultViewTransition: supportsRouteTransitions
+    ? { types: navigationTransition }
+    : false,
   defaultPreloadStaleTime: 0,
 })
 
@@ -154,7 +159,9 @@ i18nReady
             <ThemeProvider>
               <FontProvider>
                 <DirectionProvider>
-                  <RouterProvider router={router} />
+                  <MotionConfig reducedMotion='user'>
+                    <RouterProvider router={router} />
+                  </MotionConfig>
                 </DirectionProvider>
               </FontProvider>
             </ThemeProvider>

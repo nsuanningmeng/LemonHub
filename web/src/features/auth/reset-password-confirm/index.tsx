@@ -47,7 +47,7 @@ export function ResetPasswordConfirm({
   const navigate = useNavigate()
   const [newPassword, setNewPassword] = useState('')
   const [loading, setLoading] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [copied, setCopied] = useState<boolean>()
   const {
     secondsLeft,
     isActive,
@@ -72,16 +72,7 @@ export function ResetPasswordConfirm({
       if (res?.data?.success) {
         const password = res.data.data
         setNewPassword(password)
-        const copySuccess = await copyToClipboard(password)
-        if (copySuccess) {
-          toast.success(
-            t('Password reset and copied to clipboard: {{password}}', {
-              password,
-            })
-          )
-        } else {
-          toast.success(t('Password reset: {{password}}', { password }))
-        }
+        setCopied(await copyToClipboard(password))
       }
     } catch {
       // Errors handled by global interceptor
@@ -93,114 +84,105 @@ export function ResetPasswordConfirm({
   async function handleCopy() {
     if (!newPassword) return
 
-    const copySuccess = await copyToClipboard(newPassword)
-    if (copySuccess) {
-      setCopied(true)
-      toast.success(
-        t('Password copied to clipboard: {{password}}', {
-          password: newPassword,
-        })
-      )
-      setTimeout(() => setCopied(false), 2000)
-    }
+    setCopied(await copyToClipboard(newPassword))
   }
 
-  let actionLabel = t('auth.resetPasswordConfirm.confirm')
-  if (newPassword) actionLabel = t('auth.resetPasswordConfirm.backToLogin')
-  else if (isActive) {
-    actionLabel = t('auth.resetPasswordConfirm.retry', { seconds: secondsLeft })
+  let action = t('auth.resetPasswordConfirm.confirm')
+  if (newPassword) {
+    action = t('auth.resetPasswordConfirm.backToLogin')
+  } else if (isActive) {
+    action = t('auth.resetPasswordConfirm.retry', { seconds: secondsLeft })
   }
 
   return (
-    <AuthLayout>
-      <div className='w-full space-y-8'>
+    <AuthLayout
+      title={t('Reset password')}
+      description={
+        newPassword
+          ? t('auth.resetPasswordConfirm.success')
+          : t('auth.resetPasswordConfirm.description')
+      }
+    >
+      <div className='space-y-5'>
+        {!isValidResetLink && (
+          <Alert variant='destructive'>
+            <AlertDescription>
+              {t('Invalid reset link, please request a new password reset.')}
+            </AlertDescription>
+          </Alert>
+        )}
+
         <div className='space-y-2'>
-          <h1 className='text-3xl leading-tight font-semibold tracking-tight [overflow-wrap:anywhere]'>
-            {t('Reset password')}
-          </h1>
-          <p className='text-muted-foreground text-start text-sm leading-relaxed'>
-            {newPassword
-              ? t('auth.resetPasswordConfirm.success')
-              : t('auth.resetPasswordConfirm.description')}
-          </p>
+          <Label htmlFor='email'>{t('Email')}</Label>
+          <Input
+            id='email'
+            className='h-11'
+            type='email'
+            value={email || ''}
+            disabled
+            placeholder={t('Waiting for email...')}
+          />
         </div>
 
-        <div className='space-y-4'>
-          {!isValidResetLink && (
-            <Alert variant='destructive'>
-              <AlertDescription>
-                {t('Invalid reset link, please request a new password reset.')}
-              </AlertDescription>
-            </Alert>
-          )}
-
+        {newPassword && (
           <div className='space-y-2'>
-            <Label htmlFor='email'>{t('Email')}</Label>
-            <Input
-              id='email'
-              type='email'
-              value={email || ''}
-              disabled
-              placeholder={t('Waiting for email...')}
-            />
-          </div>
-
-          {newPassword && (
-            <div className='space-y-2'>
-              <Label htmlFor='password'>{t('New password')}</Label>
-              <div className='flex gap-2'>
-                <Input
-                  id='password'
-                  value={newPassword}
-                  disabled
-                  className='font-mono'
-                />
-                <Button
-                  type='button'
-                  size='icon'
-                  variant='outline'
-                  aria-label={t('Copy password')}
-                  onClick={handleCopy}
-                >
-                  {copied ? (
-                    <CheckIcon className='h-4 w-4' />
-                  ) : (
-                    <CopyIcon className='h-4 w-4' />
-                  )}
-                </Button>
-              </div>
-              {copied && (
-                <p role='status' className='text-muted-foreground text-xs'>
-                  {t('Password has been copied to clipboard')}
-                </p>
-              )}
+            <Label htmlFor='password'>{t('New password')}</Label>
+            <div className='flex gap-2'>
+              <Input
+                id='password'
+                value={newPassword}
+                readOnly
+                autoComplete='off'
+                className='h-11 font-mono'
+              />
+              <Button
+                type='button'
+                size='icon'
+                className='size-11'
+                aria-label={copied ? t('Copied') : t('Copy password')}
+                variant='outline'
+                onClick={handleCopy}
+              >
+                {copied ? (
+                  <CheckIcon className='h-4 w-4' />
+                ) : (
+                  <CopyIcon className='h-4 w-4' />
+                )}
+              </Button>
             </div>
-          )}
+            {copied !== undefined && (
+              <p role='status' className='text-muted-foreground text-sm'>
+                {copied
+                  ? t('Password has been copied to clipboard')
+                  : t('Copy failed')}
+              </p>
+            )}
+          </div>
+        )}
 
+        <Button
+          className='h-auto min-h-11 w-full gap-2 py-2 text-base font-semibold [overflow-wrap:anywhere] whitespace-normal'
+          onClick={
+            newPassword
+              ? () => navigate({ to: '/sign-in', replace: true })
+              : handleSubmit
+          }
+          disabled={
+            newPassword ? false : loading || isActive || !isValidResetLink
+          }
+        >
+          {action}
+        </Button>
+
+        {!newPassword && (
           <Button
-            className='w-full'
-            onClick={
-              newPassword
-                ? () => navigate({ to: '/sign-in', replace: true })
-                : handleSubmit
-            }
-            disabled={
-              newPassword ? false : loading || isActive || !isValidResetLink
-            }
+            variant='link'
+            className='h-auto min-h-11 w-full whitespace-normal'
+            onClick={() => navigate({ to: '/sign-in', replace: true })}
           >
-            {actionLabel}
+            {t('Back to login')}
           </Button>
-
-          {!newPassword && (
-            <Button
-              variant='link'
-              className='w-full'
-              onClick={() => navigate({ to: '/sign-in', replace: true })}
-            >
-              {t('Back to login')}
-            </Button>
-          )}
-        </div>
+        )}
       </div>
     </AuthLayout>
   )

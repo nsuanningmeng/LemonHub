@@ -17,18 +17,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { EXCLUDED_GROUPS, FILTER_ALL, QUOTA_TYPE_VALUES } from '../constants'
-import type { PricingModel } from '../types'
+import type { PricingGroups, PricingModel } from '../types'
 
 // ----------------------------------------------------------------------------
 // Model Helper Utilities
 // ----------------------------------------------------------------------------
+
+export function getGroupDescription(groups: PricingGroups, name: string) {
+  const entry = groups[name]
+  return (typeof entry === 'string' ? entry : entry?.desc)?.trim()
+}
 
 /**
  * Get available groups for a model
  */
 export function getAvailableGroups(
   model: PricingModel,
-  usableGroup: Record<string, { desc: string; ratio: number }>,
+  usableGroup: PricingGroups,
   groupRatio: Record<string, number>
 ): string[] {
   const modelEnableGroups = Array.isArray(model.enable_groups)

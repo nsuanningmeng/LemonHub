@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Table } from '@tanstack/react-table'
-import { ChevronDown, Loader2 } from 'lucide-react'
+import { ChevronDown, Loader2, SlidersHorizontal } from 'lucide-react'
 import { useState, type ComponentProps, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -81,7 +81,7 @@ export function LogsFilterInput(props: ComponentProps<typeof Input>) {
       {...props}
       aria-label={props['aria-label'] ?? props.placeholder}
       autoComplete='off'
-      className={cn('h-8 min-w-0 text-sm leading-5', props.className)}
+      className={cn('min-w-0 text-base leading-5 md:text-sm', props.className)}
     />
   )
 }
@@ -121,6 +121,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
           'text-primary hover:text-primary'
       )}
     >
+      <SlidersHorizontal aria-hidden='true' className='size-4' />
       {t('Filters')}
       {activeAdvancedCount > 0 && (
         <Badge className='ml-0.5 size-5 justify-center p-0 text-[10px]'>
@@ -129,7 +130,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
       )}
       <ChevronDown
         className={cn(
-          'size-3.5 transition-transform duration-200',
+          'size-3.5 motion-safe:transition-transform motion-safe:duration-200',
           advancedOpen && 'rotate-180'
         )}
       />
@@ -139,68 +140,59 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
   if (isMobile && props.mobilePinnedFilters != null) {
     return (
       <Drawer open={mobileFiltersOpen} onOpenChange={setMobileFiltersOpen}>
-        <div
-          className={cn('bg-muted/30 rounded-lg border p-3', props.className)}
-        >
+        <div className={cn('grid min-w-0 gap-3', props.className)}>
           {!mobilePanelCollapsed && (
-            <div className='grid gap-2'>{props.mobilePinnedFilters}</div>
+            <div className='motion-safe:animate-in motion-safe:fade-in grid min-w-0 gap-3 motion-safe:duration-150'>
+              {props.stats}
+              {props.mobilePinnedFilters}
+            </div>
           )}
 
-          <div
-            className={cn(
-              'flex flex-col gap-2',
-              !mobilePanelCollapsed && 'mt-2'
-            )}
-          >
-            {!mobilePanelCollapsed && props.stats}
-            <div className='flex flex-wrap items-center justify-end gap-1.5'>
+          <div className='flex min-w-0 flex-wrap items-center justify-end gap-1'>
+            <Button
+              type='button'
+              variant='ghost'
+              size='icon'
+              onClick={() => setMobilePanelCollapsed((collapsed) => !collapsed)}
+              aria-expanded={!mobilePanelCollapsed}
+              aria-label={mobilePanelCollapsed ? t('Expand') : t('Collapse')}
+              className='text-muted-foreground hover:text-foreground me-auto size-8'
+            >
+              <ChevronDown
+                className={cn(
+                  'size-3.5 motion-safe:transition-transform motion-safe:duration-200',
+                  !mobilePanelCollapsed && 'rotate-180'
+                )}
+              />
+            </Button>
+            {props.actionStart}
+            <DrawerTrigger asChild>
               <Button
                 type='button'
                 variant='ghost'
-                size='icon'
-                onClick={() =>
-                  setMobilePanelCollapsed((collapsed) => !collapsed)
-                }
-                aria-expanded={!mobilePanelCollapsed}
-                aria-label={mobilePanelCollapsed ? t('Expand') : t('Collapse')}
-                className='text-muted-foreground hover:text-foreground mr-auto size-7'
+                className={cn(
+                  'text-muted-foreground hover:text-foreground gap-1 px-2',
+                  activeMobileFilterCount > 0 &&
+                    'text-primary hover:text-primary'
+                )}
               >
-                <ChevronDown
-                  className={cn(
-                    'size-3.5 transition-transform duration-200',
-                    !mobilePanelCollapsed && 'rotate-180'
-                  )}
-                />
+                {t('Filter')}
+                {activeMobileFilterCount > 0 && (
+                  <Badge className='ml-0.5 size-5 justify-center p-0 text-[10px]'>
+                    {activeMobileFilterCount}
+                  </Badge>
+                )}
               </Button>
-              {props.actionStart}
-              <DrawerTrigger asChild>
-                <Button
-                  type='button'
-                  variant='ghost'
-                  className={cn(
-                    'text-muted-foreground hover:text-foreground gap-1 px-2',
-                    activeMobileFilterCount > 0 &&
-                      'text-primary hover:text-primary'
-                  )}
-                >
-                  {t('Filter')}
-                  {activeMobileFilterCount > 0 && (
-                    <Badge className='ml-0.5 size-5 justify-center p-0 text-[10px]'>
-                      {activeMobileFilterCount}
-                    </Badge>
-                  )}
-                </Button>
-              </DrawerTrigger>
-              <Button
-                type='button'
-                onClick={props.onSearch}
-                disabled={props.searchLoading}
-              >
-                {props.searchLoading && <Loader2 className='animate-spin' />}
-                {t('Search')}
-              </Button>
-              <DataTableViewOptions table={props.table} />
-            </div>
+            </DrawerTrigger>
+            <Button
+              type='button'
+              onClick={props.onSearch}
+              disabled={props.searchLoading}
+            >
+              {props.searchLoading && <Loader2 className='animate-spin' />}
+              {t('Search')}
+            </Button>
+            <DataTableViewOptions table={props.table} />
           </div>
         </div>
 
@@ -246,13 +238,10 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
 
   return (
     <div
-      className={cn(
-        'bg-muted/30 rounded-lg border p-3 sm:p-3',
-        props.className
-      )}
+      className={cn('flex min-w-0 shrink-0 flex-col gap-3', props.className)}
     >
       <div className='flex flex-wrap items-start gap-2'>
-        <div className='grid min-w-0 flex-1 grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]'>
+        <div className='grid min-w-0 flex-[1_1_20rem] grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(min(45%,9rem),1fr))]'>
           {props.primaryFilters}
         </div>
         {advancedToggle && (
@@ -263,12 +252,12 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
       </div>
 
       {advancedOpen && props.advancedFilters && (
-        <div className='mt-2 grid grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(10rem,1fr))]'>
+        <div className='motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-top-1 grid grid-cols-1 gap-2 motion-safe:duration-150 sm:grid-cols-[repeat(auto-fit,minmax(9rem,1fr))]'>
           {props.advancedFilters}
         </div>
       )}
 
-      <div className='mt-3 flex flex-wrap items-center gap-2 border-t pt-3'>
+      <div className='flex flex-wrap items-center gap-3'>
         {props.stats}
         <div className='ms-auto flex flex-wrap items-center justify-end gap-1.5 sm:gap-2'>
           {props.actionStart}

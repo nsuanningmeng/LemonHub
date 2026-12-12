@@ -737,6 +737,7 @@ For commercial licensing, please contact support@quantumnous.com
 @media (min-width: 1280px) {
   [data-theme-content-layout='centered']
     [data-slot='sidebar-inset']
+    > main
     > [data-slot='workspace-page'] {
     max-width: var(--max-content-width, 1280px);
     margin-inline: auto;

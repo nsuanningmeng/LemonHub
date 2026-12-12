@@ -30,6 +30,7 @@ import { EmptyState } from '../empty-state'
 import { LoadingSkeleton } from '../loading-skeleton'
 import { ModelCard } from '../model-card'
 import { PricingSidebar } from '../pricing-sidebar'
+import { PricingToolbar, type PricingToolbarProps } from '../pricing-toolbar'
 import { SearchBar } from '../search-bar'
 
 const model: PricingModel = {
@@ -238,3 +239,172 @@ test.each(['card', 'table'] as const)(
     ).not.toBeInTheDocument()
   }
 )
+
+const props: PricingToolbarProps = {
+  filteredCount: 0,
+  sortBy: 'name',
+  onSortChange: () => undefined,
+  tokenUnit: 'M',
+  onTokenUnitChange: () => undefined,
+  showRechargePrice: false,
+  onRechargePriceChange: () => undefined,
+  viewMode: 'card',
+  onViewModeChange: () => undefined,
+  quotaTypeFilter: 'all',
+  endpointTypeFilter: 'all',
+  vendorFilter: 'all',
+  groupFilter: 'all',
+  tagFilter: 'all',
+  onQuotaTypeChange: () => undefined,
+  onEndpointTypeChange: () => undefined,
+  onVendorChange: () => undefined,
+  onGroupChange: () => undefined,
+  onTagChange: () => undefined,
+  vendors: [],
+  groups: [],
+  tags: [],
+  models: [],
+  hasActiveFilters: false,
+  activeFilterCount: 0,
+  onClearFilters: () => undefined,
+}
+
+test('vendor shortcuts hide providers without models and reflect the current selection', async () => {
+  const user = userEvent.setup()
+  const onVendorChange = vi.fn()
+  render(
+    <PricingToolbar
+      {...props}
+      vendorFilter='Vendor A'
+      onVendorChange={onVendorChange}
+      vendors={[
+        { id: 1, name: 'Vendor A' },
+        { id: 2, name: 'Vendor B' },
+      ]}
+      models={[
+        {
+          id: 1,
+          model_name: 'abc',
+          vendor_name: 'Vendor A',
+          quota_type: 0,
+          model_ratio: 1,
+          completion_ratio: 1,
+          enable_groups: ['default'],
+        },
+      ]}
+    />
+  )
+  expect(screen.getByRole('button', { name: 'Vendor A' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  expect(
+    screen.queryByRole('button', { name: 'Vendor B' })
+  ).not.toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'All Vendors' }))
+  expect(onVendorChange).toHaveBeenCalledWith('all')
+})
+
+test('the layout switch is named and toggles independently of token pricing', async () => {
+  const user = userEvent.setup()
+  const onViewModeChange = vi.fn()
+  const onTokenUnitChange = vi.fn()
+  render(
+    <PricingToolbar
+      {...props}
+      onViewModeChange={onViewModeChange}
+      onTokenUnitChange={onTokenUnitChange}
+    />
+  )
+  expect(screen.getByRole('button', { name: 'Card view' })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await user.click(screen.getByRole('button', { name: 'Table view' }))
+  expect(onViewModeChange).toHaveBeenCalledWith('table')
+  await user.click(screen.getByRole('button', { name: '/1K' }))
+  expect(onTokenUnitChange).toHaveBeenCalledWith('K')
+})
+
+test('a filter drawer exposes selected tags and returns focus to the filter button on completion', async () => {
+  const user = userEvent.setup()
+  const onTagChange = vi.fn()
+  render(
+    <PricingToolbar
+      {...props}
+      tags={['image', 'chat']}
+      tagFilter='image'
+      onTagChange={onTagChange}
+    />
+  )
+  const button = screen.getByRole('button', { name: 'Filter' })
+  await user.click(button)
+  expect(await screen.findByRole('button', { name: /^image/ })).toHaveAttribute(
+    'aria-pressed',
+    'true'
+  )
+  await user.click(screen.getByRole('button', { name: /^chat/ }))
+  expect(onTagChange).toHaveBeenCalledWith('chat')
+  await user.click(screen.getByRole('button', { name: 'Done' }))
+  expect(button).toHaveFocus()
+})
+
+test('group options expose descriptions from pricing and from legacy group records', async () => {
+  const user = userEvent.setup()
+  const onGroupChange = vi.fn()
+  render(
+    <PricingToolbar
+      {...props}
+      groups={['default', 'team']}
+      groupRatios={{ default: 1, team: 0 }}
+      usableGroup={{
+        default: 'Shared capacity',
+        team: { desc: 'Project members', ratio: 0 },
+      }}
+      onGroupChange={onGroupChange}
+    />
+  )
+  expect(screen.getByText('Shared capacity')).toBeVisible()
+  const team = screen.getByRole('button', { name: 'team' })
+  expect(team).toHaveAccessibleDescription(/Project members/)
+  expect(team).toHaveTextContent('0×')
+  await user.click(team)
+  expect(onGroupChange).toHaveBeenCalledWith('team')
+  await user.click(screen.getByRole('button', { name: 'Filter' }))
+  const drawer = await screen.findByRole('dialog')
+  expect(drawer).toHaveTextContent('Shared capacity')
+  expect(drawer).toHaveTextContent('Project members')
+})
+
+test('groups with blank or repeated descriptions show their available model count', () => {
+  const model = {
+    quota_type: 0,
+    model_ratio: 1,
+    completion_ratio: 1,
+  }
+  render(
+    <PricingToolbar
+      {...props}
+      groups={['team', 'basic', 'retired']}
+      usableGroup={{ team: '  ', basic: 'basic', retired: '' }}
+      models={[
+        {
+          ...model,
+          id: 1,
+          model_name: 'one',
+          enable_groups: ['team', 'basic'],
+        },
+        { ...model, id: 2, model_name: 'two', enable_groups: ['basic'] },
+      ]}
+    />
+  )
+  expect(screen.getByRole('button', { name: 'team' })).toHaveTextContent(
+    '1 model'
+  )
+  expect(screen.getByRole('button', { name: 'basic' })).toHaveTextContent(
+    '2 models'
+  )
+  expect(screen.getByRole('button', { name: 'retired' })).toHaveTextContent(
+    '0 models'
+  )
+})

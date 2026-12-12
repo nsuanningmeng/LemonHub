@@ -69,10 +69,18 @@ export function DataTableViewModeToggle(props: DataTableViewModeToggleProps) {
       role='group'
       aria-label={t('View mode')}
       className={cn(
-        'bg-card inline-flex h-9 items-center rounded-lg border border-tone-blue-border p-1',
+        'bg-muted relative isolate inline-flex h-9 items-center rounded-lg p-0.5',
         props.className
       )}
     >
+      <span
+        aria-hidden='true'
+        className={cn(
+          'bg-card absolute inset-y-0.5 start-0.5 -z-10 w-8 rounded-md shadow-xs motion-safe:transition-transform motion-safe:duration-200 motion-safe:ease-out',
+          props.value === DATA_TABLE_VIEW_MODES.TABLE &&
+            'translate-x-full rtl:-translate-x-full'
+        )}
+      />
       {segments.map((segment) => {
         const Icon = segment.icon
         const isActive = segment.value === props.value
@@ -86,13 +94,13 @@ export function DataTableViewModeToggle(props: DataTableViewModeToggleProps) {
                   aria-label={segment.tooltip}
                   aria-pressed={isActive}
                   className={cn(
-                    'focus-visible:ring-ring inline-flex h-full w-7 items-center justify-center rounded-md text-xs font-medium transition-colors focus-visible:ring-2 focus-visible:outline-none',
+                    'focus-visible:ring-ring inline-flex size-8 items-center justify-center rounded-md text-xs font-medium motion-safe:transition-colors focus-visible:ring-2',
                     isActive
-                      ? 'surface-brand shadow-none'
+                      ? 'text-foreground'
                       : 'text-muted-foreground hover:text-foreground'
                   )}
                 >
-                  <Icon className='size-3.5' />
+                  <Icon className='size-4' aria-hidden='true' />
                 </button>
               }
             />

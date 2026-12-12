@@ -67,12 +67,9 @@ interface UsageLogsMobileListProps<TData> {
 
 function UsageLogsMobileSkeleton() {
   return (
-    <div className='border-border/50 bg-card overflow-hidden rounded-lg border'>
+    <div className='grid min-w-0 gap-3'>
       {[1, 2, 3].map((i) => (
-        <div
-          key={i}
-          className='border-border/40 space-y-2.5 border-b p-3 last:border-b-0'
-        >
+        <div key={i} className='bg-card space-y-2.5 rounded-xl border p-3'>
           <div className='flex items-center justify-between gap-3'>
             <Skeleton className='h-5 w-40 rounded-md' />
             <Skeleton className='h-5 w-16 rounded-md' />
@@ -136,11 +133,9 @@ function SummaryField<TData>({
   if (!cell) return null
 
   return (
-    <div
-      className={cn('bg-muted/20 min-w-0 rounded-md px-2 py-1.5', className)}
-    >
+    <div className={cn('min-w-0 py-1', className)}>
       {label != null && label !== '' && (
-        <div className='text-muted-foreground mb-1 text-[11px] leading-none font-medium select-none'>
+        <div className='text-muted-foreground mb-1 text-xs leading-none font-medium select-none'>
           {label}
         </div>
       )}
@@ -202,7 +197,7 @@ function MobileTokensField({ log }: { log: UsageLog }) {
     !hasAnyCacheTokens(other)
   ) {
     return (
-      <div className='bg-muted/20 col-span-2 min-w-0 rounded-md px-2 py-1.5'>
+      <div className='col-span-2 min-w-0 py-1'>
         <span className='text-muted-foreground text-xs'>-</span>
       </div>
     )
@@ -218,13 +213,13 @@ function MobileTokensField({ log }: { log: UsageLog }) {
   const showCache = cacheReadTokens > 0 || cacheWriteTokens > 0
 
   return (
-    <div className='bg-muted/20 col-span-2 min-w-0 rounded-md px-2 py-1.5'>
+    <div className='col-span-2 min-w-0 py-1'>
       <div className='flex flex-col gap-0.5'>
         <span className='font-mono text-xs font-medium tabular-nums'>
           {promptTokens.toLocaleString()} / {completionTokens.toLocaleString()}
         </span>
         {showCache ? (
-          <div className='text-muted-foreground flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] leading-none'>
+          <div className='text-muted-foreground flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-none'>
             {cacheReadTokens > 0 && (
               <span>
                 {t('Cache')}↓ {cacheReadTokens.toLocaleString()}
@@ -235,7 +230,7 @@ function MobileTokensField({ log }: { log: UsageLog }) {
             )}
           </div>
         ) : (
-          <span className='text-muted-foreground/50 text-[11px] leading-none'>
+          <span className='text-muted-foreground/50 text-xs leading-none'>
             —
           </span>
         )}
@@ -254,7 +249,7 @@ function MobileUserField({ log }: { log: UsageLog }) {
   return (
     <button
       type='button'
-      className='bg-muted/20 flex min-w-0 items-center gap-1.5 rounded-md px-2 py-1.5 text-left'
+      className='flex min-w-0 items-center gap-1.5 rounded-md py-1 text-left'
       onClick={(e) => {
         e.stopPropagation()
         setSelectedUserId(log.user_id)
@@ -264,7 +259,7 @@ function MobileUserField({ log }: { log: UsageLog }) {
       <Avatar className='ring-border/60 size-6 shrink-0 ring-1'>
         <AvatarFallback
           className={cn(
-            'text-[11px] font-semibold',
+            'text-xs font-semibold',
             !sensitiveVisible && 'bg-muted text-muted-foreground'
           )}
           style={
@@ -297,7 +292,7 @@ function MobileStreamTimingField({ log }: { log: UsageLog }) {
     <section
       role='group'
       aria-label={t('Timing')}
-      className='bg-muted/20 col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-3 rounded-md px-2 py-1.5'
+      className='col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t pt-2'
     >
       <TimingMetricsCell
         useTimeSec={useTime}
@@ -305,7 +300,7 @@ function MobileStreamTimingField({ log }: { log: UsageLog }) {
         frtMs={other?.frt}
         isStream={log.is_stream}
         indicator='dot'
-        className='min-w-0'
+        className='min-w-0 flex-[1_1_8rem] [&_.items-baseline]:flex-wrap'
       />
       <StreamTpsCell
         isStream={log.is_stream}
@@ -334,12 +329,12 @@ function CommonLogsCard<TData>({
         <CompactCell cell={modelCell} className='flex-1' />
         <CompactCell
           cell={quotaCell}
-          className='shrink-0 text-right [&_.flex-col]:items-end'
+          className='max-w-[50%] text-end [&_.flex-col]:items-end'
         />
       </div>
 
-      <div className='grid grid-cols-[minmax(0,1fr)_minmax(0,0.8fr)] gap-1.5'>
-        <div className='bg-muted/20 min-w-0 rounded-md px-2 py-1.5'>
+      <div className='grid grid-cols-2 gap-x-3 gap-y-1.5 border-t pt-2'>
+        <div className='min-w-0 py-1'>
           <MobileLogTimeStatus
             createdAt={rowData?.created_at}
             type={rowData?.type}
@@ -356,7 +351,7 @@ function CommonLogsCard<TData>({
         )}
         <SummaryField
           cell={cells.get('token_name')}
-          valueClassName='[&_.flex-col]:max-w-none [&_.flex-col>*:not(:first-child)]:text-[11px] [&_.flex-col>*:not(:first-child)]:leading-none'
+          valueClassName='[&_.flex-col]:max-w-none [&_.flex-col>*:not(:first-child)]:text-xs [&_.flex-col>*:not(:first-child)]:leading-none'
         />
         {rowData ? (
           <MobileStreamTimingField log={rowData} />
@@ -493,7 +488,7 @@ export function UsageLogsMobileList<TData>({
   }
 
   return (
-    <div className='border-border/50 bg-card overflow-hidden rounded-lg border'>
+    <div className='grid min-w-0 gap-3'>
       {rows.map((row) => {
         const cells = new Map(
           row.getVisibleCells().map((cell) => [cell.column.id, cell])
@@ -508,7 +503,7 @@ export function UsageLogsMobileList<TData>({
           <div
             key={row.id}
             className={cn(
-              'border-border/40 border-b border-l-2 border-l-transparent p-3 transition-colors last:border-b-0',
+              'bg-card min-w-0 rounded-xl border p-3.5 wrap-anywhere motion-safe:transition-colors',
               tintClass
             )}
           >

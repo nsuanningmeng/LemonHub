@@ -119,8 +119,10 @@ For commercial licensing, please contact support@quantumnous.com
 
 :root {
   --radius: 0.5rem;
-  --brand-citrus: #d9f46b;
-  --brand-ink: #20271c;
+  --citrus: #f1d272;
+  --citrus-ink: #142c21;
+  --brand-citrus: var(--citrus);
+  --brand-ink: var(--citrus-ink);
   --ease-interface: cubic-bezier(0.2, 0.7, 0.2, 1);
   --duration-interface: 140ms;
   --app-header-height: 3.5rem;
@@ -129,20 +131,20 @@ For commercial licensing, please contact support@quantumnous.com
   /* Auto uses the browser font. Explicit Sans selects Public Sans. */
   --font-ui-sans: sans-serif;
   --font-body: var(--font-ui-sans);
-  --background: #f8f9f6;
-  --foreground: #20251f;
+  --background: #fafbf7;
+  --foreground: #142c21;
   --card: #ffffff;
   --card-foreground: var(--foreground);
   --popover: #ffffff;
   --popover-foreground: var(--foreground);
-  --primary: #33452d;
+  --primary: #14543f;
   --primary-foreground: #ffffff;
-  --secondary: #e9ede4;
-  --secondary-foreground: #303c2b;
-  --muted: #eef0ea;
-  --muted-foreground: #566054;
-  --accent: #e7edde;
-  --accent-foreground: #2c3a24;
+  --secondary: #e5efe7;
+  --secondary-foreground: #184935;
+  --muted: #edf1eb;
+  --muted-foreground: #56665e;
+  --accent: color-mix(in oklch, var(--primary) 12%, var(--background));
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.577 0.245 27.325);
   --destructive-foreground: oklch(0.985 0 0);
   --success: #2c7352;
@@ -153,24 +155,24 @@ For commercial licensing, please contact support@quantumnous.com
   --info-foreground: oklch(0.985 0 0);
   --neutral: oklch(0.708 0 0);
   --neutral-foreground: oklch(0.145 0 0);
-  --border: #d9ded5;
-  --input: #b5bdb0;
-  --ring: #627c42;
-  --chart-1: #507548;
-  --chart-2: #36838b;
-  --chart-3: #9b681d;
-  --chart-4: #76618f;
-  --chart-5: #a45147;
+  --border: #dce3da;
+  --input: #c7d3c9;
+  --ring: #26825c;
+  --chart-1: #167455;
+  --chart-2: #d39016;
+  --chart-3: #4e78ac;
+  --chart-4: #9b6dba;
+  --chart-5: #c15a39;
   --overview-accent-1: var(--chart-1);
   --overview-accent-2: var(--chart-2);
   --overview-accent-3: var(--chart-3);
-  --sidebar: #eef1e9;
-  --sidebar-foreground: #30392e;
+  --sidebar: #f0f4ed;
+  --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #dfe7d7;
-  --sidebar-accent-foreground: #253c1e;
-  --sidebar-border: #d4dbce;
+  --sidebar-accent: #e5e7cc;
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: #dbe4d8;
   --sidebar-ring: var(--ring);
   --skeleton-base: var(--muted);
   --skeleton-highlight: var(--card);
@@ -212,20 +214,20 @@ For commercial licensing, please contact support@quantumnous.com
 
 .dark {
   color-scheme: dark;
-  --background: #181d19;
-  --foreground: #e9eee6;
-  --card: #202621;
+  --background: #101915;
+  --foreground: #e8f1eb;
+  --card: #18241f;
   --card-foreground: var(--foreground);
-  --popover: #292f29;
+  --popover: #1d2b24;
   --popover-foreground: var(--foreground);
-  --primary: #c6dc9e;
-  --primary-foreground: #202719;
-  --secondary: #353e32;
-  --secondary-foreground: #e0e8d8;
-  --muted: #2a322b;
-  --muted-foreground: #b2bdaf;
-  --accent: #343e30;
-  --accent-foreground: #e2ebd9;
+  --primary: #94e2b9;
+  --primary-foreground: #112e20;
+  --secondary: #243e30;
+  --secondary-foreground: #e0f5e8;
+  --muted: #22312a;
+  --muted-foreground: #aabcb0;
+  --accent: color-mix(in oklch, var(--primary) 20%, var(--background));
+  --accent-foreground: var(--foreground);
   --destructive: oklch(0.704 0.191 22.216);
   --destructive-foreground: oklch(0.985 0 0);
   --success: #85ceaa;
@@ -236,21 +238,21 @@ For commercial licensing, please contact support@quantumnous.com
   --info-foreground: oklch(0.145 0 0);
   --neutral: oklch(0.76 0 0);
   --neutral-foreground: oklch(0.155 0 0);
-  --border: #3b453b;
-  --input: #586450;
-  --ring: #aecc82;
-  --chart-1: #a5c97a;
-  --chart-2: #72bec0;
-  --chart-3: #daa65e;
-  --chart-4: #bba3d1;
-  --chart-5: #d69787;
-  --sidebar: #151a16;
-  --sidebar-foreground: #dce4d8;
+  --border: #304438;
+  --input: #40574a;
+  --ring: #70cc9f;
+  --chart-1: #74d6aa;
+  --chart-2: #f2c760;
+  --chart-3: #8eb8f0;
+  --chart-4: #caa3f4;
+  --chart-5: #f29779;
+  --sidebar: #14201a;
+  --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #313d2d;
-  --sidebar-accent-foreground: #e2ebd9;
-  --sidebar-border: var(--border);
+  --sidebar-accent: #374632;
+  --sidebar-accent-foreground: var(--foreground);
+  --sidebar-border: #2a3e32;
   --sidebar-ring: var(--ring);
   --skeleton-base: var(--muted);
   --skeleton-highlight: #374138;
@@ -276,70 +278,6 @@ For commercial licensing, please contact support@quantumnous.com
     var(--foreground) 24%,
     var(--background)
   );
-}
-
-/* The landing page uses its own palette, including controls rendered in portals. */
-:root[data-home] {
-  --radius: 0.625rem;
-  --brand-citrus: #ffe45e;
-  --brand-ink: #17253a;
-  --background: #f7f7f3;
-  --foreground: #182437;
-  --primary: #253e62;
-  --secondary: #e9edf1;
-  --secondary-foreground: #26394f;
-  --muted: #eff1f2;
-  --muted-foreground: #566377;
-  --accent: #e6edf5;
-  --accent-foreground: #193954;
-  --border: #d5dbe1;
-  --input: #a5b0be;
-  --ring: #3a6696;
-  --chart-1: #385e9a;
-  --chart-2: #168783;
-  --chart-3: #a17420;
-  --chart-4: #865787;
-  --chart-5: #bb5d46;
-  --sidebar: #182437;
-  --sidebar-foreground: #e6edf5;
-  --sidebar-primary: var(--brand-citrus);
-  --sidebar-primary-foreground: var(--brand-ink);
-  --sidebar-accent: #2d4059;
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #35445a;
-  --sidebar-ring: #ffe45e;
-}
-
-:root.dark[data-home] {
-  --background: #151e2d;
-  --foreground: #edf1f5;
-  --card: #1c2839;
-  --popover: #243245;
-  --primary: #b7cff3;
-  --primary-foreground: #14243c;
-  --secondary: #2e3b50;
-  --secondary-foreground: #e1ebf5;
-  --muted: #263347;
-  --muted-foreground: #b2bfd0;
-  --accent: #31415a;
-  --accent-foreground: #edf3fa;
-  --border: #354559;
-  --input: #60738c;
-  --ring: #adcdf7;
-  --chart-1: #a9c9ff;
-  --chart-2: #78d0bf;
-  --chart-3: #edc276;
-  --chart-4: #d6abdc;
-  --chart-5: #efaa98;
-  --sidebar: #111a28;
-  --sidebar-foreground: #e6edf5;
-  --sidebar-primary: var(--brand-citrus);
-  --sidebar-primary-foreground: var(--brand-ink);
-  --sidebar-accent: #293a50;
-  --sidebar-accent-foreground: #ffffff;
-  --sidebar-border: #2b3b50;
-  --sidebar-ring: #ffe45e;
-  --skeleton-highlight: #35465b;
 }
 
 /* Resolve these against the active preset on body, also used by portaled controls. */

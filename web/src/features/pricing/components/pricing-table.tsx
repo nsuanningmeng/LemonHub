@@ -26,10 +26,32 @@ import {
   DataTableView,
   useDataTable,
 } from '@/components/data-table'
+import { cn } from '@/lib/utils'
 
 import { DEFAULT_PRICING_PAGE_SIZE, DEFAULT_TOKEN_UNIT } from '../constants'
 import type { PricingModel, TokenUnit } from '../types'
 import { usePricingColumns } from './pricing-columns'
+
+// Keep the name and price side by side even on narrow phones. Additional
+// fields remain available in model details at every viewport size.
+const columnLayout: Record<string, string> = {
+  model_name: 'w-[55%] sm:w-[40%] md:w-[29%] xl:w-[20%]',
+  price: 'md:w-[24%] xl:w-[16%]',
+  quota_type: 'hidden md:table-cell',
+  cached_price: 'hidden sm:table-cell',
+  vendor_name: 'hidden md:table-cell',
+  tags: 'hidden xl:table-cell',
+  supported_endpoint_types: 'hidden xl:table-cell',
+  enable_groups: 'hidden lg:table-cell',
+}
+
+function columnClassName(columnId: string, kind: 'header' | 'cell') {
+  return cn(
+    columnLayout[columnId],
+    'wrap-anywhere whitespace-normal',
+    kind === 'header' && 'text-muted-foreground font-medium'
+  )
+}
 
 export interface PricingTableProps {
   models: PricingModel[]
@@ -91,22 +113,22 @@ export const PricingTable = memo(function PricingTable(
   )
 
   return (
-    <div className='space-y-4'>
+    <div className='motion-safe:animate-in motion-safe:fade-in min-w-0 space-y-4 motion-safe:duration-200'>
       <DataTableView
         table={table}
+        tableContainerClassName='bg-card rounded-xl'
         isLoading={isLoading}
         emptyTitle={t('No Models Found')}
         emptyDescription={t('No models match your current filters.')}
         skeletonKeyPrefix='pricing-skeleton'
-        applyHeaderSize
-        getColumnClassName={(_columnId, kind) =>
-          kind === 'header' ? 'text-muted-foreground font-medium' : undefined
-        }
+        tableClassName='table-fixed'
+        getColumnClassName={columnClassName}
         renderRow={(row: Row<PricingModel>) => (
           <DataTableRow
             key={row.id}
             row={row}
             cellRenderColumns={columns}
+            getColumnClassName={columnClassName}
             tabIndex={onModelClick ? 0 : undefined}
             className='hover:bg-muted/30 focus-visible:ring-ring cursor-pointer transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
             onKeyDown={(event) => {

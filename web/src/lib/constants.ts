@@ -22,6 +22,7 @@ For commercial licensing, please contact support@quantumnous.com
 
 // System Configuration Defaults
 export const DEFAULT_SYSTEM_NAME = 'LemonHub'
+export const DEFAULT_DOCS_URL = 'https://docs.newapi.pro'
 export const DEFAULT_LOGO = '/lemonhub-mark.svg'
 
 /** Stock upstream branding is the unset state for a LemonHub installation. */

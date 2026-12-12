@@ -21,7 +21,6 @@ import { Gauge, HeartPulse, Timer } from 'lucide-react'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { IconBadge, type IconBadgeTone } from '@/components/ui/icon-badge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { getDashboardPerfMetricsSummary } from '@/features/performance-metrics/api'
 import {
@@ -96,42 +95,37 @@ export function PerformanceHealthPanel() {
   const hasData = models.length > 0
 
   return (
-    <section className='bg-card h-full min-w-0 overflow-hidden rounded-lg border'>
-      <div className='flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-3 sm:px-5'>
-        <IconBadge tone='success' size='sm'>
-          <HeartPulse />
-        </IconBadge>
+    <section className='bg-card @container/performance h-full min-w-0 overflow-hidden rounded-xl border'>
+      <div className='flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-3 @min-[26rem]/performance:px-5'>
+        <HeartPulse className='text-primary size-4 shrink-0' aria-hidden />
         <h3 className='text-base font-semibold tracking-tight'>
           {t('Performance health')}
         </h3>
-        <span className='text-muted-foreground text-xs sm:ml-auto'>
+        <span className='text-muted-foreground text-xs @min-[26rem]/performance:ml-auto'>
           {t('Performance metrics for the last 24 hours')}
         </span>
       </div>
 
-      <div className='space-y-3 p-4 sm:p-5'>
-        <div className='grid grid-cols-1 divide-y sm:grid-cols-3 sm:divide-x sm:divide-y-0'>
+      <div className='space-y-3 p-4 @min-[26rem]/performance:p-5'>
+        <div className='grid grid-cols-1 divide-y @min-[26rem]/performance:grid-cols-3 @min-[26rem]/performance:divide-x @min-[26rem]/performance:divide-y-0'>
           <MetricCell
             icon={HeartPulse}
             label={t('Success rate')}
             value={formatSuccessRate(summary.successRate, srConfig)}
             loading={loading}
             valueClassName={successRateTextClass(summary.successRate, srConfig)}
-            tone='success'
           />
           <MetricCell
             icon={Timer}
             label={t('Average latency')}
             value={formatLatency(summary.avgLatencyMs)}
             loading={loading}
-            tone='warning'
           />
           <MetricCell
             icon={Gauge}
             label={t('Throughput')}
             value={formatThroughput(summary.avgTps)}
             loading={loading}
-            tone='info'
           />
         </div>
 
@@ -147,7 +141,7 @@ export function PerformanceHealthPanel() {
               <span className='text-muted-foreground mb-1 block text-[11px] font-medium'>
                 {t('Top models by traffic')}
               </span>
-              <div className='grid grid-cols-1 gap-x-4 sm:grid-cols-2'>
+              <div className='grid grid-cols-1 gap-x-4 @min-[34rem]/performance:grid-cols-2'>
                 {topModels.map((model) => (
                   <div
                     key={model.model_name}
@@ -193,23 +187,20 @@ function MetricCell(props: {
   value: string
   loading: boolean
   valueClassName?: string
-  tone: IconBadgeTone
 }) {
   const Icon = props.icon
   return (
-    <div className='flex min-w-0 flex-wrap items-center justify-between gap-x-2 py-2.5 sm:block sm:px-3 sm:first:pl-0'>
+    <div className='flex min-w-0 flex-wrap items-center justify-between gap-x-2 py-2.5 @min-[26rem]/performance:block @min-[26rem]/performance:px-3 @min-[26rem]/performance:first:pl-0'>
       <div className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
-        <IconBadge tone={props.tone} size='xs'>
-          <Icon />
-        </IconBadge>
-        <span className='truncate'>{props.label}</span>
+        <Icon className='size-3.5 shrink-0' />
+        <span className='wrap-anywhere'>{props.label}</span>
       </div>
       {props.loading ? (
         <Skeleton className='mt-1.5 h-5 w-16' />
       ) : (
         <div
           className={cn(
-            'text-lg font-semibold tracking-tight tabular-nums sm:mt-1.5 sm:text-xl',
+            'overflow-x-auto text-lg font-semibold tracking-tight whitespace-nowrap tabular-nums @min-[26rem]/performance:mt-1.5 @min-[26rem]/performance:text-xl',
             props.valueClassName
           )}
         >

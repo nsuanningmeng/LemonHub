@@ -25,6 +25,8 @@ import { AnnouncementDetailModal } from '@/features/dashboard/components/overvie
 import { useAnnouncements } from '@/features/dashboard/hooks/use-status-data'
 import { getPreviewText } from '@/features/dashboard/lib/text'
 import type { AnnouncementItem } from '@/features/dashboard/types'
+import { getAnnouncementColorClass } from '@/lib/colors'
+import { cn } from '@/lib/utils'
 
 export function AnnouncementBanner() {
   const { t } = useTranslation()
@@ -96,7 +98,10 @@ export function AnnouncementBanner() {
                   >
                     <span
                       aria-hidden='true'
-                      className='bg-warning size-1.5 shrink-0 rounded-full'
+                      className={cn(
+                        'size-1.5 shrink-0 rounded-full',
+                        getAnnouncementColorClass(item.type)
+                      )}
                     />
                     {preview}
                   </button>

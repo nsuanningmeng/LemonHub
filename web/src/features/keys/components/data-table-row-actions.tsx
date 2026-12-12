@@ -190,19 +190,19 @@ export function DataTableRowActions<TData>({
   }
 
   return (
-    <div className='-ml-1.5 flex items-center gap-1'>
+    <div className='text-muted-foreground flex items-center gap-1'>
       <Tooltip>
         <TooltipTrigger
           render={
             <Button
               variant='ghost'
-              size='icon-sm'
+              size='icon'
               onClick={handleToggleStatus}
               disabled={isTogglingStatus}
               aria-label={toggleLabel}
               className={
                 isEnabled
-                  ? 'text-destructive hover:text-destructive'
+                  ? 'hover:bg-destructive/10 hover:text-destructive'
                   : 'text-emerald-600 hover:text-emerald-600 dark:text-emerald-400 dark:hover:text-emerald-400'
               }
             />
@@ -218,7 +218,7 @@ export function DataTableRowActions<TData>({
           render={
             <Button
               variant='ghost'
-              size='icon-sm'
+              size='icon'
               onClick={() => {
                 setCurrentRow(apiKey)
                 setOpen('update')

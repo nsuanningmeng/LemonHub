@@ -178,3 +178,14 @@ test('failed preference update restores subscription-only selection and warning'
   await waitFor(() => expect(selector).toHaveTextContent('Subscription Only'))
   expect(screen.getByText(/Requests will be rejected/)).toBeInTheDocument()
 })
+
+test('billing preference and refresh controls have independent accessible names alongside plan details', async () => {
+  mockSubscription('wallet_first', 'none')
+  render(<SubscriptionPlansCard topupInfo={null} />)
+  expect(
+    await screen.findByRole('combobox', { name: 'Billing' })
+  ).toHaveTextContent('Wallet First')
+  expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled()
+  expect(screen.getByRole('heading', { name: 'Monthly plan' })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Subscribe Now' })).toBeEnabled()
+})

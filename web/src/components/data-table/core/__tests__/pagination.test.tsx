@@ -48,9 +48,16 @@ test('navigating to the second page moves the current-page marker and enables th
   const previous = screen.getByRole('button', { name: 'Go to previous page' })
   expect(previous).toBeDisabled()
   const next = screen.getByRole('button', { name: 'Go to next page' })
+  expect(next.parentElement).toHaveClass('flex-wrap')
+  expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(
+    'Go to page 1'
+  )
   next.focus()
   await user.keyboard('{Enter}')
   expect(screen.getByRole('button', { current: 'page' })).toHaveTextContent('2')
+  expect(screen.getByRole('button', { current: 'page' })).toHaveAccessibleName(
+    'Go to page 2'
+  )
   expect(previous).toBeEnabled()
 })
 
@@ -81,4 +88,11 @@ test.each(['zhCN', 'zhTW'])(
 test('shows an empty result count without inventing a first row', () => {
   render(<PaginatedRecords data={[]} />)
   expect(screen.getByText('No records')).toBeVisible()
+  expect(
+    screen.queryByRole('button', { current: 'page' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.getByRole('button', { name: 'Go to previous page' })
+  ).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Go to next page' })).toBeDisabled()
 })

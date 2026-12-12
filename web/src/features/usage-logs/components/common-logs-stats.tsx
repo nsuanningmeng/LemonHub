@@ -30,25 +30,14 @@ import { useLogsViewScope, useUsageLogsContext } from './usage-logs-provider'
 
 const route = getRouteApi('/_authenticated/usage-logs/$section')
 
-function StatBadge(props: { label: string; value: string | number }) {
-  return (
-    <span className='inline-flex min-h-7 items-baseline gap-1.5 text-xs'>
-      <span className='text-muted-foreground'>{props.label}</span>
-      <span className='text-foreground font-mono font-semibold tabular-nums'>
-        {props.value}
-      </span>
-    </span>
-  )
-}
-
 export function CommonLogsStats() {
   const { t } = useTranslation()
-  const { isAdminView: isAdmin } = useLogsViewScope()
+  const { isAdminView: isAdmin, viewerId } = useLogsViewScope()
   const searchParams = route.useSearch()
   const { sensitiveVisible } = useUsageLogsContext()
 
   const { data: stats, isLoading } = useQuery({
-    queryKey: ['usage-logs-stats', isAdmin, searchParams],
+    queryKey: ['usage-logs-stats', isAdmin, viewerId, searchParams],
     queryFn: async () => {
       const params = buildApiParams({
         page: 1,
@@ -66,27 +55,42 @@ export function CommonLogsStats() {
         ? result.data || DEFAULT_LOG_STATS
         : DEFAULT_LOG_STATS
     },
-    placeholderData: (previousData) => previousData,
+    placeholderData: (previousData, previousQuery) => {
+      const [, admin, account] = previousQuery?.queryKey ?? []
+      return admin === isAdmin && account === viewerId
+        ? previousData
+        : undefined
+    },
   })
 
-  if (isLoading) {
-    return (
-      <div className='flex max-w-full items-center gap-2'>
-        <Skeleton className='h-7 w-[150px] rounded-md' />
-        <Skeleton className='h-7 w-[100px] rounded-md' />
-        <Skeleton className='h-7 w-[120px] rounded-md' />
-      </div>
-    )
-  }
+  const metrics = [
+    {
+      label: t('Usage'),
+      value: sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••',
+    },
+    { label: t('RPM'), value: stats?.rpm || 0 },
+    { label: t('TPM'), value: stats?.tpm || 0 },
+  ]
 
   return (
-    <div className='flex flex-wrap items-center gap-x-4 gap-y-1.5'>
-      <StatBadge
-        label={t('Usage')}
-        value={sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••'}
-      />
-      <StatBadge label={t('RPM')} value={stats?.rpm || 0} />
-      <StatBadge label={t('TPM')} value={stats?.tpm || 0} />
-    </div>
+    <dl
+      className='flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 sm:gap-x-8'
+      aria-busy={isLoading}
+    >
+      {metrics.map((metric) => (
+        <div key={metric.label} className='min-w-0 flex-1 sm:flex-auto'>
+          <dt className='text-muted-foreground text-xs font-medium'>
+            {metric.label}
+          </dt>
+          <dd className='mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums sm:text-lg'>
+            {isLoading ? (
+              <Skeleton className='h-6 w-16 max-w-full' />
+            ) : (
+              metric.value
+            )}
+          </dd>
+        </div>
+      ))}
+    </dl>
   )
 }

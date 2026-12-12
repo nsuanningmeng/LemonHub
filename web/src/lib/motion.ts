@@ -18,6 +18,28 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { Transition, Variants } from 'motion/react'
 
+// Older implementations start a transition even if the types callback
+// would have returned false. Keep the local entry animation there.
+export const supportsRouteTransitions =
+  typeof document !== 'undefined' &&
+  typeof document.startViewTransition === 'function' &&
+  window.CSS?.supports?.('selector(:active-view-transition-type(navigate))') ===
+    true
+
+export function navigationTransition(change: {
+  pathChanged: boolean
+  fromLocation?: unknown
+}): string[] | false {
+  if (
+    !change.fromLocation ||
+    !change.pathChanged ||
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  ) {
+    return false
+  }
+  return ['navigate']
+}
+
 const EASE_OUT_CUBIC = [0.33, 1, 0.68, 1] as const
 
 const DURATION = {
@@ -37,16 +59,9 @@ export const MOTION_TRANSITION: Record<string, Transition> = {
 
 export const MOTION_VARIANTS = {
   pageEnter: {
-    initial: { opacity: 0, y: 8, filter: 'blur(4px)' },
-    animate: {
-      opacity: 1,
-      y: 0,
-      // Exact zero blur can blank the page on some Android renderers.
-      // Preserve the blur animation, then release the filter after it finishes.
-      filter: 'blur(0.01px)',
-      transitionEnd: { filter: 'none' },
-    },
-    exit: { opacity: 0, y: -4, filter: 'blur(2px)' },
+    initial: { opacity: 0.35, y: 6 },
+    animate: { opacity: 1, y: 0, transitionEnd: { filter: 'none' } },
+    exit: { opacity: 0 },
   },
   fadeIn: {
     initial: { opacity: 0 },

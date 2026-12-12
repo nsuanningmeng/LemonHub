@@ -100,9 +100,14 @@ export function usePayment() {
   const calculatePaymentAmount = useCallback(
     async (topupAmount: number, paymentType: string) => {
       const requestId = ++quoteRequestId.current
-      setCalculating(true)
       setAmount(0)
       setError(null)
+      // Invalid edits must also supersede a payment method's pending quote.
+      if (topupAmount <= 0) {
+        setCalculating(false)
+        return null
+      }
+      setCalculating(true)
       try {
         const calculatedAmount = await requestPaymentAmount(
           topupAmount,

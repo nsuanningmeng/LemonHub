@@ -27,42 +27,44 @@ export function SetupProgress(props: { currentStep: number }) {
   const { t } = useTranslation()
 
   return (
-    <ol
-      aria-label={t('System setup wizard')}
-      className='grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4'
-    >
-      {SETUP_STEPS.map((step, index) => {
-        const active = props.currentStep === index
-        const completed = props.currentStep > index
-        return (
-          <li
-            key={step.titleKey}
-            aria-current={active ? 'step' : undefined}
-            className={cn(
-              'border-border text-muted-foreground border-t-2 py-2',
-              completed && 'border-primary/40',
-              active && 'border-primary text-foreground'
-            )}
-          >
-            <div className='flex items-baseline gap-2 text-sm font-semibold'>
+    <div className='bg-muted/70 min-w-0 rounded-t-2xl p-5 sm:p-8 md:rounded-s-2xl md:rounded-tr-none lg:p-10'>
+      <h1 className='text-lg font-semibold tracking-tight md:text-2xl'>
+        {t('System setup wizard')}
+      </h1>
+      <ol
+        aria-label={t('System setup wizard')}
+        className='mt-4 flex justify-between gap-2 md:mt-9 md:flex-col md:gap-6'
+      >
+        {SETUP_STEPS.map((step, index) => {
+          const active = props.currentStep === index
+          const completed = props.currentStep > index
+          return (
+            <li
+              key={step.titleKey}
+              aria-current={active ? 'step' : undefined}
+              className={cn(
+                'flex min-w-0 items-center gap-3 text-sm',
+                active
+                  ? 'text-foreground font-semibold'
+                  : 'text-muted-foreground'
+              )}
+            >
               <span
-                className='font-mono text-xs tabular-nums'
                 aria-hidden='true'
-              >
-                {completed ? (
-                  <Check className='inline size-3' />
-                ) : (
-                  String(index + 1).padStart(2, '0')
+                className={cn(
+                  'grid size-8 shrink-0 place-items-center rounded-full text-sm font-semibold tabular-nums motion-safe:transition-colors',
+                  active && 'bg-(--citrus) text-(--citrus-ink)',
+                  completed && 'bg-primary text-primary-foreground',
+                  !active && !completed && 'border-input bg-card border'
                 )}
+              >
+                {completed ? <Check className='size-4' /> : index + 1}
               </span>
-              {t(step.titleKey)}
-            </div>
-            <p className='text-muted-foreground mt-1 hidden text-xs leading-relaxed sm:block'>
-              {t(step.descriptionKey)}
-            </p>
-          </li>
-        )
-      })}
-    </ol>
+              <span className='sr-only md:not-sr-only'>{t(step.titleKey)}</span>
+            </li>
+          )
+        })}
+      </ol>
+    </div>
   )
 }

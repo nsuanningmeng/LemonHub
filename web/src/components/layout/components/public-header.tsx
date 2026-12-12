@@ -35,7 +35,7 @@ import {
   SheetTrigger,
 } from '@/components/ui/sheet'
 import { Skeleton } from '@/components/ui/skeleton'
-import { useIsMobile } from '@/hooks/use-mobile'
+import { useMediaQuery } from '@/hooks/use-media-query'
 import { useNotifications } from '@/hooks/use-notifications'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
@@ -87,6 +87,7 @@ export function PublicHeader(props: PublicHeaderProps) {
 
   const { t } = useTranslation()
   const navigate = useNavigate()
+  const [scrolled, setScrolled] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [authPromptTarget, setAuthPromptTarget] =
     useState<AuthPromptTarget | null>(null)
@@ -97,7 +98,7 @@ export function PublicHeader(props: PublicHeaderProps) {
   const isHome = useContext(HomePublicShellContext)
   const dynamicLinks = useTopNavLinks(isHome)
   const notifications = useNotifications()
-  const isMobile = useIsMobile()
+  const compact = useMediaQuery('(width < 40rem)')
   const isAuthenticated = !!user
   const displaySiteName = customSiteName || systemName
   const links = dynamicLinks.length > 0 ? dynamicLinks : navLinks
@@ -110,6 +111,13 @@ export function PublicHeader(props: PublicHeaderProps) {
   let primaryLinks = productLinks.length ? productLinks : links.slice(0, 3)
   if (links.length <= 4) primaryLinks = links
   const secondaryLinks = links.filter((link) => !primaryLinks.includes(link))
+
+  useEffect(() => {
+    const onScroll = () => setScrolled(window.scrollY > 20)
+    onScroll()
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
 
   useEffect(() => {
     if (!authPromptTarget) return
@@ -197,26 +205,17 @@ export function PublicHeader(props: PublicHeaderProps) {
     <>
       <header
         className={cn(
-          'bg-background fixed inset-x-0 top-0 z-40 border-b',
+          'site-header bg-background fixed inset-x-0 top-0 z-40 border-b transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none',
+          scrolled ? 'border-border shadow-xs' : 'border-transparent',
           props.className
         )}
       >
-        <div
-          className={cn(
-            'mx-auto flex h-16 max-w-[76rem] items-center gap-3 px-5 md:px-8',
-            isHome && 'md:gap-6'
-          )}
-        >
+        <div className='mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:gap-5 lg:px-8'>
           <Link
             to={homeUrl}
-            className='text-foreground focus-visible:ring-ring inline-flex max-w-56 min-w-0 items-center gap-2.5 rounded-sm focus-visible:ring-2'
+            className='group text-foreground focus-visible:ring-ring inline-flex max-w-56 min-w-0 items-center gap-2 rounded-md focus-visible:ring-2'
           >
-            <span
-              className={cn(
-                'flex shrink-0 items-center justify-center',
-                isHome ? 'size-8' : 'size-7'
-              )}
-            >
+            <span className='grid size-9 shrink-0 place-items-center motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:-rotate-6'>
               {loading && <Skeleton className='size-full rounded-md' />}
               {!loading &&
                 (customLogo ?? (
@@ -229,10 +228,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                 ))}
             </span>
             <span
-              className={cn(
-                'truncate font-semibold tracking-tight',
-                isHome ? 'text-xl' : 'text-lg'
-              )}
+              className='min-w-0 truncate text-xl font-bold tracking-[-0.035em]'
               title={displaySiteName}
             >
               {loading ? <Skeleton className='h-5 w-20' /> : displaySiteName}
@@ -255,10 +251,9 @@ export function PublicHeader(props: PublicHeaderProps) {
                     links={isHome ? primaryLinks : links}
                     onNavigate={handleNavLinkClick}
                     className={cn(
-                      'hover:bg-muted aria-[current=page]:text-foreground shrink-0 rounded-sm py-2 text-sm font-medium whitespace-nowrap',
-                      isHome
-                        ? 'px-3 aria-[current=page]:font-semibold'
-                        : 'aria-[current=page]:decoration-primary px-2 underline-offset-[5px] aria-[current=page]:underline'
+                      'hover:bg-muted aria-[current=page]:text-foreground relative flex h-10 shrink-0 items-center rounded-lg px-2 text-sm font-medium whitespace-nowrap focus-visible:outline-2 aria-[current=page]:font-semibold',
+                      'aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-3 aria-[current=page]:after:bottom-0 aria-[current=page]:after:h-[3px] aria-[current=page]:after:rounded-full aria-[current=page]:after:bg-(--citrus)',
+                      isHome && 'xl:px-3'
                     )}
                   />
                   {isHome && secondaryLinks.length > 0 && (
@@ -272,20 +267,12 @@ export function PublicHeader(props: PublicHeaderProps) {
             </nav>
           )}
 
-          <div className='ms-auto flex shrink-0 items-center gap-0.5 sm:gap-1'>
-            {isHome && !isMobile && hasUtilityControls && (
-              <div className='hidden items-center gap-0.5 md:flex'>
-                {utilityControls}
-              </div>
+          <div className='flex shrink-0 items-center gap-1'>
+            {!compact && hasUtilityControls && (
+              <div className='flex items-center gap-0.5'>{utilityControls}</div>
             )}
-            {!isHome && utilityControls}
             {showAuthButtons && (
-              <div
-                className={cn(
-                  isHome ? 'ms-2' : 'ms-1 border-s ps-2',
-                  !isHome && !isAuthenticated && 'hidden sm:block'
-                )}
-              >
+              <div className='sm:border-border sm:ms-2 sm:border-s sm:ps-4'>
                 {loading && <Skeleton className='h-8 w-18 rounded-md' />}
                 {!loading &&
                   (isAuthenticated ? (
@@ -294,7 +281,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                     <Button
                       nativeButton={false}
                       role='link'
-                      size='sm'
+                      className='h-9 px-4 font-semibold'
                       render={<Link to='/sign-in' />}
                     >
                       {t('Sign in')}
@@ -323,10 +310,10 @@ export function PublicHeader(props: PublicHeaderProps) {
               <SheetContent
                 side='right'
                 showCloseButton={false}
-                className='w-[min(85vw,21rem)] gap-0 overflow-y-auto'
+                className='w-[min(90vw,23rem)] max-w-full gap-0 overflow-y-auto'
               >
                 <div className='flex min-h-16 items-center justify-between gap-4 border-b px-5'>
-                  <SheetTitle className='min-w-0 truncate'>
+                  <SheetTitle className='min-w-0 truncate text-lg font-bold'>
                     {displaySiteName}
                   </SheetTitle>
                   <SheetClose
@@ -344,19 +331,19 @@ export function PublicHeader(props: PublicHeaderProps) {
                 {props.showNavigation !== false && (
                   <nav
                     aria-label={t('Mobile navigation')}
-                    className='flex flex-col px-4 py-3'
+                    className='flex flex-col gap-1 px-3 py-4'
                   >
                     <NavLinkList
                       links={props.mobileLinks ?? links}
                       onNavigate={(event, link) =>
                         handleNavLinkClick(event, link, true)
                       }
-                      className='hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground flex min-h-11 items-center rounded-md px-3 py-2 text-base font-medium'
+                      className='hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground flex min-h-12 shrink-0 items-center rounded-lg px-4 py-2 text-base font-medium wrap-anywhere'
                     />
                   </nav>
                 )}
-                {isHome && isMobile && hasUtilityControls && (
-                  <div className='mt-auto flex flex-wrap items-center gap-2 border-t px-5 py-3'>
+                {compact && hasUtilityControls && (
+                  <div className='mt-auto flex flex-wrap items-center justify-evenly gap-2 border-t px-5 py-3'>
                     {utilityControls}
                   </div>
                 )}

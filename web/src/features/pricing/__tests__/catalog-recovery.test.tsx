@@ -144,10 +144,16 @@ test('active billing expressions keep catalog categories and sidebar selection s
   const categories = within(
     screen.getByRole('region', { name: 'Browse models' })
   )
-  const sidebar = within(
-    screen.getByRole('complementary', { name: 'Catalog filters' })
-  )
   await user.click(categories.getByRole('button', { name: /^Per Request/ }))
+  expect(
+    screen.queryByRole('article', { name: 'chat-model' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('article', { name: 'image-model' })).toBeVisible()
+  const filter = screen.getByRole('button', { name: 'Filter' })
+  await user.click(filter)
+  const sidebar = within(
+    await screen.findByRole('complementary', { name: 'Catalog filters' })
+  )
   const billingDisclosure = sidebar.getByRole('button', {
     name: 'Pricing Type',
   })
@@ -157,18 +163,21 @@ test('active billing expressions keep catalog categories and sidebar selection s
     'aria-pressed',
     'true'
   )
-  expect(
-    screen.queryByRole('article', { name: 'chat-model' })
-  ).not.toBeInTheDocument()
-  expect(screen.getByRole('article', { name: 'image-model' })).toBeVisible()
   await user.click(sidebar.getByRole('button', { name: /^Token-based/ }))
+  await user.click(screen.getByRole('button', { name: 'Done' }))
+  expect(
+    await screen.findByRole('article', { name: 'chat-model' })
+  ).toBeVisible()
   expect(
     categories.getByRole('button', { name: /^Token-based/ })
   ).toHaveAttribute('aria-pressed', 'true')
   expect(
     screen.queryByRole('article', { name: 'image-model' })
   ).not.toBeInTheDocument()
-  await user.click(sidebar.getByRole('button', { name: 'Reset' }))
+  await user.click(filter)
+  await user.click(await screen.findByRole('button', { name: 'Reset' }))
+  await user.click(screen.getByRole('button', { name: 'Done' }))
+  await screen.findByRole('article', { name: 'image-model' })
   expect(
     categories.getByRole('button', { name: /^All Models/ })
   ).toHaveAttribute('aria-pressed', 'true')

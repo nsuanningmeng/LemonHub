@@ -22,8 +22,7 @@ import * as React from 'react'
 
 import { cn } from '@/lib/utils'
 
-export const tableTypography =
-  'w-full caption-bottom text-[13px] leading-5 tabular-nums'
+export const tableTypography = 'w-full caption-bottom text-sm tabular-nums'
 
 function Table({ className, ...props }: React.ComponentProps<'table'>) {
   return (
@@ -54,7 +53,7 @@ function TableBody({ className, ...props }: React.ComponentProps<'tbody'>) {
   return (
     <tbody
       data-slot='table-body'
-      className={cn('[&>tr]:h-12 [&_tr:last-child]:border-0', className)}
+      className={cn('[&>tr]:h-14 [&_tr:last-child]:border-0', className)}
       {...props}
     />
   )
@@ -78,7 +77,7 @@ function TableRow({ className, ...props }: React.ComponentProps<'tr'>) {
     <tr
       data-slot='table-row'
       className={cn(
-        'group data-[state=selected]:bg-muted border-b transition-colors hover:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--background))] has-aria-expanded:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--background))]',
+        'group data-[state=selected]:bg-accent border-b border-border/70 motion-safe:transition-colors hover:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--background))] has-aria-expanded:[background-color:color-mix(in_oklch,var(--muted)_50%,var(--background))]',
         className
       )}
       {...props}
@@ -91,7 +90,7 @@ function TableHead({ className, ...props }: React.ComponentProps<'th'>) {
     <th
       data-slot='table-head'
       className={cn(
-        'text-muted-foreground h-9 px-3 text-left align-middle text-xs font-semibold whitespace-nowrap [&:has([role=checkbox])]:pr-0',
+        'text-muted-foreground h-10 px-3 text-start align-middle text-xs font-semibold whitespace-nowrap [&:has([role=checkbox])]:pr-0',
         className
       )}
       {...props}

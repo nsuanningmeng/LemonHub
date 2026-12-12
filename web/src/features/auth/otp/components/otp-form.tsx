@@ -146,7 +146,7 @@ export function OtpForm({ className, redirectTo, ...props }: OtpFormProps) {
     <Form {...form}>
       <form
         onSubmit={form.handleSubmit(onSubmit)}
-        className={cn('grid gap-4', className)}
+        className={cn('grid grid-cols-1 gap-5', className)}
         {...props}
       >
         <FormField
@@ -160,11 +160,11 @@ export function OtpForm({ className, redirectTo, ...props }: OtpFormProps) {
               <FormControl>
                 {useBackupCode ? (
                   <Input
-                    placeholder={t('Enter backup code (e.g., CAWD-OQDV)')}
+                    placeholder='XXXX-XXXX'
                     {...field}
                     maxLength={BACKUP_CODE_LENGTH}
                     autoComplete='off'
-                    className='font-mono uppercase'
+                    className='h-11 font-mono uppercase'
                     onChange={(e) => {
                       const formatted = formatBackupCode(e.target.value)
                       field.onChange(formatted)
@@ -174,7 +174,7 @@ export function OtpForm({ className, redirectTo, ...props }: OtpFormProps) {
                   <InputOTP
                     maxLength={OTP_LENGTH}
                     {...field}
-                    containerClassName='justify-between overflow-x-clip [overflow-clip-margin:4px] sm:[&>[data-slot="input-otp-group"]>div]:w-12'
+                    containerClassName='justify-between overflow-x-clip [overflow-clip-margin:4px] [&_[data-slot=input-otp-slot]]:h-11 [&_[data-slot=input-otp-slot]]:w-[clamp(2rem,10vw,3rem)]'
                   >
                     <InputOTPGroup>
                       <InputOTPSlot index={0} />
@@ -205,7 +205,7 @@ export function OtpForm({ className, redirectTo, ...props }: OtpFormProps) {
 
         <Button
           type='submit'
-          className='mt-2 w-full'
+          className='h-auto min-h-11 w-full gap-2 py-2 text-base font-semibold [overflow-wrap:anywhere] whitespace-normal'
           disabled={!isFormValid || isLoading}
         >
           {isLoading ? <Loader2 className='h-4 w-4 animate-spin' /> : null}
@@ -217,7 +217,7 @@ export function OtpForm({ className, redirectTo, ...props }: OtpFormProps) {
             type='button'
             variant='link'
             size='sm'
-            className='text-primary min-h-10 p-0'
+            className='text-primary h-auto min-h-10 max-w-full p-0 whitespace-normal'
             onClick={handleToggleMode}
           >
             {useBackupCode ? t('Use authenticator code') : t('Use backup code')}
@@ -226,7 +226,7 @@ export function OtpForm({ className, redirectTo, ...props }: OtpFormProps) {
             type='button'
             variant='link'
             size='sm'
-            className='text-primary min-h-10 p-0'
+            className='text-primary h-auto min-h-10 max-w-full p-0 whitespace-normal'
             onClick={handleBackToLogin}
           >
             {t('Back to login')}

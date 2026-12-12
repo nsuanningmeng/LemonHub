@@ -25,6 +25,7 @@ import { Button } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
 import { useSystemConfig } from '@/hooks/use-system-config'
 import { getSelf } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { AffiliateRewardsCard } from './components/affiliate-rewards-card'
 import { BillingHistoryDialog } from './components/dialogs/billing-history-dialog'
@@ -62,6 +63,12 @@ interface WalletProps {
 }
 
 export function Wallet(props: WalletProps) {
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  // Funding quotes, selected plans and dialogs belong to one account.
+  return <AccountWallet key={userId} {...props} />
+}
+
+function AccountWallet(props: WalletProps) {
   const { t } = useTranslation()
   const addFundsRef = useRef<HTMLElement | null>(null)
   const [user, setUser] = useState<UserWalletData | null>(null)
@@ -334,7 +341,7 @@ export function Wallet(props: WalletProps) {
           </Button>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='mx-auto flex w-full max-w-7xl flex-col gap-4 sm:gap-5'>
+          <div className='@container/wallet mx-auto flex w-full max-w-7xl min-w-0 flex-col gap-4 sm:gap-5'>
             <WalletStatsCard
               user={user}
               loading={userLoading}
@@ -351,8 +358,8 @@ export function Wallet(props: WalletProps) {
             <div
               className={
                 showSubscriptionPanel
-                  ? 'grid gap-4 xl:grid-cols-[minmax(0,1.05fr)_minmax(360px,0.95fr)] xl:items-start'
-                  : 'grid gap-4'
+                  ? 'grid min-w-0 grid-cols-1 gap-4 @min-[56rem]/wallet:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] @min-[56rem]/wallet:items-start'
+                  : 'grid min-w-0 grid-cols-1 gap-4'
               }
             >
               <section

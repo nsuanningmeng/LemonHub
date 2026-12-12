@@ -17,55 +17,121 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { Link } from '@tanstack/react-router'
-import { ArrowUpRight } from 'lucide-react'
+import { ArrowRight, Terminal } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
+import { CopyButton } from '@/components/copy-button'
+import { GatewayIllustration } from '@/components/gateway-illustration'
+import { buttonVariants } from '@/components/ui/button'
 import { useStatus } from '@/hooks/use-status'
-import { DEFAULT_SYSTEM_NAME } from '@/lib/constants'
+import { useTopNavLinks } from '@/hooks/use-top-nav-links'
+import { DEFAULT_SYSTEM_NAME, resolveSystemName } from '@/lib/constants'
+import { cn } from '@/lib/utils'
 
-import { GatewayAtlas } from '../gateway-atlas'
+import { resolveGatewayUrl } from '../../lib/gateway-url'
 
 export function Hero(props: { isAuthenticated: boolean }) {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const siteTitle = status?.system_name?.trim()
-  const firstLine = status?.home_title_line1?.trim()
-  const secondLine = status?.home_title_line2?.trim()
+  const pricing = useTopNavLinks().find((link) => link.href === '/pricing')
+  const canRegister =
+    !status?.self_use_mode_enabled && status?.register_enabled !== false
+  const access = canRegister ? '/sign-up' : '/sign-in'
+  const siteTitle = resolveSystemName(status?.system_name)
   const badge =
     status?.home_badge?.trim() ||
-    (siteTitle !== DEFAULT_SYSTEM_NAME ? siteTitle : undefined)
-
+    (Number(status?.site_id) > 0 || siteTitle !== DEFAULT_SYSTEM_NAME
+      ? siteTitle
+      : undefined)
+  const endpoint = `${resolveGatewayUrl(status?.server_address)}/v1`
   return (
     <section
       aria-labelledby='home-title'
-      className='gateway-hero'
-      data-custom-heading={firstLine || secondLine ? true : undefined}
+      className='mx-auto grid max-w-7xl items-center gap-3 px-4 pt-10 pb-5 sm:px-6 sm:pt-16 md:grid-cols-2 md:gap-0 md:py-14 lg:px-8 lg:py-12'
     >
-      <GatewayAtlas />
-      <div id='gateway-heading' className='gateway-hero-content'>
-        {badge && <div className='gateway-signature'>{badge}</div>}
-        <h1 id='home-title'>
-          <span>{firstLine || t('The developer’s')}</span>{' '}
-          <span>{secondLine || t('AI gateway')}</span>
+      <div className='min-w-0 text-center md:text-start'>
+        {badge && (
+          <p className='text-primary mb-4 text-base font-semibold wrap-anywhere'>
+            {badge}
+          </p>
+        )}
+        <h1
+          id='home-title'
+          className='text-[clamp(2rem,9vw,4.5rem)] leading-[1.14] font-[780] tracking-[-0.035em] text-balance wrap-anywhere md:text-[clamp(2.25rem,5.3vw,4.5rem)]'
+        >
+          <span className='block'>
+            {status?.home_title_line1?.trim() || t('One API.')}
+          </span>{' '}
+          <span className='relative isolate inline-block max-w-full'>
+            {status?.home_title_line2?.trim() || t('Many AI models.')}
+            <svg
+              className='absolute -bottom-[.09em] left-0 -z-10 h-[.26em] w-full text-(--citrus) dark:opacity-50'
+              aria-hidden='true'
+              viewBox='0 0 480 20'
+              preserveAspectRatio='none'
+            >
+              <path
+                d='M3 14Q195 -7 463 7Q490 10 472 15Q202 8 11 20Z'
+                fill='currentColor'
+              />
+            </svg>
+          </span>
         </h1>
-        <p>
+        <p className='text-muted-foreground mx-auto mt-6 max-w-[29rem] text-base leading-relaxed text-pretty md:mx-0 lg:mt-8 lg:text-lg'>
           {t(
-            'Use one API address for your models and see usage and cost for each request.'
+            'Compare model prices, connect with one API key, and track usage and costs in one place.'
           )}
         </p>
-        <div className='gateway-actions'>
+        <div className='mt-7 flex flex-wrap justify-center gap-3 md:justify-start lg:mt-9'>
+          {pricing && (
+            <Link
+              to={pricing.requiresAuth ? '/sign-in' : '/pricing'}
+              search={
+                pricing.requiresAuth ? { redirect: '/pricing' } : undefined
+              }
+              className={cn(
+                buttonVariants({ size: 'lg' }),
+                'group h-12 gap-2 px-3.5 text-sm font-semibold lg:gap-3 lg:px-5 lg:text-base'
+              )}
+            >
+              {t('Models & pricing')}
+              <ArrowRight
+                aria-hidden
+                className='size-[18px] motion-safe:transition-transform motion-safe:group-hover:translate-x-1'
+              />
+            </Link>
+          )}
           <Link
-            className='gateway-primary'
-            to={props.isAuthenticated ? '/dashboard' : '/sign-up'}
+            to={props.isAuthenticated ? '/dashboard' : access}
+            className={cn(
+              buttonVariants({
+                size: 'lg',
+                variant: pricing ? 'outline' : 'default',
+              }),
+              'h-12 gap-2 px-3.5 text-sm lg:px-5 lg:text-base',
+              pricing && 'bg-card'
+            )}
           >
-            {props.isAuthenticated ? t('Go to Dashboard') : t('Get Started')}{' '}
-            <ArrowUpRight aria-hidden='true' />
-          </Link>
-          <Link className='gateway-secondary' to='/pricing'>
-            {t('Browse models')}
+            <Terminal aria-hidden className='size-[18px]' />
+            {props.isAuthenticated ? t('Console') : t('Start building')}
           </Link>
         </div>
+        <div className='text-muted-foreground mt-5 flex min-w-0 items-center justify-center gap-1.5 text-sm md:justify-start'>
+          <span className='shrink-0 font-medium'>{t('Base URL')}</span>
+          <code
+            className='min-w-0 truncate font-mono text-[.8125rem] select-all'
+            title={endpoint}
+          >
+            {endpoint}
+          </code>
+          <CopyButton
+            value={endpoint}
+            aria-label={t('Copy API address')}
+            className='size-9'
+          />
+        </div>
       </div>
+      <GatewayIllustration className='home-gateway mx-auto block w-full max-w-[26rem] md:max-w-none' />
     </section>
   )
 }

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { StatusBadge, type StatusVariant } from '@/components/status-badge'
+import { cn } from '@/lib/utils'
 
 import {
   getExpressionBillingLabel,
@@ -34,27 +34,25 @@ interface ModelBillingModeBadgeProps {
 
 export function ModelBillingModeBadge(props: ModelBillingModeBadgeProps) {
   const { t } = useTranslation()
-  let label = t('Per Request')
-  let variant: StatusVariant = 'purple'
-
+  let labelKey = 'Per Request'
   if (isDynamicPricingModel(props.model)) {
-    const labelKey = getExpressionBillingLabel(props.model.billing_expr || '')
-    label = t(labelKey)
-    if (labelKey === 'Token-based') variant = 'info'
-    else if (labelKey === 'Per Request') variant = 'purple'
-    else variant = 'warning'
+    labelKey = getExpressionBillingLabel(props.model.billing_expr || '')
   } else if (isTokenBasedModel(props.model)) {
-    label = t('Token-based')
-    variant = 'info'
+    labelKey = 'Token-based'
   }
 
   return (
-    <StatusBadge
-      label={label}
-      variant={variant}
-      copyable={false}
-      size='sm'
-      className={props.className}
-    />
+    <span
+      className={cn(
+        'inline-flex max-w-full items-center rounded-md px-2 py-1 text-xs font-medium wrap-anywhere whitespace-normal',
+        labelKey === 'Token-based' && 'bg-accent text-accent-foreground',
+        labelKey === 'Per Request' && 'bg-muted text-foreground',
+        labelKey === 'Dynamic Pricing' &&
+          'bg-amber-100 text-amber-950 dark:bg-amber-950 dark:text-amber-100',
+        props.className
+      )}
+    >
+      {t(labelKey)}
+    </span>
   )
 }

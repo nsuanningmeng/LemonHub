@@ -101,7 +101,7 @@ export function ForgotPasswordForm({
     <Form {...form}>
       <form
         onSubmit={form.handleSubmit(onSubmit)}
-        className={cn('grid gap-2', className)}
+        className={cn('grid grid-cols-1 gap-5', className)}
         {...props}
       >
         <FormField
@@ -109,12 +109,13 @@ export function ForgotPasswordForm({
           name='email'
           render={({ field }) => (
             <FormItem>
-              <FormLabel>Email</FormLabel>
+              <FormLabel>{t('Email')}</FormLabel>
               <FormControl>
                 <Input
+                  className='h-11'
                   type='email'
                   autoComplete='email'
-                  placeholder='name@example.com'
+                  placeholder={t('name@example.com')}
                   {...field}
                 />
               </FormControl>
@@ -123,19 +124,8 @@ export function ForgotPasswordForm({
           )}
         />
 
-        <Button
-          type='submit'
-          className='mt-2 h-auto min-h-8 [overflow-wrap:anywhere] whitespace-normal'
-          disabled={isLoading || isActive || !captchaReady}
-        >
-          {isActive
-            ? t('Resend ({{seconds}}s)', { seconds: secondsLeft })
-            : t('Send reset email')}
-          {isLoading ? <Loader2 className='animate-spin' /> : <ArrowRight />}
-        </Button>
-
         {isCaptchaEnabled && (
-          <div className='mt-2'>
+          <div className='min-w-0 overflow-x-auto'>
             <CaptchaWidget
               key={captchaWidgetKey}
               onVerify={setCaptchaToken}
@@ -143,6 +133,17 @@ export function ForgotPasswordForm({
             />
           </div>
         )}
+
+        <Button
+          type='submit'
+          className='h-auto min-h-11 w-full gap-2 py-2 text-base font-semibold [overflow-wrap:anywhere] whitespace-normal'
+          disabled={isLoading || isActive || !captchaReady}
+        >
+          {isActive
+            ? t('Resend ({{seconds}}s)', { seconds: secondsLeft })
+            : t('Send reset email')}
+          {isLoading ? <Loader2 className='animate-spin' /> : <ArrowRight />}
+        </Button>
       </form>
     </Form>
   )

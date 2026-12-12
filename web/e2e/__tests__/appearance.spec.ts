@@ -158,7 +158,7 @@ test('choosing a color preset updates colored statistics as well as controls', a
     .toBe(actionBefore)
 })
 
-test('serif preference reaches Astryx headings after navigation and reload', async ({
+test('serif preference reaches the homepage heading after navigation and reload', async ({
   page,
 }) => {
   await page.getByRole('button', { name: 'Open theme settings' }).click()
@@ -232,11 +232,8 @@ test('centered content keeps the workspace toolbar full width on large screens',
       })
     )
   )
-  const viewportWidth = await page.evaluate(
-    () => document.documentElement.clientWidth
-  )
-  expect(headerRect.left).toBeCloseTo(0, 0)
-  expect(headerRect.width).toBeCloseTo(viewportWidth, 0)
+  expect(headerRect.left).toBeCloseTo(mainRect.left, 0)
+  expect(headerRect.width).toBeCloseTo(mainRect.width, 0)
   expect(mainRect.width).toBeGreaterThan(1280)
   expect(contentRect.width).toBeGreaterThan(0)
   expect(contentRect.width).toBeLessThanOrEqual(1280)
