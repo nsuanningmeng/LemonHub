@@ -10,6 +10,7 @@ import (
 )
 
 type ClaudeResponseInfo = claudemessages.ClaudeResponseInfo
+type GeminiToChatStreamState = geminichat.GeminiToChatStreamState
 
 type ChatToResponsesStreamEvent = oaichat.ChatToResponsesStreamEvent
 type ChatToResponsesStreamState = oaichat.ChatToResponsesStreamState
@@ -90,6 +91,10 @@ func ResponsesStatusFromChatFinishReason(finishReason string) (string, *dto.Inco
 
 func UsageFromChatUsage(src *dto.Usage) *dto.Usage {
 	return oaichat.UsageFromChatUsage(src)
+}
+
+func NewGeminiToChatStreamState(id string, created int64) *GeminiToChatStreamState {
+	return geminichat.NewGeminiToChatStreamState(id, created)
 }
 
 func NewChatToResponsesStreamState(id string, model string) *ChatToResponsesStreamState {

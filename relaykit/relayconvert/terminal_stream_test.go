@@ -16,19 +16,16 @@ func TestGeminiToOpenAIStatefulStreamTerminal(t *testing.T) {
 		chunk                *dto.GeminiChatResponse
 		wantFinishReason     string
 		wantFinishOnFinalize bool
-		wantEmptyFinishDelta bool
 	}{
 		{
-			name:                 "stop",
-			chunk:                terminalTestGeminiChunk("Hello", "STOP", false),
-			wantFinishReason:     types.FinishReasonStop,
-			wantEmptyFinishDelta: true,
+			name:             "stop",
+			chunk:            terminalTestGeminiChunk("Hello", "STOP", false),
+			wantFinishReason: types.FinishReasonStop,
 		},
 		{
-			name:                 "tool call",
-			chunk:                terminalTestGeminiChunk("", "STOP", true),
-			wantFinishReason:     types.FinishReasonToolCalls,
-			wantEmptyFinishDelta: true,
+			name:             "tool call",
+			chunk:            terminalTestGeminiChunk("", "STOP", true),
+			wantFinishReason: types.FinishReasonToolCalls,
 		},
 		{
 			name:             "non stop finish reason",
@@ -40,7 +37,6 @@ func TestGeminiToOpenAIStatefulStreamTerminal(t *testing.T) {
 			chunk:                terminalTestGeminiChunk("partial", "", false),
 			wantFinishReason:     types.FinishReasonStop,
 			wantFinishOnFinalize: true,
-			wantEmptyFinishDelta: true,
 		},
 	}
 
@@ -91,10 +87,9 @@ func TestGeminiToOpenAIStatefulStreamTerminal(t *testing.T) {
 			assert.Equal(t, 4, finish.Usage.PromptTokens)
 			assert.Equal(t, 2, finish.Usage.CompletionTokens)
 			assert.Equal(t, 6, finish.Usage.TotalTokens)
-			if tt.wantEmptyFinishDelta {
-				assert.Nil(t, finish.Choices[0].Delta.Content)
-				assert.Empty(t, finish.Choices[0].Delta.ToolCalls)
-			}
+			assert.Nil(t, finish.Choices[0].Delta.Content)
+			assert.Empty(t, finish.Choices[0].Delta.ToolCalls)
+			assert.Empty(t, finish.Choices[0].Delta.GetReasoningContent())
 
 			repeatedFinal, err := FinalizeStreamResponse(nil, info, state)
 			require.NoError(t, err)
