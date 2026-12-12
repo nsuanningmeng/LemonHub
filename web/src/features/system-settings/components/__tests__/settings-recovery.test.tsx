@@ -16,7 +16,11 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  onlineManager,
+  QueryClient,
+  QueryClientProvider,
+} from '@tanstack/react-query'
 import {
   createMemoryHistory,
   createRootRoute,
@@ -33,11 +37,11 @@ import { SettingsPage } from '../settings-page'
 
 afterEach(cleanup)
 
-test.each(['network', 'server'])(
+test.each(['network', 'server', 'paused'])(
   'a %s read failure allows a keyboard retry without exposing default settings',
   async (failure) => {
     const get = vi.spyOn(api, 'get')
-    if (failure === 'network') {
+    if (failure !== 'server') {
       get.mockRejectedValueOnce(new Error('offline'))
     } else {
       get.mockResolvedValueOnce({
@@ -75,11 +79,23 @@ test.each(['network', 'server'])(
       }),
     })
     await router.load()
-    render(
-      <QueryClientProvider client={client}>
-        <RouterProvider router={router} />
-      </QueryClientProvider>
-    )
+    if (failure === 'paused') onlineManager.setOnline(false)
+    try {
+      render(
+        <QueryClientProvider client={client}>
+          <RouterProvider router={router} />
+        </QueryClientProvider>
+      )
+      if (failure === 'paused') {
+        expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+        expect(await screen.findByRole('status')).toHaveAttribute(
+          'aria-busy',
+          'true'
+        )
+      }
+    } finally {
+      if (failure === 'paused') onlineManager.setOnline(true)
+    }
     const retry = await screen.findByRole('button', { name: 'Retry' })
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
     retry.focus()

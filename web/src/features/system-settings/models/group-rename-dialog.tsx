@@ -31,7 +31,6 @@ import { useAuthStore } from '@/stores/auth-store'
 import { renameGroup } from '../api'
 
 const groupQueries = new Set([
-  'system-options',
   'groups',
   'channels',
   'models',
@@ -68,9 +67,14 @@ export function GroupRenameDialog(props: GroupRenameDialogProps) {
       if (auth.user?.group === request.old_name) {
         auth.setUser({ ...auth.user, group: request.new_name })
       }
-      await client.invalidateQueries({
-        predicate: ({ queryKey }) => groupQueries.has(String(queryKey[0])),
-      })
+      // A failed background refetch keeps the old pricing maps editable.
+      // Drop them after commit so Retry can only reload current settings.
+      await Promise.all([
+        client.resetQueries({ queryKey: ['system-options'], exact: true }),
+        client.invalidateQueries({
+          predicate: ({ queryKey }) => groupQueries.has(String(queryKey[0])),
+        }),
+      ])
       if (result.message) toast.warning(result.message)
       else toast.success(t('Renamed successfully'))
       props.onClose()

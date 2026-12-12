@@ -47,7 +47,9 @@ function renderPricingForm(
     GroupSpecialUsableGroup?: string
   } = {}
 ) {
-  const client = new QueryClient()
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
   const user = userEvent.setup()
   const post = vi.spyOn(api, 'post')
   const save = vi.fn(async () => {})
@@ -469,4 +471,29 @@ test('choosing an IME candidate in the confirmation field prevents native Enter 
   }
   expect(post).not.toHaveBeenCalled()
   expect(dialog.getByRole('button', { name: 'Rename' })).toBeEnabled()
+})
+
+test('failed settings refresh after a committed rename discards stale prices and retries only the read', async () => {
+  const { user, get, post, client } = renderPricingForm()
+  post.mockResolvedValueOnce({ data: { success: true, message: '' } })
+  get.mockRejectedValueOnce(new Error('refresh unavailable'))
+  get.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: [{ key: 'GroupRatio', value: '{"premium":0.8}' }],
+    },
+  })
+  const input = screen.getByDisplayValue('vip')
+  await user.clear(input)
+  await user.type(input, 'premium{Enter}')
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.click(dialog.getByRole('button', { name: 'Rename' }))
+  await waitFor(() =>
+    expect(client.getQueryState(['system-options'])?.status).toBe('error')
+  )
+  expect(client.getQueryData(['system-options'])).toBeUndefined()
+  await client.refetchQueries({ queryKey: ['system-options'] })
+  await waitFor(() => expect(screen.getByDisplayValue('premium')).toBeEnabled())
+  expect(get).toHaveBeenCalledTimes(2)
+  expect(post).toHaveBeenCalledTimes(1)
 })

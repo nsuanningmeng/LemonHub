@@ -113,7 +113,7 @@ export function SettingsPage<
   resolveSettings,
 }: SettingsPageProps<TSettings, TSectionId, TExtraArgs>) {
   const { t } = useTranslation()
-  const { data, isLoading, isError, isFetching, refetch } = useSystemOptions()
+  const { data, isPending, isError, isFetching, refetch } = useSystemOptions()
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const params = useParams({ from: routePath as any })
   const activeSection = (params?.section ?? defaultSection) as TSectionId
@@ -129,7 +129,8 @@ export function SettingsPage<
       : baseSettings
   }, [data?.data, defaultSettings, resolveSettings])
 
-  if (isLoading) {
+  // A paused request has no saved settings yet, even while offline.
+  if (isPending) {
     return (
       <SettingsPageFrame title={t(sectionMeta.titleKey)}>
         <div
