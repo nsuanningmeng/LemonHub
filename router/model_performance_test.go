@@ -79,7 +79,7 @@ func setupModelPerformanceRouter(t *testing.T) (*gin.Engine, *model.User) {
 	t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
 	require.NoError(t, db.AutoMigrate(
 		&model.User{}, &model.UserSession{}, &model.Token{}, &model.Channel{},
-		&model.Ability{}, &model.Model{}, &model.Vendor{}, &model.PerfMetric{},
+		&model.Ability{}, &model.Model{}, &model.Vendor{}, &model.PerfMetric{}, &model.Option{},
 	))
 	require.NoError(t, i18n.Init())
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"public":1,"private":1}`))

@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	hosttypes "github.com/QuantumNous/new-api/types"
 
 	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
@@ -20,6 +21,13 @@ import (
 func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.NewAPIError, *dto.RealtimeUsage) {
 	if info == nil || info.ClientWs == nil || info.TargetWs == nil {
 		return types.NewError(fmt.Errorf("invalid websocket connection"), types.ErrorCodeBadResponse), nil
+	}
+
+	// Direct callers can enter without a channel pricing snapshot. Resolve
+	// it once before the readers start. HandleGroupRatio marks a free group
+	// with GroupSpecialRatio=-1 or HasSpecialRatio, so zero stays free.
+	if info.PriceData.GroupRatioInfo == (hosttypes.GroupRatioInfo{}) && info.PriceData.ModelRatio == 0 && !info.PriceData.FreeModel {
+		info.PriceData.GroupRatioInfo = helper.HandleGroupRatio(c, info)
 	}
 
 	info.IsStream = true
