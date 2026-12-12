@@ -454,3 +454,19 @@ test('ordinary price edits block inline changes without losing unsaved values', 
   expect(post).not.toHaveBeenCalled()
   expect(price).toHaveValue(0.5)
 })
+
+test('choosing an IME candidate in the confirmation field prevents native Enter submission', async () => {
+  const { user, rename, post } = renderPricingForm()
+  await user.click(rename)
+  const dialog = within(await screen.findByRole('dialog'))
+  const input = dialog.getByRole('textbox', { name: 'New group name' })
+  await user.type(input, '新组')
+  for (const ime of [
+    { isComposing: true, keyCode: 13 },
+    { isComposing: false, keyCode: 229 },
+  ]) {
+    expect(fireEvent.keyDown(input, { key: 'Enter', ...ime })).toBe(false)
+  }
+  expect(post).not.toHaveBeenCalled()
+  expect(dialog.getByRole('button', { name: 'Rename' })).toBeEnabled()
+})

@@ -25,6 +25,7 @@ import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { isComposingKeyboardEvent } from '@/lib/keyboard'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { renameGroup } from '../api'
@@ -136,6 +137,11 @@ export function GroupRenameDialog(props: GroupRenameDialogProps) {
           aria-invalid={!!error}
           aria-describedby={error ? `${id}-error` : undefined}
           disabled={rename.isPending}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && isComposingKeyboardEvent(event)) {
+              event.preventDefault()
+            }
+          }}
           onChange={(event) => {
             if (serverError) rename.reset()
             setName(event.target.value)
