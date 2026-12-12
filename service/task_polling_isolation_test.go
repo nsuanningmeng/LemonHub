@@ -172,3 +172,37 @@ func TestSunoPollingDefersConflictingResultsBeforeBilling(t *testing.T) {
 	assert.Equal(t, balance, getUserQuota(t, id))
 	assert.Zero(t, countLogs(t))
 }
+
+func TestTaskPollingRotatesPastUnavailableChannel(t *testing.T) {
+	setupPollingIsolation(t)
+	previousCursor := taskPollCursor
+	taskPollCursor = new(model.TaskPollCursor)
+	t.Cleanup(func() { taskPollCursor = previousCursor })
+	constant.TaskQueryLimit, constant.TaskTimeoutMinutes = 1, 0
+	seedTaskPollingChannel(t, 602, true)
+	requests := make(chan string, 4)
+	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor {
+		return &taskPollingCredentialProbe{requests: requests}
+	}
+	for _, id := range []int{601, 602} {
+		task := makeTask(id, id, 200, 0, BillingSourceWallet, 0)
+		task.Platform, task.TaskID, task.PrivateData.Key = "kling", fmt.Sprint(id), "probe"
+		task.SubmitTime, task.Progress = time.Now().Unix(), "100%"
+		require.NoError(t, model.DB.Create(task).Error)
+	}
+	// A permanently unavailable first row must not monopolize the batch.
+	require.Equal(t, 1, RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
+	require.Empty(t, requests)
+	// Continuous appends must not prevent the cursor wrapping back to 601.
+	extra := makeTask(603, 602, 200, 0, BillingSourceWallet, 0)
+	extra.Platform, extra.TaskID, extra.PrivateData.Key = "kling", "603", "probe"
+	require.NoError(t, model.DB.Create(extra).Error)
+	require.Equal(t, 1, RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
+	require.Len(t, requests, 1)
+	assert.Equal(t, "602/probe/602", <-requests)
+	// The previous first row must also be retried when it recovers.
+	seedTaskPollingChannel(t, 601, true)
+	require.Equal(t, 1, RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
+	require.Len(t, requests, 1)
+	assert.Equal(t, "601/probe/601", <-requests)
+}

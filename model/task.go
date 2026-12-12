@@ -5,6 +5,7 @@ import (
 	"database/sql/driver"
 	"encoding/json"
 	"errors"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -549,6 +550,46 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 	err := unfinishedSyncTasks(DB).Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
+	}
+	return tasks
+}
+
+// TaskPollCursor rotates bounded batches without writing to task rows. Each
+// cycle has a fixed upper ID so that new submissions cannot postpone retries
+// indefinitely. A restart simply begins a new cycle.
+type TaskPollCursor struct {
+	mu             sync.Mutex
+	after, through int64
+}
+
+func (cursor *TaskPollCursor) Next(limit int) []*Task {
+	cursor.mu.Lock()
+	defer cursor.mu.Unlock()
+
+	if cursor.after > 0 && limit > 0 {
+		var tasks []*Task
+		err := unfinishedSyncTasks(DB).
+			Where("id > ? AND id <= ?", cursor.after, cursor.through).
+			Order("id").Limit(limit).Find(&tasks).Error
+		if err != nil {
+			return nil
+		}
+		if len(tasks) > 0 {
+			cursor.after = tasks[len(tasks)-1].ID
+			if len(tasks) < limit || cursor.after == cursor.through {
+				cursor.after = 0
+			}
+			return tasks
+		}
+		// The remaining rows may have finished via realtime queries.
+	}
+	cursor.after = 0
+	tasks := GetAllUnFinishSyncTasks(limit)
+	if limit > 0 && len(tasks) == limit {
+		var latest Task
+		if err := DB.Select("id").Last(&latest).Error; err == nil && latest.ID > tasks[len(tasks)-1].ID {
+			cursor.after, cursor.through = tasks[len(tasks)-1].ID, latest.ID
+		}
 	}
 	return tasks
 }
