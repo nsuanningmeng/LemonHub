@@ -242,6 +242,15 @@ func TestEnsureEmailAvailableIsCaseInsensitiveWithinSite(t *testing.T) {
 	require.ErrorIs(t, EnsureEmailAvailable(" taken@example.COM ", siteA, 0), ErrEmailAlreadyTaken)
 	require.NoError(t, EnsureEmailAvailable("taken@example.com", siteA, user.Id))
 	require.NoError(t, EnsureEmailAvailable("taken@example.com", siteB, 0))
+
+	// A legacy space-padded address that resolves for login and reset must
+	// also stay reserved on registration and binding.
+	require.NoError(t, DB.Model(&user).Update("email", "  Taken@Example.com ").Error)
+	assert.ErrorIs(t, EnsureEmailAvailable("taken@example.com", siteA, 0), ErrEmailAlreadyTaken)
+	assert.True(t, IsEmailAlreadyTaken("taken@example.com", siteA))
+	exists, err := CheckUserExistOrDeleted("new-account", "taken@example.com", siteA)
+	require.NoError(t, err)
+	assert.True(t, exists)
 }
 
 func TestInsertRejectsCaseInsensitiveDuplicateEmailWithinSite(t *testing.T) {
@@ -493,4 +502,48 @@ func TestResetUserPasswordByEmailUsesCaseInsensitiveSameSiteMatch(t *testing.T) 
 	require.NoError(t, DB.Where("username = ? AND site_id = ?", "unique", siteId).First(&unique).Error)
 	assert.True(t, common.ValidatePasswordAndHash("NewPassword123", unique.Password))
 	require.ErrorIs(t, ResetUserPasswordByEmail("missing@example.com", "NewPassword123", siteId), ErrEmailNotFound)
+}
+
+func TestExactAccountEmailLookupIsSiteScoped(t *testing.T) {
+	setupUserUpdateTestState(t)
+	checkExactAccountEmail(t, DB)
+}
+
+func checkExactAccountEmail(t *testing.T, db *gorm.DB) {
+	t.Helper()
+	const address = "cafe@example.test"
+	const password = "old-password-123"
+	hash, err := common.Password2Hash(password)
+	require.NoError(t, err)
+	for _, user := range []User{
+		{Username: "other-site", SiteId: 1, Email: address, AffCode: "other", Password: hash, Status: common.UserStatusEnabled},
+		{Username: "accent-1", Email: "café@example.test", AffCode: "one", Password: hash, Status: common.UserStatusEnabled},
+		{Username: "accent-2", Email: "cafè@example.test", AffCode: "two", Password: hash, Status: common.UserStatusEnabled},
+	} {
+		require.NoError(t, db.Create(&user).Error)
+	}
+	// MySQL's default accent-insensitive collation matches both neighbours.
+	require.ErrorIs(t, (&User{Email: address}).FillUserByEmail(0), ErrEmailNotFound)
+	require.ErrorIs(t, (&User{Username: address, Password: password}).ValidateAndFill(), ErrInvalidCredentials)
+	require.ErrorIs(t, ResetUserPasswordByEmail(address, "new-password-123", 0), ErrEmailNotFound)
+	user := User{Username: "member", Email: "Cafe@Example.Test", AffCode: "mine", Password: hash, Status: common.UserStatusEnabled}
+	require.NoError(t, db.Create(&user).Error)
+	lookup := User{Email: address}
+	require.NoError(t, lookup.FillUserByEmail(0))
+	assert.Equal(t, user.Id, lookup.Id)
+	for _, identifier := range []string{"member", "CAFE@example.test"} {
+		login := User{Username: identifier, Password: password}
+		require.NoError(t, login.ValidateAndFill())
+		assert.Equal(t, user.Id, login.Id)
+	}
+	require.NoError(t, ResetUserPasswordByEmail(address, "new-password-123", 0))
+	var unchanged int64
+	require.NoError(t, db.Model(&User{}).Where("id <> ? AND password = ?", user.Id, hash).Count(&unchanged).Error)
+	assert.EqualValues(t, 3, unchanged)
+	login := User{Username: address, Password: "new-password-123"}
+	require.NoError(t, login.ValidateAndFill())
+	require.NoError(t, db.Create(&User{Username: "duplicate", Email: address, AffCode: "dup", Password: hash, Status: common.UserStatusEnabled}).Error)
+	require.ErrorIs(t, (&User{Email: address}).FillUserByEmail(0), ErrEmailAmbiguous)
+	require.ErrorIs(t, (&User{Username: address, Password: "new-password-123"}).ValidateAndFill(), ErrInvalidCredentials)
+	require.ErrorIs(t, ResetUserPasswordByEmail(address, "second-password", 0), ErrEmailAmbiguous)
 }

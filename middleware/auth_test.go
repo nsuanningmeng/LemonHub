@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/alicebob/miniredis/v2"
@@ -183,6 +184,8 @@ func TestTryUserAuthCredentialClassification(t *testing.T) {
 	gin.SetMode(gin.TestMode)
 
 	patUser := createMiddlewarePATUser(t, "optional-pat-user", "optional.pat.with-dots")
+	disabled := createMiddlewarePATUser(t, "disabled", "disabled-pat")
+	require.NoError(t, model.DB.Model(disabled).Update("status", common.UserStatusDisabled).Error)
 	internalUser := createMiddlewarePATUser(t, "optional-session-user", "unrelated-pat")
 	now := time.Now().Unix()
 	session := &model.UserSession{
@@ -235,6 +238,7 @@ func TestTryUserAuthCredentialClassification(t *testing.T) {
 		{name: "dotted unmatched credential", token: "ordinary.key.with-dots", wantStatus: http.StatusOK},
 		{name: "third party jwt", token: externalToken, wantStatus: http.StatusOK},
 		{name: "valid pat", token: "optional.pat.with-dots", wantStatus: http.StatusOK, wantUserID: patUser.Id, wantPAT: true},
+		{name: "disabled PAT cannot reveal private groups", token: "disabled-pat", wantStatus: http.StatusUnauthorized, wantErrorCode: "AUTH_USER_DISABLED"},
 		{name: "valid internal access jwt", token: accessToken, wantStatus: http.StatusOK, wantUserID: internalUser.Id},
 		{name: "expired internal access jwt", token: issueExpiredDashboardAccessToken(t, identity), wantStatus: http.StatusUnauthorized, wantErrorCode: "AUTH_TOKEN_EXPIRED"},
 		{name: "tampered internal access jwt", token: tamperDashboardToken(accessToken), wantStatus: http.StatusUnauthorized, wantErrorCode: "AUTH_UNAUTHORIZED"},
@@ -341,6 +345,50 @@ func TestTokenAuthReadOnlyEnforcesIPWithoutRejectingExpiredQuota(t *testing.T) {
 				}
 				assert.Equal(t, want, response.Code)
 				assert.Equal(t, want == http.StatusNoContent, handled)
+			}
+		})
+	}
+}
+
+// Self-deleting an account soft-deletes the user but leaves its API keys in
+// place; those keys must be rejected as invalid, not as a database failure,
+// including when Redis still held the owner from an earlier request.
+func TestTokenAuthRejectsKeysOfDeletedUser(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	gin.SetMode(gin.TestMode)
+	router := gin.New()
+	router.GET("/v1/chat/completions", TokenAuth(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	router.GET("/api/usage/token", TokenAuthReadOnly(), func(c *gin.Context) { c.Status(http.StatusOK) })
+	request := func(path, key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer sk-"+key)
+		req.Header.Set("Accept-Language", "zh-CN")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, req)
+		return response
+	}
+
+	for _, redisEnabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("redis=%t", redisEnabled), func(t *testing.T) {
+			setupDashboardAuthMiddlewareTest(t)
+			if redisEnabled {
+				useRateLimitMiniRedis(t)
+			}
+			user := createMiddlewarePATUser(t, "deleted-key-owner", "deleted-key-owner-pat")
+			key := "deletedownerkey0123456789abcdefghijklmnopqrstuvwx"
+			require.NoError(t, model.DB.Create(&model.Token{
+				UserId: user.Id, Key: key, Name: "owner key", Status: common.TokenStatusEnabled,
+				ExpiredTime: -1, UnlimitedQuota: true,
+			}).Error)
+
+			for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
+				assert.Equal(t, http.StatusOK, request(path, key).Code, path)
+			}
+			require.NoError(t, model.DeleteUserById(user.Id))
+			for _, path := range []string{"/v1/chat/completions", "/api/usage/token"} {
+				response := request(path, key)
+				assert.Equal(t, http.StatusUnauthorized, response.Code, path)
+				assert.JSONEq(t, request(path, "invalidkey").Body.String(), response.Body.String(), path)
 			}
 		})
 	}

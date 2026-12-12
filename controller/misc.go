@@ -1,6 +1,7 @@
 package controller
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -403,7 +404,9 @@ func SendPasswordResetEmail(c *gin.Context) {
 	// reveal whether the account exists, and mailing a dead address only damages
 	// SMTP sender reputation.
 	siteId := middleware.GetRequestSiteId(c)
-	if model.IsEmailAlreadyTaken(email, siteId) && !model.IsEmailHardBounced(email) {
+	user := model.User{Email: email}
+	if err := user.FillUserByEmail(siteId); err == nil && !model.IsEmailHardBounced(email) {
+		email = model.NormalizeEmail(user.Email)
 		code := common.GenerateVerificationCode(0)
 		verificationKey := passwordResetVerificationKey(email, siteId)
 		if err := common.RegisterVerificationCodeWithKey(verificationKey, code, common.PasswordResetPurpose); err != nil {
@@ -419,7 +422,8 @@ func SendPasswordResetEmail(c *gin.Context) {
 			"<p>点击 <a href='%s'>此处</a> 进行密码重置。</p>"+
 			"<p>如果链接无法点击，请尝试点击下面的链接或将其复制到浏览器中打开：<br> %s </p>"+
 			"<p>重置链接 %d 分钟内有效，如果不是本人操作，请忽略。</p>", common.SystemName, link, link, common.VerificationValidMinutes)
-		err := common.SendEmail(subject, email, content)
+		// Honor the stored spelling of legacy case-sensitive local parts.
+		err := common.SendEmail(subject, strings.TrimSpace(user.Email), content)
 		if err != nil {
 			if _, cleanupErr := common.VerifyCodeWithKey(verificationKey, code, common.PasswordResetPurpose); cleanupErr != nil {
 				logger.LogError(c.Request.Context(), "failed to revoke undelivered password reset verification code")
@@ -427,6 +431,8 @@ func SendPasswordResetEmail(c *gin.Context) {
 			service.RecordEmailSendFailure(email, err)
 			logger.LogError(c.Request.Context(), fmt.Sprintf("failed to send password reset email to %s: %s", email, err.Error()))
 		}
+	} else if err != nil && !errors.Is(err, model.ErrEmailNotFound) {
+		logger.LogWarn(c.Request.Context(), "unable to resolve a unique password reset recipient")
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,
@@ -441,9 +447,9 @@ type PasswordResetRequest struct {
 
 func ResetPassword(c *gin.Context) {
 	var req PasswordResetRequest
-	err := common.DecodeJson(c.Request.Body, &req)
+	err := common.DecodeJsonBody(c.Request.Body, &req)
 	req.Email = model.NormalizeEmail(req.Email)
-	if req.Email == "" || req.Token == "" {
+	if err != nil || req.Email == "" || req.Token == "" {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "无效的参数",

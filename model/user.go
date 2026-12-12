@@ -419,7 +419,7 @@ func CheckUserExistOrDeleted(username string, email string, siteId int) (bool, e
 	if email == "" {
 		err = DB.Unscoped().First(&user, "username = ? AND site_id = ?", username, siteId).Error
 	} else {
-		err = DB.Unscoped().First(&user, "(username = ? OR LOWER(email) = ?) AND site_id = ?", username, email, siteId).Error
+		err = DB.Unscoped().First(&user, "(username = ? OR LOWER(TRIM(email)) = ?) AND site_id = ?", username, email, siteId).Error
 	}
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -442,7 +442,7 @@ func emailQuery(tx *gorm.DB, email string, siteId int) *gorm.DB {
 		tx = DB
 	}
 	return tx.Unscoped().Model(&User{}).
-		Where("LOWER(email) = ? AND site_id = ?", NormalizeEmail(email), siteId)
+		Where("LOWER(TRIM(email)) = ? AND site_id = ?", NormalizeEmail(email), siteId)
 }
 
 func IsEmailAvailable(email string, siteId int, excludeUserID int) (bool, error) {
@@ -1161,11 +1161,15 @@ func (user *User) ValidateAndFill() (err error) {
 	if username == "" || password == "" {
 		return ErrUserEmptyCredentials
 	}
-	// find by username or email, scoped to the caller-provided site_id (set before
-	// calling, e.g. from the request Host) so sub-sites have isolated accounts.
-	err = DB.Where("(username = ? OR LOWER(email) = ?) AND site_id = ?", username, NormalizeEmail(username), user.SiteId).First(user).Error
+	// Preserve username semantics. Email login requires one exact normalized
+	// match on the current site, including site_id=0 for the main site.
+	err = DB.Where("username = ? AND site_id = ?", username, user.SiteId).First(user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) && strings.Contains(username, "@") {
+		user.Email = username
+		err = user.FillUserByEmail(user.SiteId)
+	}
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		if errors.Is(err, gorm.ErrRecordNotFound) || errors.Is(err, ErrEmailNotFound) || errors.Is(err, ErrEmailAmbiguous) {
 			return ErrInvalidCredentials
 		}
 		return fmt.Errorf("%w: %v", ErrDatabase, err)
@@ -1188,12 +1192,40 @@ func (user *User) FillUserById() error {
 	return nil
 }
 
-func (user *User) FillUserByEmail(siteId int) error {
-	if user.Email == "" {
-		return errors.New("email 为空！")
+// Check every candidate before resolving an identity. MySQL collations may
+// treat accented letters as equal, so a SQL LIMIT could hide the exact match
+// or a same-site duplicate. Soft-deleted accounts cannot authenticate.
+func uniqueUserByEmail(tx *gorm.DB, email string, siteID int) (*User, error) {
+	email = NormalizeEmail(email)
+	if email == "" {
+		return nil, ErrEmailNotFound
 	}
-	// Explicit site_id condition: struct-query would drop site_id=0 (the main site).
-	DB.Where("LOWER(email) = ? AND site_id = ?", NormalizeEmail(user.Email), siteId).First(user)
+	var candidates []User
+	if err := tx.Where("LOWER(TRIM(email)) = ? AND site_id = ?", email, siteID).Find(&candidates).Error; err != nil {
+		return nil, err
+	}
+	var matched *User
+	for i := range candidates {
+		if NormalizeEmail(candidates[i].Email) != email {
+			continue
+		}
+		if matched != nil {
+			return nil, ErrEmailAmbiguous
+		}
+		matched = &candidates[i]
+	}
+	if matched == nil {
+		return nil, ErrEmailNotFound
+	}
+	return matched, nil
+}
+
+func (user *User) FillUserByEmail(siteID int) error {
+	matched, err := uniqueUserByEmail(DB, user.Email, siteID)
+	if err != nil {
+		return err
+	}
+	*user = *matched
 	return nil
 }
 
@@ -1237,7 +1269,7 @@ func (user *User) fillByExternalIdentity(column, subject string, siteId int) err
 // report taken instead of silently allowing more duplicates.
 func IsEmailAlreadyTaken(email string, siteId int) bool {
 	email = NormalizeEmail(email)
-	return email != "" && DB.Unscoped().Where("LOWER(email) = ? AND site_id = ?", email, siteId).Find(&User{}).RowsAffected > 0
+	return email != "" && emailQuery(DB, email, siteId).Limit(1).Find(&User{}).RowsAffected > 0
 }
 
 // BindUserEmail sets the user's email after re-verifying same-site uniqueness
@@ -1366,19 +1398,19 @@ func ResetUserPasswordByEmail(email string, password string, siteId int) error {
 	var userId int
 	if err = DB.Transaction(func(tx *gorm.DB) error {
 		return withNormalizedEmailLock(tx, email, siteId, func(tx *gorm.DB) error {
-			var ids []int
-			if err := tx.Model(&User{}).
-				Where("LOWER(email) = ? AND site_id = ?", email, siteId).
-				Pluck("id", &ids).Error; err != nil {
+			matched, err := uniqueUserByEmail(tx.Select("id", "email"), email, siteId)
+			if err != nil {
 				return err
 			}
-			switch len(ids) {
-			case 0:
+			userId = matched.Id
+			// A concurrent bind can move this account to another address.
+			// Recheck under its row lock before changing any auth state.
+			var current User
+			if err := lockForUpdate(tx).Select("id", "email").Where("id = ? AND site_id = ?", userId, siteId).First(&current).Error; err != nil {
+				return err
+			}
+			if NormalizeEmail(current.Email) != email {
 				return ErrEmailNotFound
-			case 1:
-				userId = ids[0]
-			default:
-				return ErrEmailAmbiguous
 			}
 			if _, err := IncrementUserAuthVersionWithTx(tx, userId); err != nil {
 				return err

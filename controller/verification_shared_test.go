@@ -332,3 +332,34 @@ func TestSharedVerificationFailedOlderDeliveryPreservesResend(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, verified)
 }
+
+func TestResetDeliveryUsesUniqueStoredAddressAndRejectsMalformedBody(t *testing.T) {
+	db, _ := setupSharedVerification(t)
+	smtp := startVerificationSMTP(t, false)
+	const email = "User+Tag@Example.Test"
+	const path = "/reset/send?email=user%2Btag%40example.test"
+	require.NoError(t, db.Create(&model.User{Username: "old", Email: email, SiteId: 7, Password: "old", AffCode: "one"}).Error)
+	sent := verificationRequest(SendPasswordResetEmail, 7, 0, path, "")
+	require.Equal(t, true, verificationResponse(t, sent)["success"])
+	require.Len(t, smtp.messages, 1)
+	message := <-smtp.messages
+	assert.Contains(t, message, "To: "+email+"\n")
+	link := regexp.MustCompile(`href='([^']+)'`).FindStringSubmatch(message)
+	require.Len(t, link, 2)
+	parsed, err := url.Parse(link[1])
+	require.NoError(t, err)
+	assert.Equal(t, model.NormalizeEmail(email), parsed.Query().Get("email"))
+	code := parsed.Query().Get("token")
+	require.NotEmpty(t, code)
+	malformed := fmt.Sprintf(`{"email":%q,"token":%q} {}`, email, code)
+	response := verificationRequest(ResetPassword, 7, 0, "/reset", malformed)
+	assert.Equal(t, false, verificationResponse(t, response)["success"])
+	verified, err := common.VerifyCodeWithKey(passwordResetVerificationKey(email, 7), code, common.PasswordResetPurpose)
+	require.NoError(t, err)
+	assert.True(t, verified, "malformed data must not consume a valid reset code")
+
+	require.NoError(t, db.Create(&model.User{Username: "duplicate", Email: strings.ToLower(email), SiteId: 7, AffCode: "two"}).Error)
+	resp := verificationRequest(SendPasswordResetEmail, 7, 0, path, "")
+	assert.JSONEq(t, sent.Body.String(), resp.Body.String())
+	assert.Empty(t, smtp.messages, "ambiguous emails must not receive a reset link")
+}
