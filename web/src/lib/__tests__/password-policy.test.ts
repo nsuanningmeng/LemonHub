@@ -71,9 +71,10 @@ test('the setup meter accepts a long passphrase and respects the bcrypt byte lim
 })
 
 test('setup still excludes leading and trailing spaces from the minimum length', () => {
-  expect(evaluatePasswordStrength('  seven  ', true).meetsRequirements).toBe(
-    false
-  )
+  expect(evaluatePasswordStrength('  seven  ', true)).toMatchObject({
+    meetsRequirements: false,
+    characterCount: 5,
+  })
   expect(evaluatePasswordStrength('  12345678  ', true).meetsRequirements).toBe(
     true
   )

@@ -27,6 +27,11 @@ export type PasswordLengthState =
   | 'too-many-bytes'
   | 'valid'
 
+// Setup historically disregards outer whitespace only for the minimum length.
+export function getPasswordCharacterCount(password: string, setup = false) {
+  return [...(setup ? password.trim() : password)].length
+}
+
 // User validation counts Unicode characters. Initial setup has no 20-character
 // limit, but bcrypt rejects more than 72 UTF-8 bytes on every write.
 export function getPasswordLengthState(
@@ -34,8 +39,7 @@ export function getPasswordLengthState(
   setup = false
 ): PasswordLengthState {
   if (!password) return 'empty'
-  // Setup historically disregards outer whitespace only for this minimum.
-  const count = [...(setup ? password.trim() : password)].length
+  const count = getPasswordCharacterCount(password, setup)
   if (count < ACCOUNT_PASSWORD_MIN_LENGTH) return 'too-short'
   if (!setup && count > ACCOUNT_PASSWORD_MAX_LENGTH) return 'too-long'
   if (new TextEncoder().encode(password).length > 72) return 'too-many-bytes'

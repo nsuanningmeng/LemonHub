@@ -17,6 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import {
+  getPasswordCharacterCount,
   getPasswordLengthState,
   type PasswordLengthState,
 } from '@/lib/password-policy'
@@ -150,7 +151,7 @@ export function evaluatePasswordStrength(
   password: string,
   setup = false
 ): PasswordStrengthResult {
-  const characterCount = [...password].length
+  const characterCount = getPasswordCharacterCount(password, setup)
   const lengthState = getPasswordLengthState(password, setup)
   const meetsRequirements = lengthState === 'valid'
   const hasLowercase = LOWERCASE_PATTERN.test(password)
