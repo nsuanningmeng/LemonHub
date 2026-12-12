@@ -11,7 +11,10 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/driver/mysql"
+	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
+	"gorm.io/gorm/schema"
 )
 
 func TestMain(m *testing.M) {
@@ -106,6 +109,74 @@ func insertTask(t *testing.T, task *Task) {
 	task.CreatedAt = time.Now().Unix()
 	task.UpdatedAt = time.Now().Unix()
 	require.NoError(t, DB.Create(task).Error)
+}
+
+func TestUnfinishedTaskQueriesDatabaseMatrix(t *testing.T) {
+	for _, dialect := range []string{"sqlite", "mysql", "postgres"} {
+		t.Run(dialect, func(t *testing.T) {
+			var driver gorm.Dialector
+			switch dialect {
+			case "sqlite":
+				driver = sqlite.Open(":memory:")
+			case "mysql":
+				dsn := os.Getenv("TEST_MYSQL_DSN")
+				if dsn == "" {
+					t.Skip("TEST_MYSQL_DSN is not configured")
+				}
+				driver = mysql.Open(dsn)
+			case "postgres":
+				dsn := os.Getenv("TEST_POSTGRES_DSN")
+				if dsn == "" {
+					t.Skip("TEST_POSTGRES_DSN is not configured")
+				}
+				driver = postgres.Open(dsn)
+			}
+			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "task_polling_test_"}})
+			require.NoError(t, err)
+			sqlDB, err := db.DB()
+			require.NoError(t, err)
+			sqlDB.SetMaxOpenConns(1)
+			t.Cleanup(func() { assert.NoError(t, sqlDB.Close()) })
+			require.False(t, db.Migrator().HasTable(&Task{}), "refuse to reuse existing task test tables")
+			require.NoError(t, db.Migrator().CreateTable(&Task{}))
+			previousDB := DB
+			DB = db
+			t.Cleanup(func() {
+				DB = previousDB
+				assert.NoError(t, db.Migrator().DropTable(&Task{}))
+			})
+			const cutoff int64 = 1_800_000_000
+			for _, state := range []string{TaskBillingStatusPending, TaskBillingStatusReconciling, TaskBillingStatusManualReview} {
+				insertTask(t, &Task{TaskID: state, BillingStatus: state, Status: TaskStatusInProgress, Progress: "100%", SubmitTime: cutoff - 1})
+			}
+			assert.False(t, HasUnfinishedSyncTasks(), "billing holds must still exclude nonterminal tasks")
+			for _, status := range []TaskStatus{"", TaskStatusNotStart, TaskStatusSubmitted, TaskStatusQueued, TaskStatusInProgress, TaskStatusUnknown, TaskStatusSuccess, TaskStatusFailure} {
+				for _, progress := range []string{"99%", "100%"} {
+					t.Run(string(status)+"/"+progress, func(t *testing.T) {
+						task := &Task{TaskID: "query_candidate", Status: status, Progress: progress, SubmitTime: cutoff - 1}
+						insertTask(t, task)
+						t.Cleanup(func() { assert.NoError(t, db.Delete(task).Error) })
+						unfinished := status != TaskStatusSuccess && status != TaskStatusFailure
+						assert.Equal(t, unfinished, HasUnfinishedSyncTasks())
+						if unfinished {
+							active := GetAllUnFinishSyncTasks(10)
+							require.Len(t, active, 1)
+							assert.Equal(t, task.ID, active[0].ID)
+							expired := GetTimedOutUnfinishedTasks(cutoff, 10)
+							require.Len(t, expired, 1)
+							assert.Equal(t, task.ID, expired[0].ID)
+						} else {
+							assert.Empty(t, GetAllUnFinishSyncTasks(1))
+							assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 1))
+						}
+						require.NoError(t, db.Model(task).Update("submit_time", cutoff).Error)
+						assert.Empty(t, GetTimedOutUnfinishedTasks(cutoff, 1), "the timeout cutoff is exclusive")
+						assert.Equal(t, unfinished, HasUnfinishedSyncTasks())
+					})
+				}
+			}
+		})
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -264,4 +335,29 @@ func TestUpdateWithStatus_ConcurrentWinner(t *testing.T) {
 		}
 	}
 	assert.Equal(t, 1, winCount, "exactly one goroutine should win the CAS")
+}
+
+func TestStalePollingCannotOverwriteBillingHoldsOrTerminalTasks(t *testing.T) {
+	truncateTables(t)
+	held := &Task{TaskID: "held", Status: TaskStatusInProgress, BillingStatus: TaskBillingStatusReady, Quota: 200}
+	insertTask(t, held)
+	completed := &Task{TaskID: "completed", Status: TaskStatusSuccess, Progress: "100%"}
+	insertTask(t, completed)
+	active := &Task{TaskID: "active", Status: TaskStatusQueued, Progress: "100%"}
+	insertTask(t, active)
+
+	require.NoError(t, DB.Model(&Task{}).Where("id = ?", held.ID).Update("billing_status", TaskBillingStatusReconciling).Error)
+	held.Status, held.Quota = TaskStatusFailure, 0
+	won, err := held.UpdateWithStatus(TaskStatusInProgress)
+	require.NoError(t, err)
+	assert.False(t, won, "a stale timeout cannot win a billing reconciliation")
+	require.NoError(t, TaskBulkUpdateByID([]int64{held.ID, completed.ID, active.ID}, map[string]any{"status": TaskStatusFailure}))
+	require.NoError(t, DB.First(held, held.ID).Error)
+	require.NoError(t, DB.First(completed, completed.ID).Error)
+	require.NoError(t, DB.First(active, active.ID).Error)
+	assert.EqualValues(t, TaskStatusInProgress, held.Status)
+	assert.Equal(t, TaskBillingStatusReconciling, held.BillingStatus)
+	assert.Equal(t, 200, held.Quota)
+	assert.EqualValues(t, TaskStatusSuccess, completed.Status)
+	assert.EqualValues(t, TaskStatusFailure, active.Status)
 }

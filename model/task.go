@@ -381,10 +381,18 @@ func TaskGetAllTasks(startIdx int, num int, queryParams SyncTaskQueryParams) []*
 	return tasks
 }
 
+// Progress can reach 100% before upstream finalization. Use the ranges
+// around the two terminal statuses so the status index remains usable for
+// older and unknown states as well. Always honor outstanding billing holds.
+func unfinishedSyncTasks(query *gorm.DB) *gorm.DB {
+	return taskBillingReadyScope(query).Where(
+		"(status < ? OR (status > ? AND status < ?) OR status > ?)",
+		TaskStatusFailure, TaskStatusFailure, TaskStatusSuccess, TaskStatusSuccess)
+}
+
 func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := taskBillingReadyScope(DB).Where("progress != ?", "100%").
-		Where("status NOT IN ?", []string{TaskStatusFailure, TaskStatusSuccess}).
+	err := unfinishedSyncTasks(DB).
 		Where("submit_time < ?", cutoffUnix).
 		Order("submit_time").
 		Limit(limit).
@@ -538,9 +546,7 @@ func (t *Task) UpdateBillingReconciliationSnapshot(operation TaskBillingOperatio
 
 func GetAllUnFinishSyncTasks(limit int) []*Task {
 	var tasks []*Task
-	var err error
-	// get all tasks progress is not 100%
-	err = taskBillingReadyScope(DB).Where("progress != ?", "100%").Where("status != ?", TaskStatusFailure).Where("status != ?", TaskStatusSuccess).Limit(limit).Order("id").Find(&tasks).Error
+	err := unfinishedSyncTasks(DB).Limit(limit).Order("id").Find(&tasks).Error
 	if err != nil {
 		return nil
 	}
@@ -553,10 +559,7 @@ func GetAllUnFinishSyncTasks(limit int) []*Task {
 // the scheduler skips creating a row entirely.
 func HasUnfinishedSyncTasks() bool {
 	var id int64
-	err := taskBillingReadyScope(DB.Model(&Task{})).
-		Where("progress != ?", "100%").
-		Where("status != ?", TaskStatusFailure).
-		Where("status != ?", TaskStatusSuccess).
+	err := unfinishedSyncTasks(DB.Model(&Task{})).
 		Limit(1).
 		Pluck("id", &id).Error
 	return err == nil && id != 0
@@ -639,7 +642,8 @@ func (t *Task) UpdateQuota() error {
 	return DB.Model(t).Update("quota", t.Quota).Error
 }
 
-// UpdateWithStatus performs a conditional UPDATE guarded by fromStatus (CAS).
+// UpdateWithStatus performs a conditional UPDATE guarded by fromStatus and
+// billing readiness. A stale poll must not clear a newer reconciliation hold.
 // Returns (true, nil) if this caller won the update, (false, nil) if
 // another process already moved the task out of fromStatus. MySQL commonly
 // reports changed rows rather than matched rows, so a same-value no-op update
@@ -649,23 +653,20 @@ func (t *Task) UpdateQuota() error {
 // falls back to INSERT ON CONFLICT when the WHERE-guarded UPDATE matches
 // zero rows, which silently bypasses the CAS guard.
 func (t *Task) UpdateWithStatus(fromStatus TaskStatus) (bool, error) {
-	result := DB.Model(t).Where("status = ?", fromStatus).Select("*").Updates(t)
+	result := taskBillingReadyScope(DB.Model(t)).Where("status = ?", fromStatus).Select("*").Updates(t)
 	if result.Error != nil {
 		return false, result.Error
 	}
 	return result.RowsAffected > 0, nil
 }
 
-// TaskBulkUpdateByID performs an unconditional bulk UPDATE by primary key IDs.
-// WARNING: This function has NO CAS (Compare-And-Swap) guard — it will overwrite
-// any concurrent status changes. DO NOT use in billing/quota lifecycle flows
-// (e.g., timeout, success, failure transitions that trigger refunds or settlements).
-// For status transitions that involve billing, use Task.UpdateWithStatus() instead.
+// TaskBulkUpdateByID applies polling errors only to tasks still eligible to
+// poll. It has no per-task CAS; use UpdateWithStatus for billing transitions.
 func TaskBulkUpdateByID(ids []int64, params map[string]any) error {
 	if len(ids) == 0 {
 		return nil
 	}
-	return DB.Model(&Task{}).
+	return unfinishedSyncTasks(DB.Model(&Task{})).
 		Where("id in (?)", ids).
 		Updates(params).Error
 }

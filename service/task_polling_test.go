@@ -22,6 +22,7 @@ import (
 )
 
 type taskPollingFetchAdaptor struct {
+	response     *model.Task
 	mu           sync.Mutex
 	taskIDs      []string
 	fetched      chan string
@@ -100,6 +101,9 @@ func (a *taskPollingFetchAdaptor) FetchTask(_ string, _ string, body map[string]
 			Status:   model.TaskStatusInProgress,
 			Progress: "30%",
 		},
+	}
+	if a.response != nil {
+		response.Data = *a.response
 	}
 	responseBody, err := common.Marshal(response)
 	if err != nil {
@@ -580,7 +584,7 @@ func TestSweepTimedOutTasksHonorsSeventyTwoHoursAndOverrides(t *testing.T) {
 			for _, hours := range []int{60, 73} {
 				task := makeTask(userID, 0, taskQuota, 0, BillingSourceWallet, 0)
 				task.TaskID = fmt.Sprintf("running_for_%d_hours", hours)
-				task.Progress = "50%"
+				task.Progress = "100%"
 				task.SubmitTime = time.Now().Add(-time.Duration(hours) * time.Hour).Unix()
 				require.NoError(t, model.DB.Create(task).Error)
 				tasks = append(tasks, task)
@@ -606,6 +610,75 @@ func TestSweepTimedOutTasksHonorsSeventyTwoHoursAndOverrides(t *testing.T) {
 			}
 			assert.Equal(t, initialQuota+tc.timeouts*taskQuota, getUserQuota(t, userID))
 			assert.Equal(t, int64(tc.timeouts), countLogs(t), "timeout refunds must remain idempotent")
+		})
+	}
+}
+
+func TestRunTaskPollingOnceContinuesAtFullProgress(t *testing.T) {
+	previousLimit := constant.TaskQueryLimit
+	constant.TaskQueryLimit = 100
+	t.Cleanup(func() { constant.TaskQueryLimit = previousLimit })
+
+	for _, terminal := range []model.TaskStatus{model.TaskStatusSuccess, model.TaskStatusFailure} {
+		t.Run(string(terminal), func(t *testing.T) {
+			truncate(t)
+			const channelID, userID, tokenID, initialQuota, taskQuota = 406, 406, 406, 10_000, 1_200
+			seedUser(t, userID, initialQuota)
+			seedToken(t, tokenID, userID, "sk-poll-progress", initialQuota)
+			seedTaskPollingChannel(t, channelID, true)
+			seedChargedAccounting(t, userID, channelID, tokenID, taskQuota, 1)
+			task := makeTask(userID, channelID, taskQuota, tokenID, BillingSourceWallet, 0)
+			task.Platform = constant.TaskPlatform("kling")
+			task.TaskID = "full_progress"
+			task.Action = constant.TaskActionTextGenerate
+			task.SubmitTime = time.Now().Unix()
+			task.Progress = "99%"
+			task.BillingStatus = model.TaskBillingStatusReady
+			require.NoError(t, model.DB.Create(task).Error)
+
+			adaptor := &taskPollingFetchAdaptor{response: &model.Task{TaskID: task.TaskID, Status: model.TaskStatusInProgress, Progress: "100%"}}
+			previousFactory := GetTaskAdaptorFunc
+			GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return adaptor }
+			t.Cleanup(func() { GetTaskAdaptorFunc = previousFactory })
+			assert.Equal(t, 1, RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
+			var persisted model.Task
+			require.NoError(t, model.DB.First(&persisted, task.ID).Error)
+			assert.EqualValues(t, model.TaskStatusInProgress, persisted.Status)
+			assert.Equal(t, "100%", persisted.Progress)
+			assert.Zero(t, persisted.FinishTime)
+			assert.Equal(t, initialQuota, getUserQuota(t, userID))
+			assert.Zero(t, countLogs(t))
+			require.True(t, model.HasUnfinishedSyncTasks())
+
+			adaptor.response.Status = terminal
+			assert.Equal(t, 1, RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
+			assert.False(t, model.HasUnfinishedSyncTasks())
+			assert.Zero(t, RunTaskPollingOnce(t.Context(), nil).UnfinishedTasks)
+			require.NoError(t, model.DB.First(&persisted, task.ID).Error)
+			assert.Equal(t, terminal, persisted.Status)
+			assert.NotZero(t, persisted.FinishTime)
+			expectedQuota := taskQuota
+			expectedLogs := int64(0)
+			if terminal == model.TaskStatusFailure {
+				expectedQuota = 0
+				expectedLogs = 1
+			}
+			assert.Equal(t, expectedQuota, persisted.Quota)
+			assert.Equal(t, initialQuota+taskQuota-expectedQuota, getUserQuota(t, userID))
+			assert.Equal(t, initialQuota+taskQuota-expectedQuota, getTokenRemainQuota(t, tokenID))
+			assert.Equal(t, expectedLogs, countLogs(t))
+			assert.Equal(t, 2, adaptor.fetchCount())
+			assert.Equal(t, expectedQuota, getTokenUsedQuota(t, tokenID))
+			assert.EqualValues(t, expectedQuota, getChannelUsedQuota(t, channelID))
+			used, _ := getUserUsageAccounting(t, userID)
+			assert.Equal(t, expectedQuota, used)
+			var stages []string
+			require.NoError(t, model.DB.Model(&model.TaskBillingLedger{}).Where("task_record_id = ?", task.ID).Pluck("stage", &stages).Error)
+			if terminal == model.TaskStatusFailure {
+				assert.ElementsMatch(t, []string{model.TaskBillingStageFunding, model.TaskBillingStageToken, model.TaskBillingStageFinalize}, stages)
+			} else {
+				assert.Empty(t, stages)
+			}
 		})
 	}
 }
