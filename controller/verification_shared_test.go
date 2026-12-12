@@ -227,6 +227,9 @@ func TestSharedVerificationResetIsSiteScopedAndConsumedBeforeBusinessFailure(t *
 	verified, err := common.VerifyCodeWithKey(key, code, common.EmailVerificationPurpose)
 	require.NoError(t, err)
 	assert.False(t, verified, "password reset tokens must not authorize email verification")
+	verified, err = common.VerifyCodeWithKey(emailVerificationKey("reset@example.test", 7), code, common.PasswordResetPurpose)
+	require.NoError(t, err)
+	assert.False(t, verified, "a rolling upgrade must not let an older node redeem a bound reset")
 	body := fmt.Sprintf(`{"email":"Reset@Example.TEST","token":%q}`, code)
 	response = verificationRequest(ResetPassword, 8, 0, "/reset", body)
 	assert.Equal(t, false, verificationResponse(t, response)["success"])
@@ -238,17 +241,22 @@ func TestSharedVerificationResetIsSiteScopedAndConsumedBeforeBusinessFailure(t *
 	response = verificationRequest(ResetPassword, 7, 0, "/reset", body)
 	assert.Equal(t, false, verificationResponse(t, response)["success"])
 
-	require.NoError(t, common.RegisterVerificationCodeWithKey(key, "db-failure", common.PasswordResetPurpose))
+	body = issueResetRequest(t, smtp, 7, "reset@example.test")
+	var payload PasswordResetRequest
+	require.NoError(t, common.Unmarshal([]byte(body), &payload))
+	var attempted atomic.Bool
 	callback := "verification:reject_password_update"
 	require.NoError(t, db.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
 		if tx.Statement.Table == "users" {
+			attempted.Store(true)
 			tx.AddError(errors.New("forced update failure"))
 		}
 	}))
 	t.Cleanup(func() { db.Callback().Update().Remove(callback) })
-	response = verificationRequest(ResetPassword, 7, 0, "/reset", `{"email":"reset@example.test","token":"db-failure"}`)
+	response = verificationRequest(ResetPassword, 7, 0, "/reset", body)
+	assert.True(t, attempted.Load())
 	assert.Equal(t, false, verificationResponse(t, response)["success"])
-	verified, err = common.VerifyCodeWithKey(key, "db-failure", common.PasswordResetPurpose)
+	verified, err = common.VerifyCodeWithKey(key, payload.Token, common.PasswordResetPurpose)
 	require.NoError(t, err)
 	assert.False(t, verified, "a verified token stays consumed after downstream DB failure")
 }
@@ -362,4 +370,107 @@ func TestResetDeliveryUsesUniqueStoredAddressAndRejectsMalformedBody(t *testing.
 	resp := verificationRequest(SendPasswordResetEmail, 7, 0, path, "")
 	assert.JSONEq(t, sent.Body.String(), resp.Body.String())
 	assert.Empty(t, smtp.messages, "ambiguous emails must not receive a reset link")
+}
+
+func issueResetRequest(t *testing.T, smtp *verificationSMTP, siteID int, email string) string {
+	t.Helper()
+	response := verificationRequest(SendPasswordResetEmail, siteID, 0, "/reset/send?email="+url.QueryEscape(email), "")
+	require.Equal(t, true, verificationResponse(t, response)["success"])
+	require.Len(t, smtp.messages, 1)
+	link := regexp.MustCompile(`href='([^']+)'`).FindStringSubmatch(<-smtp.messages)
+	require.Len(t, link, 2)
+	parsed, err := url.Parse(link[1])
+	require.NoError(t, err)
+	code := parsed.Query().Get("token")
+	require.NotEmpty(t, code)
+	return fmt.Sprintf(`{"email":%q,"token":%q}`, email, code)
+}
+
+func TestPasswordResetLinkCannotFollowReassignedAddress(t *testing.T) {
+	db, _ := setupSharedVerification(t)
+	smtp := startVerificationSMTP(t, false)
+	const siteID = 7
+	const email = "transfer@example.test"
+	original := model.User{Username: "old-owner", SiteId: siteID, Email: email, Password: "old-hash", AffCode: "old-owner", AuthVersion: 4}
+	next := model.User{Username: "new-owner", SiteId: siteID, Email: "other@example.test", Password: "new-hash", AffCode: "new-owner", AuthVersion: 8}
+	require.NoError(t, db.Create(&original).Error)
+	require.NoError(t, db.Create(&next).Error)
+	redeem := func(body string) map[string]any {
+		t.Helper()
+		return verificationResponse(t, verificationRequest(ResetPassword, siteID, 0, "/reset", body))
+	}
+
+	stale := issueResetRequest(t, smtp, siteID, email)
+	require.NoError(t, model.BindUserEmail(original.Id, "moved@example.test"))
+	require.NoError(t, model.BindUserEmail(next.Id, email))
+	invalid := redeem(`{"email":"transfer@example.test","token":"invalid"}`)
+	require.Equal(t, false, invalid["success"])
+	assert.Equal(t, invalid, redeem(stale), "a stale link should reveal nothing about the new owner")
+	for _, owner := range []model.User{original, next} {
+		var persisted model.User
+		require.NoError(t, db.First(&persisted, owner.Id).Error)
+		assert.Equal(t, owner.Password, persisted.Password)
+		assert.Equal(t, owner.AuthVersion, persisted.AuthVersion)
+	}
+
+	fresh := issueResetRequest(t, smtp, siteID, email)
+	assert.Equal(t, invalid, redeem(stale), "the old link must not consume a new reset")
+	require.Equal(t, true, redeem(fresh)["success"])
+	assert.Equal(t, invalid, redeem(fresh))
+	var changed model.User
+	require.NoError(t, db.First(&changed, next.Id).Error)
+	assert.NotEqual(t, next.Password, changed.Password)
+	assert.Equal(t, next.AuthVersion+1, changed.AuthVersion)
+}
+
+func TestPasswordResetLinkRejectsReusedIDAndLegacyCode(t *testing.T) {
+	db, _ := setupSharedVerification(t)
+	smtp := startVerificationSMTP(t, false)
+	const email = "reused@example.test"
+	first := model.User{Username: "same-name", Email: email, Password: "hash", AffCode: "first"}
+	require.NoError(t, db.Create(&first).Error)
+	stale := issueResetRequest(t, smtp, 0, email)
+	require.NoError(t, db.Unscoped().Delete(&first).Error)
+	// Simulate reuse of the primary key even within the same timestamp second.
+	replacement := model.User{Id: first.Id, Username: first.Username, SiteId: 0, CreatedAt: first.CreatedAt,
+		Email: email, Password: first.Password, AuthVersion: first.AuthVersion, AffCode: "second"}
+	require.NoError(t, db.Create(&replacement).Error)
+	redeem := func(body string) map[string]any {
+		t.Helper()
+		return verificationResponse(t, verificationRequest(ResetPassword, 0, 0, "/reset", body))
+	}
+	invalid := redeem(`{"email":"reused@example.test","token":"invalid"}`)
+	assert.Equal(t, invalid, redeem(stale))
+	legacyKey := emailVerificationKey(email, 0)
+	require.NoError(t, common.RegisterVerificationCodeWithKey(legacyKey, "legacy", common.PasswordResetPurpose))
+	assert.Equal(t, invalid, redeem(`{"email":"reused@example.test","token":"legacy"}`))
+	var untouched model.User
+	require.NoError(t, db.First(&untouched, replacement.Id).Error)
+	assert.Equal(t, replacement.Password, untouched.Password)
+	assert.Equal(t, replacement.AuthVersion, untouched.AuthVersion)
+}
+
+func TestPasswordResetTokenBindsUserIDAndVersion(t *testing.T) {
+	user := model.User{Id: 10, SiteId: 7, AuthVersion: 1}
+	token := user.PasswordResetToken("nonce")
+	other := user
+	other.Id++
+	assert.NotEqual(t, token, other.PasswordResetToken("nonce"))
+	user.AuthVersion++
+	assert.NotEqual(t, token, user.PasswordResetToken("nonce"))
+}
+
+func TestPasswordResetFailedDeliveryRevokesBoundToken(t *testing.T) {
+	db, _ := setupSharedVerification(t)
+	smtp := startVerificationSMTP(t, true)
+	close(smtp.gate) // Reject the first delivery after reading the message.
+	user := model.User{Username: "reject", SiteId: 7, Email: "reject@example.test", Password: "old-hash"}
+	require.NoError(t, db.Create(&user).Error)
+	request := issueResetRequest(t, smtp, user.SiteId, user.Email)
+	response := verificationRequest(ResetPassword, user.SiteId, 0, "/reset", request)
+	assert.Equal(t, false, verificationResponse(t, response)["success"])
+	var current model.User
+	require.NoError(t, db.First(&current, user.Id).Error)
+	assert.Equal(t, user.Password, current.Password)
+	assert.Equal(t, user.AuthVersion, current.AuthVersion)
 }

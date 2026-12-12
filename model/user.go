@@ -2,6 +2,7 @@ package model
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
 	"errors"
@@ -1387,6 +1388,32 @@ func isUserExternalIdentityTaken(column, subject string, siteId int) bool {
 // index, so races or legacy data can produce same-site duplicates; blind-updating them
 // all would let whoever holds the reset token take over every duplicate at once.
 func ResetUserPasswordByEmail(email string, password string, siteId int) error {
+	return resetUserPasswordByEmail(email, password, siteId, nil)
+}
+
+// PasswordResetToken binds a fresh nonce to the recipient without putting the
+// account ID in the URL. Creation time and the random referral code distinguish
+// recreated accounts even if a database reuses a deleted primary key. The
+// verification store authenticates and consumes the entire token, including
+// the digest, before the recipient check.
+func (user *User) PasswordResetToken(nonce string) string {
+	identity := fmt.Sprintf("%s:%d:%d:%d:%d:%s", nonce, user.Id, user.SiteId, user.CreatedAt, user.AuthVersion, user.AffCode)
+	return fmt.Sprintf("%s.%x", nonce, sha256.Sum256([]byte(identity)))
+}
+
+// ResetUserPasswordWithVerifiedToken requires a code already consumed by
+// VerifyCodeWithKey for this site, address and the password reset purpose.
+func ResetUserPasswordWithVerifiedToken(email, password string, siteId int, token string) error {
+	nonce, _, ok := strings.Cut(token, ".")
+	if !ok || nonce == "" {
+		return ErrEmailNotFound
+	}
+	return resetUserPasswordByEmail(email, password, siteId, func(user *User) bool {
+		return subtle.ConstantTimeCompare([]byte(token), []byte(user.PasswordResetToken(nonce))) == 1
+	})
+}
+
+func resetUserPasswordByEmail(email, password string, siteId int, matchesRecipient func(*User) bool) error {
 	email = NormalizeEmail(email)
 	if email == "" || password == "" {
 		return errors.New("邮箱地址或密码为空！")
@@ -1406,10 +1433,15 @@ func ResetUserPasswordByEmail(email string, password string, siteId int) error {
 			// A concurrent bind can move this account to another address.
 			// Recheck under its row lock before changing any auth state.
 			var current User
-			if err := lockForUpdate(tx).Select("id", "email").Where("id = ? AND site_id = ?", userId, siteId).First(&current).Error; err != nil {
+			err = lockForUpdate(tx).Select("id", "site_id", "email", "created_at", "auth_version", "aff_code").
+				Where("id = ? AND site_id = ?", userId, siteId).First(&current).Error
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrEmailNotFound
+			}
+			if err != nil {
 				return err
 			}
-			if NormalizeEmail(current.Email) != email {
+			if NormalizeEmail(current.Email) != email || (matchesRecipient != nil && !matchesRecipient(&current)) {
 				return ErrEmailNotFound
 			}
 			if _, err := IncrementUserAuthVersionWithTx(tx, userId); err != nil {

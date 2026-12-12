@@ -29,7 +29,8 @@ func emailVerificationKey(email string, siteId int) string {
 }
 
 func passwordResetVerificationKey(email string, siteId int) string {
-	return emailVerificationKey(email, siteId)
+	// Older nodes must never redeem a bound code as an email-only reset.
+	return "reset-v2:" + emailVerificationKey(email, siteId)
 }
 
 func passwordResetLink(c *gin.Context, email string, token string) string {
@@ -407,7 +408,7 @@ func SendPasswordResetEmail(c *gin.Context) {
 	user := model.User{Email: email}
 	if err := user.FillUserByEmail(siteId); err == nil && !model.IsEmailHardBounced(email) {
 		email = model.NormalizeEmail(user.Email)
-		code := common.GenerateVerificationCode(0)
+		code := user.PasswordResetToken(common.GenerateVerificationCode(0))
 		verificationKey := passwordResetVerificationKey(email, siteId)
 		if err := common.RegisterVerificationCodeWithKey(verificationKey, code, common.PasswordResetPurpose); err != nil {
 			// Preserve the existing account-enumeration protection while refusing to
@@ -463,17 +464,18 @@ func ResetPassword(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if !verified {
+	var password string
+	if verified {
+		password = common.GenerateVerificationCode(12)
+		err = model.ResetUserPasswordWithVerifiedToken(req.Email, password, siteId, req.Token)
+	}
+	if !verified || errors.Is(err, model.ErrEmailNotFound) || errors.Is(err, model.ErrEmailAmbiguous) {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
 			"message": "重置链接非法或已过期",
 		})
 		return
 	}
-	password := common.GenerateVerificationCode(12)
-	// Scope the reset to the requesting sub-site so it cannot overwrite a same-email
-	// account on another site (cross-site account takeover).
-	err = model.ResetUserPasswordByEmail(req.Email, password, siteId)
 	if err != nil {
 		common.ApiError(c, err)
 		return
