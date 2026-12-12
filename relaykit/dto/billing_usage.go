@@ -190,6 +190,14 @@ func cloneClaudeUsage(usage *ClaudeUsage) *ClaudeUsage {
 		serverToolUse := *usage.ServerToolUse
 		clone.ServerToolUse = &serverToolUse
 	}
+	if usage.OutputTokensDetails != nil {
+		details := *usage.OutputTokensDetails
+		if details.ThinkingTokens != nil {
+			thinking := *details.ThinkingTokens
+			details.ThinkingTokens = &thinking
+		}
+		clone.OutputTokensDetails = &details
+	}
 	return &clone
 }
 

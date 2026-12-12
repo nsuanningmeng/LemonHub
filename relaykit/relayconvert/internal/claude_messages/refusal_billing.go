@@ -18,6 +18,7 @@ type claudeRefusalEvidence struct {
 // from our DTO). Ambiguous billing evidence must never waive a charge.
 func hasUniqueRefusalFields(root gjson.Result) bool {
 	for _, path := range []string{"", "message", "usage", "message.usage", "delta",
+		"usage.output_tokens_details", "message.usage.output_tokens_details",
 		"usage.server_tool_use", "usage.cache_creation", "message.usage.server_tool_use", "message.usage.cache_creation"} {
 		object := root
 		if path != "" {
@@ -70,7 +71,7 @@ func validRefusalUsage(usage gjson.Result, parsed *dto.ClaudeUsage, requireInput
 		}
 		return valid
 	})
-	for _, path := range []string{"server_tool_use", "cache_creation"} {
+	for _, path := range []string{"server_tool_use", "output_tokens_details", "cache_creation"} {
 		details := usage.Get(path)
 		if !details.Exists() || details.Type == gjson.Null {
 			continue
@@ -80,7 +81,7 @@ func validRefusalUsage(usage gjson.Result, parsed *dto.ClaudeUsage, requireInput
 		}
 		details.ForEach(func(_, count gjson.Result) bool {
 			if count.Type != gjson.Number || count.Num < 0 || math.Trunc(count.Num) != count.Num ||
-				(path == "server_tool_use" && count.Num != 0) {
+				(path != "cache_creation" && count.Num != 0) {
 				valid = false
 			}
 			return valid

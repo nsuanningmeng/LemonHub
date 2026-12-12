@@ -487,3 +487,18 @@ func TestConvertClaudeRequestPreservesNativeSafeguards(t *testing.T) {
 		})
 	}
 }
+
+func TestClaudeThinkingTokensReachChatResponse(t *testing.T) {
+	recorder := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(recorder)
+	info := mappedClaudeResponseInfo(types.RelayFormatOpenAI)
+	parsed := &ClaudeResponseInfo{}
+	body := `{"type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":4,"output_tokens":120,"output_tokens_details":{"thinking_tokens":40}}}`
+	require.Nil(t, HandleClaudeResponseData(c, info, parsed, nil, []byte(body)))
+	var response dto.OpenAITextResponse
+	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
+	assert.Equal(t, 120, response.CompletionTokens)
+	assert.Equal(t, 40, response.CompletionTokenDetails.ReasoningTokens)
+	assert.Equal(t, 124, response.TotalTokens)
+	assert.NotContains(t, recorder.Body.String(), "billing_usage")
+}

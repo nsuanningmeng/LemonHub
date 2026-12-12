@@ -685,11 +685,24 @@ type ClaudeUsage struct {
 	OutputTokens             int                       `json:"output_tokens"`
 	CacheCreation            *ClaudeCacheCreationUsage `json:"cache_creation,omitempty"`
 	// claude cache 1h
-	ClaudeCacheCreation5mTokens int                  `json:"claude_cache_creation_5_m_tokens"`
-	ClaudeCacheCreation1hTokens int                  `json:"claude_cache_creation_1_h_tokens"`
-	ServerToolUse               *ClaudeServerToolUse `json:"server_tool_use,omitempty"`
+	ClaudeCacheCreation5mTokens int                        `json:"claude_cache_creation_5_m_tokens"`
+	ClaudeCacheCreation1hTokens int                        `json:"claude_cache_creation_1_h_tokens"`
+	ServerToolUse               *ClaudeServerToolUse       `json:"server_tool_use,omitempty"`
+	OutputTokensDetails         *ClaudeOutputTokensDetails `json:"output_tokens_details,omitempty"`
 	// In-process settlement snapshot; never serialized to clients (channel concealment).
 	BillingUsage *BillingUsage `json:"-"`
+}
+
+type ClaudeOutputTokensDetails struct {
+	ThinkingTokens *int `json:"thinking_tokens,omitempty"`
+}
+
+// Thinking is a subset of the billed output, not an additional charge.
+func (u *ClaudeUsage) GetThinkingTokens() int {
+	if u == nil || u.OutputTokensDetails == nil || u.OutputTokensDetails.ThinkingTokens == nil {
+		return 0
+	}
+	return max(0, min(*u.OutputTokensDetails.ThinkingTokens, u.OutputTokens))
 }
 
 type ClaudeCacheCreationUsage struct {
