@@ -29,6 +29,8 @@ test('adding consecutive groups prepends them without changing existing prices o
     <GroupRatioVisualEditor
       savedGroupNames={['default', 'vip']}
       renameBlocked={false}
+      nameDraft={null}
+      onNameChange={vi.fn()}
       onRename={vi.fn()}
       onInvalidDraftChange={vi.fn()}
       groupRatio='{"default":1,"vip":0.8}'

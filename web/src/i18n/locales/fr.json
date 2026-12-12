@@ -29,6 +29,7 @@
     "Remove commas, control characters and any leading +: or -: from the group name.": "Retirez les virgules et les caractères de contrôle du nom du groupe, ainsi que les préfixes +: ou -:.",
     "Rename group {{name}}": "Renommer le groupe « {{name}} »",
     "Rename group": "Renommer le groupe",
+    "Save or press Enter to review the rename. Press Esc to cancel.": "Cliquez sur Enregistrer ou appuyez sur Entrée pour vérifier le nouveau nom. Appuyez sur Échap pour annuler.",
     "Save your group changes before renaming a group.": "Enregistrez vos modifications avant de renommer un groupe",
     "This group name is already in use.": "Ce nom de groupe est déjà utilisé",
     "This group name is reserved.": "Ce nom de groupe est réservé",

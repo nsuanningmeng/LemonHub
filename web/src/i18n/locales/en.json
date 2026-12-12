@@ -29,6 +29,7 @@
     "Remove commas, control characters and any leading +: or -: from the group name.": "Remove commas, control characters and any leading +: or -: from the group name.",
     "Rename group {{name}}": "Rename group {{name}}",
     "Rename group": "Rename group",
+    "Save or press Enter to review the rename. Press Esc to cancel.": "Save or press Enter to review the rename. Press Esc to cancel.",
     "Save your group changes before renaming a group.": "Save your group changes before renaming a group",
     "This group name is already in use.": "This group name is already in use",
     "This group name is reserved.": "This group name is reserved",

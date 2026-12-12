@@ -88,9 +88,9 @@ function renderPricingForm(
   return { client, user, get, post, save, rename, saveButton }
 }
 
-test('saved groups require an explicit rename while unsaved names stay editable', async () => {
+test('saved custom groups and unsaved names are editable while built-in groups are protected', async () => {
   const { user, rename, post } = renderPricingForm()
-  expect(screen.getByDisplayValue('vip')).toHaveAttribute('readonly')
+  expect(screen.getByDisplayValue('vip')).not.toHaveAttribute('readonly')
   expect(screen.getByDisplayValue('default')).toHaveAttribute('readonly')
   expect(screen.getByDisplayValue('auto')).toHaveAttribute('readonly')
   expect(
@@ -271,7 +271,9 @@ test('a committed rename with a cache warning closes the dialog and shows the wa
   await waitFor(() =>
     expect(screen.getByText('Renamed but cache refresh failed')).toBeVisible()
   )
-  expect(await screen.findByDisplayValue('premium')).toHaveAttribute('readonly')
+  expect(await screen.findByDisplayValue('premium')).not.toHaveAttribute(
+    'readonly'
+  )
 })
 
 test('JSON cannot replace existing names in one save even after switching views', async () => {
@@ -350,4 +352,105 @@ test('ordinary group saves keep the underlying editor locked until the save comp
   expect(screen.queryByDisplayValue('group_1')).not.toBeInTheDocument()
   finish()
   await waitFor(() => expect(add).toBeEnabled())
+})
+
+test('typing in a saved name and clicking Save confirms one synchronized rename without saving raw settings', async () => {
+  const { user, post, get, saveButton, save } = renderPricingForm({
+    GroupRatio: '{"vip":1,"codex":0.3}',
+    UserUsableGroups: '{"codex":"Codex access"}',
+  })
+  const input = screen.getByDisplayValue('codex')
+  await user.clear(input)
+  await user.type(input, '新组')
+  expect(input).toHaveValue('新组')
+  expect(input).toHaveFocus()
+  expect(screen.getByDisplayValue('0.3')).toBeDisabled()
+  expect(screen.getByDisplayValue('Codex access')).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Add group' })).toBeDisabled()
+  expect(screen.getByRole('button', { name: 'Switch to JSON' })).toBeDisabled()
+  expect(
+    screen.getByRole('button', { name: 'Rename group vip' })
+  ).toBeDisabled()
+  await user.click(saveButton)
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText('codex')).toBeVisible()
+  expect(dialog.getByRole('textbox', { name: 'New group name' })).toHaveValue(
+    '新组'
+  )
+  expect(post).not.toHaveBeenCalled()
+  expect(save).not.toHaveBeenCalled()
+  post.mockResolvedValueOnce({ data: { success: true, message: '' } })
+  get.mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: [
+        { key: 'GroupRatio', value: '{"vip":1,"新组":0.3}' },
+        { key: 'UserUsableGroups', value: '{"新组":"Codex access"}' },
+        { key: 'AutoGroups', value: '["新组"]' },
+      ],
+    },
+  })
+  await user.click(dialog.getByRole('button', { name: 'Rename' }))
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  )
+  expect(post).toHaveBeenCalledExactlyOnceWith('/api/option/rename_group', {
+    old_name: 'codex',
+    new_name: '新组',
+  })
+  expect(save).not.toHaveBeenCalled()
+  expect(screen.queryByDisplayValue('codex')).not.toBeInTheDocument()
+  expect(screen.getByDisplayValue('新组')).not.toHaveAttribute('readonly')
+  expect(screen.getByText('新组')).toBeVisible()
+  expect(screen.getByDisplayValue('0.3')).toBeEnabled()
+  expect(screen.getByDisplayValue('Codex access')).toBeEnabled()
+})
+
+test('invalid inline names cannot be saved and Escape restores the saved row', async () => {
+  const { user, saveButton, save, post } = renderPricingForm()
+  const input = screen.getByDisplayValue('vip')
+  await user.clear(input)
+  expect(input).toHaveValue('')
+  for (const value of ['', ' auto ', 'business', 'a,b', '长'.repeat(51)]) {
+    fireEvent.change(input, { target: { value } })
+    expect(input).toHaveAttribute('aria-invalid', 'true')
+    expect(saveButton).toBeDisabled()
+    await user.keyboard('{Enter}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  }
+  await user.keyboard('{Escape}')
+  expect(input).toHaveValue('vip')
+  expect(saveButton).toBeEnabled()
+  expect(save).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('an IME Enter leaves inline input active and cancelling a confirmed draft restores the original', async () => {
+  const { user, saveButton, save, post } = renderPricingForm()
+  const input = screen.getByDisplayValue('vip')
+  await user.type(input, '新组')
+  fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  await user.keyboard('{Enter}')
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByDisplayValue('vip新组')).toBeInTheDocument()
+  expect(saveButton).toBeDisabled()
+  await user.click(dialog.getByRole('button', { name: 'Cancel' }))
+  expect(screen.getByDisplayValue('vip')).toBeEnabled()
+  expect(saveButton).toBeEnabled()
+  expect(save).not.toHaveBeenCalled()
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('ordinary price edits block inline changes without losing unsaved values', async () => {
+  const { user, saveButton, save, post } = renderPricingForm()
+  const price = screen.getByDisplayValue('0.8')
+  fireEvent.change(price, { target: { value: '0.5' } })
+  const input = screen.getByDisplayValue('vip')
+  await user.type(input, 'wrong')
+  expect(input).toHaveValue('vip')
+  await user.click(saveButton)
+  await waitFor(() => expect(save).toHaveBeenCalledOnce())
+  expect(post).not.toHaveBeenCalled()
+  expect(price).toHaveValue(0.5)
 })

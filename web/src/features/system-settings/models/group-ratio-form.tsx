@@ -115,6 +115,12 @@ export const GroupRatioForm = memo(function GroupRatioForm({
   const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
   const [guideOpen, setGuideOpen] = useState(false)
   const [invalidDraft, setInvalidDraft] = useState(false)
+  // Keep the original keys in all pricing and access maps until the server
+  // commits the rename. Partial input must never be saved as a new group.
+  const [nameDraft, setNameDraft] = useState<{
+    currentName: string
+    value: string
+  } | null>(null)
   const [renameGroup, setRenameGroup] = useState<string | null>(null)
   const { defaultValues, isDirty, isSubmitting } = useFormState({
     control: form.control,
@@ -169,11 +175,34 @@ export const GroupRatioForm = memo(function GroupRatioForm({
   const replacingNames =
     replacesGroupNames(savedNames.all, names.all) ||
     replacesGroupNames(savedNames.primary, names.primary)
+  const validateName = (name: string) => {
+    const trimmed = name.trim()
+    if (!trimmed) return t('Name is required')
+    if (trimmed === '__proto__' || /^(default|auto|all|null)$/i.test(trimmed)) {
+      return t('This group name is reserved.')
+    }
+    if (savedNames.all.some((existing) => existing.trim() === trimmed)) {
+      return t('This group name is already in use.')
+    }
+    if ([...trimmed].length > 50) return t('Use at most 50 characters.')
+    if (/^[+-]:|[,\p{Cc}]/u.test(trimmed)) {
+      return t(
+        'Remove commas, control characters and any leading +: or -: from the group name.'
+      )
+    }
+    return ''
+  }
+
   const pending = isSaving || isSubmitting
+  const draftError = nameDraft ? validateName(nameDraft.value) : ''
   const saveBlocked =
-    pending || replacingNames || invalidDraft || renameGroup !== null
+    pending ||
+    replacingNames ||
+    invalidDraft ||
+    renameGroup !== null ||
+    (nameDraft !== null && (isDirty || !!draftError))
   const handleSave = form.handleSubmit(async (values) => {
-    if (!saveBlocked) await onSave(values)
+    if (!saveBlocked && !nameDraft) await onSave(values)
   })
 
   return (
@@ -187,7 +216,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           variant='outline'
           size='sm'
           onClick={toggleEditMode}
-          disabled={invalidDraft}
+          disabled={invalidDraft || !!nameDraft}
         >
           {editMode === 'visual' ? (
             <>
@@ -208,8 +237,12 @@ export const GroupRatioForm = memo(function GroupRatioForm({
       {renameGroup !== null && (
         <GroupRenameDialog
           currentName={renameGroup}
-          groupNames={savedNames.all}
-          onClose={() => setRenameGroup(null)}
+          initialName={nameDraft?.value ?? ''}
+          validateName={validateName}
+          onClose={() => {
+            setRenameGroup(null)
+            setNameDraft(null)
+          }}
         />
       )}
       {(editMode === 'json' || replacingNames) && (
@@ -229,10 +262,24 @@ export const GroupRatioForm = memo(function GroupRatioForm({
 
       <Form {...form}>
         <SettingsPageActionsPortal>
+          {nameDraft && (
+            <Button
+              type='button'
+              variant='outline'
+              size='sm'
+              disabled={renameGroup !== null}
+              onClick={() => setNameDraft(null)}
+            >
+              {t('Cancel')}
+            </Button>
+          )}
           <Button
             type='button'
             size='sm'
-            onClick={() => runSettingsAction(handleSave)}
+            onClick={() => {
+              if (nameDraft) setRenameGroup(nameDraft.currentName)
+              else void runSettingsAction(handleSave)
+            }}
             disabled={saveBlocked}
           >
             {isSaving ? t('Saving...') : t('Save group ratios')}
@@ -243,6 +290,12 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             <GroupRatioVisualEditor
               savedGroupNames={savedNames.all}
               renameBlocked={pending || isDirty}
+              nameDraft={nameDraft && { ...nameDraft, error: draftError }}
+              onNameChange={(currentName, value) =>
+                setNameDraft(
+                  currentName === value ? null : { currentName, value }
+                )
+              }
               onInvalidDraftChange={setInvalidDraft}
               onRename={setRenameGroup}
               groupRatio={groupRatio}
@@ -284,37 +337,42 @@ export const GroupRatioForm = memo(function GroupRatioForm({
               }
             />
 
-            <GroupSpecialUsableRulesEditor
-              key={defaultValues?.GroupSpecialUsableGroup}
-              value={specialGroups}
-              groupOptions={names.all}
-              onChange={(value) =>
-                handleFieldChange('GroupSpecialUsableGroup', value)
-              }
-            />
+            <fieldset disabled={!!nameDraft} className='min-w-0 space-y-6'>
+              <GroupSpecialUsableRulesEditor
+                key={JSON.stringify([
+                  savedNames.all,
+                  defaultValues?.GroupSpecialUsableGroup,
+                ])}
+                value={specialGroups}
+                groupOptions={names.all}
+                onChange={(value) =>
+                  handleFieldChange('GroupSpecialUsableGroup', value)
+                }
+              />
 
-            <FormField
-              control={form.control}
-              name='DefaultUseAutoGroup'
-              render={({ field }) => (
-                <SettingsSwitchItem>
-                  <SettingsSwitchContent>
-                    <FormLabel>{t('Default to auto groups')}</FormLabel>
-                    <FormDescription>
-                      {t(
-                        'When enabled, newly created tokens start in the first auto group.'
-                      )}
-                    </FormDescription>
-                  </SettingsSwitchContent>
-                  <FormControl>
-                    <Switch
-                      checked={field.value}
-                      onCheckedChange={field.onChange}
-                    />
-                  </FormControl>
-                </SettingsSwitchItem>
-              )}
-            />
+              <FormField
+                control={form.control}
+                name='DefaultUseAutoGroup'
+                render={({ field }) => (
+                  <SettingsSwitchItem>
+                    <SettingsSwitchContent>
+                      <FormLabel>{t('Default to auto groups')}</FormLabel>
+                      <FormDescription>
+                        {t(
+                          'When enabled, newly created tokens start in the first auto group.'
+                        )}
+                      </FormDescription>
+                    </SettingsSwitchContent>
+                    <FormControl>
+                      <Switch
+                        checked={field.value}
+                        onCheckedChange={field.onChange}
+                      />
+                    </FormControl>
+                  </SettingsSwitchItem>
+                )}
+              />
+            </fieldset>
           </div>
         ) : (
           <SettingsForm onSubmit={handleSave}>

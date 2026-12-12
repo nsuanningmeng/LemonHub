@@ -29,6 +29,8 @@ test.each([0.0001, 0.125, 1.2345])(
       <GroupRatioVisualEditor
         savedGroupNames={['default']}
         renameBlocked={false}
+        nameDraft={null}
+        onNameChange={vi.fn()}
         onRename={vi.fn()}
         onInvalidDraftChange={vi.fn()}
         groupRatio='{"default":1}'

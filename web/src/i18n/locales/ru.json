@@ -29,6 +29,7 @@
     "Remove commas, control characters and any leading +: or -: from the group name.": "Удалите из имени группы запятые и управляющие символы, а также префиксы +: и -: в начале имени.",
     "Rename group {{name}}": "Переименовать группу «{{name}}»",
     "Rename group": "Переименовать группу",
+    "Save or press Enter to review the rename. Press Esc to cancel.": "Нажмите «Сохранить» или Enter, чтобы проверить новое имя. Для отмены нажмите Esc.",
     "Save your group changes before renaming a group.": "Сохраните изменения в настройках групп перед переименованием группы",
     "This group name is already in use.": "Это имя группы уже используется",
     "This group name is reserved.": "Это имя группы зарезервировано",

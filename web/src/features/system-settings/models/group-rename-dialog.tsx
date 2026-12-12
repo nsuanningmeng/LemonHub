@@ -46,7 +46,8 @@ const groupQueries = new Set([
 
 type GroupRenameDialogProps = {
   currentName: string
-  groupNames: string[]
+  initialName: string
+  validateName: (name: string) => string
   onClose: () => void
 }
 
@@ -54,7 +55,7 @@ export function GroupRenameDialog(props: GroupRenameDialogProps) {
   const { t } = useTranslation()
   const client = useQueryClient()
   const id = useId()
-  const [name, setName] = useState('')
+  const [name, setName] = useState(props.initialName)
   const submitting = useRef(false)
   const trimmed = name.trim()
 
@@ -78,18 +79,7 @@ export function GroupRenameDialog(props: GroupRenameDialogProps) {
     },
   })
 
-  let validationError = ''
-  if (trimmed === '__proto__' || /^(default|auto|all|null)$/i.test(trimmed)) {
-    validationError = t('This group name is reserved.')
-  } else if (props.groupNames.some((existing) => existing.trim() === trimmed)) {
-    validationError = t('This group name is already in use.')
-  } else if ([...trimmed].length > 50) {
-    validationError = t('Use at most 50 characters.')
-  } else if (/^[+-]:|[,\p{Cc}]/u.test(trimmed)) {
-    validationError = t(
-      'Remove commas, control characters and any leading +: or -: from the group name.'
-    )
-  }
+  const validationError = trimmed ? props.validateName(trimmed) : ''
   const serverError =
     rename.error ?? (rename.data?.success === false ? rename.data : null)
   const error =

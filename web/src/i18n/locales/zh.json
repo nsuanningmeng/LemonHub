@@ -29,6 +29,7 @@
     "Remove commas, control characters and any leading +: or -: from the group name.": "请移除分组名称中的逗号和控制字符，以及开头的 +: 或 -:。",
     "Rename group {{name}}": "重命名分组「{{name}}」",
     "Rename group": "重命名分组",
+    "Save or press Enter to review the rename. Press Esc to cancel.": "点击保存或按回车确认重命名，按 Esc 取消",
     "Save your group changes before renaming a group.": "请先保存分组更改，再重命名分组",
     "This group name is already in use.": "该分组名称已被使用",
     "This group name is reserved.": "此分组名称为保留名称",

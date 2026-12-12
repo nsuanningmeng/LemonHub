@@ -29,6 +29,7 @@
     "Remove commas, control characters and any leading +: or -: from the group name.": "グループ名からカンマと制御文字を削除し、先頭に +: または -: がある場合はそれも削除してください。",
     "Rename group {{name}}": "グループ「{{name}}」の名前を変更",
     "Rename group": "グループ名の変更",
+    "Save or press Enter to review the rename. Press Esc to cancel.": "保存または Enter キーで変更内容を確認し、Esc キーでキャンセルします。",
     "Save your group changes before renaming a group.": "グループ名を変更する前に、グループの変更内容を保存してください",
     "This group name is already in use.": "このグループ名はすでに使用されています",
     "This group name is reserved.": "このグループ名は予約されています",

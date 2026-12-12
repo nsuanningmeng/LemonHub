@@ -27,6 +27,7 @@ import {
 } from 'lucide-react'
 import {
   useState,
+  useId,
   useMemo,
   useEffect,
   useCallback,
@@ -75,12 +76,15 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { isComposingKeyboardEvent } from '@/lib/keyboard'
 
 import { safeJsonParse } from '../utils/json-parser'
 
 type GroupRenameProps = {
   savedGroupNames: string[]
   renameBlocked: boolean
+  nameDraft: { currentName: string; value: string; error: string } | null
+  onNameChange: (currentName: string, value: string) => void
   onRename: (name: string) => void
   onInvalidDraftChange: (invalid: boolean) => void
 }
@@ -283,6 +287,8 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   groupSpecialUsableGroup,
   savedGroupNames,
   renameBlocked,
+  nameDraft,
+  onNameChange,
   onRename,
   onInvalidDraftChange,
   onChange,
@@ -356,6 +362,8 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         key={JSON.stringify(savedGroupNames)}
         savedGroupNames={savedGroupNames}
         renameBlocked={renameBlocked}
+        nameDraft={nameDraft}
+        onNameChange={onNameChange}
         onRename={onRename}
         onInvalidDraftChange={onInvalidDraftChange}
         groupRatio={groupRatio}
@@ -365,73 +373,75 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         onShowDetail={setDetailGroup}
       />
 
-      <GroupOverrideRules
-        registry={registry}
-        groupGroupRatio={groupGroupRatio}
-        onChange={onChange}
-      />
+      <fieldset disabled={!!nameDraft} className='min-w-0 space-y-4'>
+        <GroupOverrideRules
+          registry={registry}
+          groupGroupRatio={groupGroupRatio}
+          onChange={onChange}
+        />
 
-      {/* Auto Groups */}
-      <Card className={sectionCardClassName}>
-        <CardHeader className={sectionHeaderClassName}>
-          <CardTitle>{t('Auto assignment order')}</CardTitle>
-          <CardDescription>
-            {t(
-              'Priority order for tokens in the auto group. The system tries groups from top to bottom.'
-            )}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className='space-y-4'>
-            {maxTokenAutoGroupsField}
-            <GroupNameSelect
-              options={autoGroupCandidates}
-              value={null}
-              placeholder={t('Add group')}
-              onValueChange={handleAutoGroupAdd}
-            />
-            {autoGroupsList.length > 0 && (
-              <div className='space-y-2'>
-                {autoGroupsList.map((group, index) => (
-                  <div
-                    key={group}
-                    className='flex items-center gap-2 rounded-md border p-3'
-                  >
-                    <GripVertical className='text-muted-foreground h-4 w-4' />
-                    <span className='font-medium'>{group}</span>
-                    {!registryNames.includes(group) && <UnknownGroupBadge />}
-                    <div className='ml-auto flex gap-1'>
-                      <Button
-                        variant='ghost'
-                        size='sm'
-                        disabled={index === 0}
-                        onClick={() => handleAutoGroupMove(index, 'up')}
-                      >
-                        ↑
-                      </Button>
-                      <Button
-                        variant='ghost'
-                        size='sm'
-                        disabled={index === autoGroupsList.length - 1}
-                        onClick={() => handleAutoGroupMove(index, 'down')}
-                      >
-                        ↓
-                      </Button>
-                      <Button
-                        variant='ghost'
-                        size='sm'
-                        onClick={() => handleAutoGroupDelete(index)}
-                      >
-                        <Trash2 className='h-4 w-4' />
-                      </Button>
+        {/* Auto Groups */}
+        <Card className={sectionCardClassName}>
+          <CardHeader className={sectionHeaderClassName}>
+            <CardTitle>{t('Auto assignment order')}</CardTitle>
+            <CardDescription>
+              {t(
+                'Priority order for tokens in the auto group. The system tries groups from top to bottom.'
+              )}
+            </CardDescription>
+          </CardHeader>
+          <CardContent>
+            <div className='space-y-4'>
+              {maxTokenAutoGroupsField}
+              <GroupNameSelect
+                options={autoGroupCandidates}
+                value={null}
+                placeholder={t('Add group')}
+                onValueChange={handleAutoGroupAdd}
+              />
+              {autoGroupsList.length > 0 && (
+                <div className='space-y-2'>
+                  {autoGroupsList.map((group, index) => (
+                    <div
+                      key={group}
+                      className='flex items-center gap-2 rounded-md border p-3'
+                    >
+                      <GripVertical className='text-muted-foreground h-4 w-4' />
+                      <span className='font-medium'>{group}</span>
+                      {!registryNames.includes(group) && <UnknownGroupBadge />}
+                      <div className='ml-auto flex gap-1'>
+                        <Button
+                          variant='ghost'
+                          size='sm'
+                          disabled={index === 0}
+                          onClick={() => handleAutoGroupMove(index, 'up')}
+                        >
+                          ↑
+                        </Button>
+                        <Button
+                          variant='ghost'
+                          size='sm'
+                          disabled={index === autoGroupsList.length - 1}
+                          onClick={() => handleAutoGroupMove(index, 'down')}
+                        >
+                          ↓
+                        </Button>
+                        <Button
+                          variant='ghost'
+                          size='sm'
+                          onClick={() => handleAutoGroupDelete(index)}
+                        >
+                          <Trash2 className='h-4 w-4' />
+                        </Button>
+                      </div>
                     </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        </CardContent>
-      </Card>
+                  ))}
+                </div>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+      </fieldset>
 
       <GroupDetailSheet
         groupName={detailGroup}
@@ -465,10 +475,13 @@ function GroupPricingTable({
   onShowDetail,
   savedGroupNames,
   renameBlocked,
+  nameDraft,
+  onNameChange,
   onRename,
   onInvalidDraftChange,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
+  const feedbackId = useId()
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
     buildGroupPricingRows(
       groupRatio,
@@ -602,7 +615,12 @@ function GroupPricingTable({
               )}
             </CardDescription>
           </div>
-          <Button onClick={addRow} size='sm' className='sm:self-start'>
+          <Button
+            disabled={!!nameDraft}
+            onClick={addRow}
+            size='sm'
+            className='sm:self-start'
+          >
             <Plus className='mr-2 h-4 w-4' />
             {t('Add group')}
           </Button>
@@ -615,6 +633,22 @@ function GroupPricingTable({
               {t('Save your group changes before renaming a group.')}
             </p>
           )}
+          {nameDraft && (
+            <p
+              id={feedbackId}
+              role={nameDraft.error ? 'alert' : 'status'}
+              className={
+                nameDraft.error
+                  ? 'text-destructive text-sm'
+                  : 'text-muted-foreground text-sm'
+              }
+            >
+              {nameDraft.error ||
+                t(
+                  'Save or press Enter to review the rename. Press Esc to cancel.'
+                )}
+            </p>
+          )}
           <StaticDataTable
             data={rows}
             getRowKey={(row) => row._id}
@@ -625,21 +659,46 @@ function GroupPricingTable({
                 id: 'group',
                 header: t('Group name'),
                 className: 'min-w-40',
-                cell: (row) => (
-                  <Input
-                    value={row.name}
-                    aria-label={t('Group name')}
-                    readOnly={row.persisted}
-                    onChange={(event) => {
-                      if (row.persisted) return
-                      updateRow(row._id, 'name', event.target.value)
-                    }}
-                    aria-invalid={
-                      !row.name.trim() ||
-                      duplicateNames.includes(row.name.trim())
-                    }
-                  />
-                ),
+                cell: (row) => {
+                  const editable =
+                    row.persisted && renamableGroups.has(row.name)
+                  const active =
+                    row.persisted && nameDraft?.currentName === row.name
+                  const locked =
+                    renameBlocked || invalidDraft || (!!nameDraft && !active)
+                  return (
+                    <Input
+                      value={active ? nameDraft.value : row.name}
+                      aria-label={t('Group name')}
+                      readOnly={row.persisted && !editable}
+                      disabled={editable && locked}
+                      onChange={(event) => {
+                        if (!row.persisted) {
+                          updateRow(row._id, 'name', event.target.value)
+                        } else if (editable && !locked) {
+                          onNameChange(row.name, event.target.value)
+                        }
+                      }}
+                      onKeyDown={(event) => {
+                        if (!active || isComposingKeyboardEvent(event)) return
+                        if (event.key === 'Escape') {
+                          event.preventDefault()
+                          onNameChange(row.name, row.name)
+                        } else if (event.key === 'Enter') {
+                          event.preventDefault()
+                          if (!nameDraft.error && !locked) onRename(row.name)
+                        }
+                      }}
+                      aria-describedby={active ? feedbackId : undefined}
+                      aria-invalid={
+                        active
+                          ? !!nameDraft.error
+                          : !row.name.trim() ||
+                            duplicateNames.includes(row.name.trim())
+                      }
+                    />
+                  )
+                },
               },
               {
                 id: 'ratio',
@@ -650,6 +709,7 @@ function GroupPricingTable({
                     type='number'
                     min={0}
                     step={0.0001}
+                    disabled={!!nameDraft}
                     value={row.ratio}
                     onChange={(event) =>
                       updateRow(row._id, 'ratio', event.target.value)
@@ -666,6 +726,7 @@ function GroupPricingTable({
                     type='number'
                     min={0}
                     step={0.0001}
+                    disabled={!!nameDraft}
                     value={row.topupRatio}
                     placeholder={t('Not set')}
                     onChange={(event) =>
@@ -681,6 +742,7 @@ function GroupPricingTable({
                 cell: (row) => (
                   <div className='flex justify-center'>
                     <Checkbox
+                      disabled={!!nameDraft}
                       checked={row.selectable}
                       onCheckedChange={(checked) =>
                         updateRow(row._id, 'selectable', checked === true)
@@ -697,6 +759,7 @@ function GroupPricingTable({
                 cell: (row) =>
                   row.selectable ? (
                     <Input
+                      disabled={!!nameDraft}
                       value={row.description}
                       placeholder={t('Group description')}
                       onChange={(event) =>
@@ -722,7 +785,13 @@ function GroupPricingTable({
                         variant='ghost'
                         size='sm'
                         onClick={() => onRename(row.name)}
-                        disabled={renameBlocked || invalidDraft}
+                        disabled={
+                          renameBlocked ||
+                          invalidDraft ||
+                          (!!nameDraft &&
+                            (nameDraft.currentName !== row.name ||
+                              !!nameDraft.error))
+                        }
                         aria-label={t('Rename group {{name}}', {
                           name: row.name,
                         })}
@@ -735,7 +804,7 @@ function GroupPricingTable({
                       variant='ghost'
                       size='sm'
                       onClick={() => onShowDetail(row.name.trim())}
-                      disabled={!row.name.trim()}
+                      disabled={!!nameDraft || !row.name.trim()}
                       aria-label={t('Details')}
                     >
                       <Info className='h-4 w-4' />
@@ -743,6 +812,7 @@ function GroupPricingTable({
                     <Button
                       variant='ghost'
                       size='sm'
+                      disabled={!!nameDraft}
                       onClick={() => removeRow(row._id)}
                       aria-label={t('Delete')}
                     >
