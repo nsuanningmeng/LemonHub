@@ -18,6 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { z } from 'zod'
 
+import { accountPasswordSchema } from '@/lib/password-policy'
+
+export {
+  ACCOUNT_PASSWORD_MIN_LENGTH as PASSWORD_MIN_LENGTH,
+  ACCOUNT_PASSWORD_MAX_LENGTH as PASSWORD_MAX_LENGTH,
+} from '@/lib/password-policy'
+
 // ============================================================================
 // Form Schemas
 // ============================================================================
@@ -31,15 +38,11 @@ export const registerFormSchema = z
   .object({
     username: z.string().min(1, 'Please enter your username'),
     email: z.string().optional(),
-    password: z
-      .string()
-      .min(1, 'Please enter your password')
-      .min(8, 'Password must be between 8 and 20 characters')
-      .max(20, 'Password must be at most 20 characters long'),
+    password: accountPasswordSchema,
     confirmPassword: z.string().min(1, 'Please confirm your password'),
   })
   .refine((data) => data.password === data.confirmPassword, {
-    message: "Passwords don't match.",
+    message: 'Passwords do not match',
     path: ['confirmPassword'],
   })
 
@@ -57,8 +60,6 @@ export const otpFormSchema = z.object({
 // Validation Constants
 // ============================================================================
 
-export const PASSWORD_MIN_LENGTH = 8
-export const PASSWORD_MAX_LENGTH = 20
 export const OTP_LENGTH = 6
 export const BACKUP_CODE_LENGTH = 9 // XXXX-XXXX format
 export const BACKUP_CODE_REGEX = /^[A-Z0-9]{4}-[A-Z0-9]{4}$/i

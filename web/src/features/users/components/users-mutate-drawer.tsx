@@ -32,6 +32,8 @@ import {
   sideDrawerHeaderClassName,
   sideDrawerSwitchItemClassName,
 } from '@/components/drawer-layout'
+import { PasswordInput } from '@/components/password-input'
+import { PasswordStrength } from '@/components/password-strength'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
@@ -73,6 +75,10 @@ import {
 } from '@/lib/admin-permissions'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { formatQuota, parseQuotaFromDollars } from '@/lib/format'
+import {
+  getPasswordLengthState,
+  passwordErrorMessage,
+} from '@/lib/password-policy'
 import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
@@ -233,11 +239,11 @@ export function UsersMutateDrawer({
 
   const onSubmit = async (data: UserFormValues) => {
     if (!isUpdate || data.password) {
-      const passwordLength = [...(data.password || '')].length
-      if (passwordLength < 8 || passwordLength > 20) {
+      const lengthState = getPasswordLengthState(data.password || '')
+      if (lengthState !== 'valid') {
         form.setError('password', {
           type: 'manual',
-          message: t('Password must be between 8 and 20 characters'),
+          message: t(passwordErrorMessage(lengthState)),
         })
         return
       }
@@ -416,10 +422,16 @@ export function UsersMutateDrawer({
                   render={({ field }) => (
                     <FormItem>
                       <FormLabel>{t('Password')}</FormLabel>
-                      <FormControl>
-                        <Input
+                      <FormControl
+                        describedBy={
+                          !isUpdate || field.value
+                            ? 'user-password-strength'
+                            : undefined
+                        }
+                      >
+                        <PasswordInput
                           {...field}
-                          type='password'
+                          value={field.value ?? ''}
                           autoComplete='new-password'
                           placeholder={
                             isUpdate
@@ -428,9 +440,11 @@ export function UsersMutateDrawer({
                           }
                         />
                       </FormControl>
-                      <FormDescription>
-                        {t('Password must be between 8 and 20 characters')}
-                      </FormDescription>
+                      <PasswordStrength
+                        id='user-password-strength'
+                        quietWhenEmpty={isUpdate}
+                        value={field.value ?? ''}
+                      />
                       <FormMessage />
                     </FormItem>
                   )}

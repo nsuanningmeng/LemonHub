@@ -23,8 +23,16 @@ import { toast } from 'sonner'
 
 import { Dialog } from '@/components/dialog'
 import { PasswordInput } from '@/components/password-input'
+import {
+  PasswordConfirmationStatus,
+  PasswordStrength,
+} from '@/components/password-strength'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
+import {
+  getPasswordLengthState,
+  passwordErrorMessage,
+} from '@/lib/password-policy'
 
 import { updateUserProfile } from '../../api'
 
@@ -69,8 +77,9 @@ export function ChangePasswordDialog({
       return
     }
 
-    if (formData.newPassword.length < 8) {
-      toast.error(t('Password must be at least 8 characters'))
+    const lengthState = getPasswordLengthState(formData.newPassword)
+    if (lengthState !== 'valid') {
+      toast.error(t(passwordErrorMessage(lengthState)))
       return
     }
 
@@ -80,7 +89,6 @@ export function ChangePasswordDialog({
     }
 
     if (formData.newPassword !== formData.confirmPassword) {
-      toast.error(t('Passwords do not match'))
       return
     }
 
@@ -162,23 +170,30 @@ export function ChangePasswordDialog({
             onChange={(e) => handleChange('newPassword', e.target.value)}
             disabled={loading}
             required
-            minLength={8}
+            aria-describedby='profile-password-strength'
             autoComplete='new-password'
           />
-          <p className='text-muted-foreground text-xs'>
-            {t('Must be at least 8 characters')}
-          </p>
+          <PasswordStrength
+            id='profile-password-strength'
+            value={formData.newPassword}
+          />
         </div>
 
         <div className='space-y-2'>
           <Label htmlFor='confirmPassword'>{t('Confirm New Password')}</Label>
           <PasswordInput
             id='confirmPassword'
+            aria-describedby='profile-confirmation'
             value={formData.confirmPassword}
             onChange={(e) => handleChange('confirmPassword', e.target.value)}
             disabled={loading}
             required
             autoComplete='new-password'
+          />
+          <PasswordConfirmationStatus
+            id='profile-confirmation'
+            password={formData.newPassword}
+            confirmation={formData.confirmPassword}
           />
         </div>
       </form>

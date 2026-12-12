@@ -231,3 +231,29 @@ test('disabling every sign-in method displays an explanation instead of an empty
     )
   ).not.toBeInTheDocument()
 })
+
+test('registration checks confirmation exactly and reports a mismatch once', async () => {
+  const user = await renderConfiguration(
+    { register_enabled: true, password_register_enabled: true },
+    'sign-up'
+  )
+  await user.type(screen.getByLabelText('Password'), 'Forest7!Lake')
+  const confirmation = screen.getByLabelText('Confirm password')
+  await user.type(confirmation, 'forest7!Lake')
+  expect(confirmation).toHaveAccessibleDescription(
+    expect.stringContaining('Passwords do not match')
+  )
+  await user.click(screen.getByRole('button', { name: 'Create account' }))
+  await waitFor(() =>
+    expect(confirmation).toHaveAttribute('aria-invalid', 'true')
+  )
+  expect(screen.getAllByText('Passwords do not match')).toHaveLength(1)
+  const password = screen.getByLabelText('Password')
+  await user.clear(password)
+  await user.type(password, 'forest7!Lake')
+  await waitFor(() =>
+    expect(confirmation).toHaveAccessibleDescription(
+      expect.stringContaining('Passwords match')
+    )
+  )
+})

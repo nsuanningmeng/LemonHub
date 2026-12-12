@@ -214,3 +214,19 @@ test('editing an invalid password shows the existing Chinese length message', as
   )
   expect(put).not.toHaveBeenCalled()
 })
+
+test('an unchanged user password has no strength meter until the operator enters a replacement', async () => {
+  const user = userEvent.setup()
+  const { i18n } = await renderUserForm()
+  expect(screen.queryByRole('meter')).not.toBeInTheDocument()
+  const input = screen.getByLabelText(i18n.t('Password'))
+  await user.type(input, 'Password123!')
+  expect(
+    screen.getByRole('meter', { name: i18n.t('Password strength') })
+  ).toHaveAttribute('value', '1')
+  expect(input).toHaveAccessibleDescription(
+    expect.stringContaining(i18n.t('Easy to guess'))
+  )
+  await user.clear(input)
+  expect(screen.queryByRole('meter')).not.toBeInTheDocument()
+})
