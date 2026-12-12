@@ -22,11 +22,8 @@ import {
   type PricingNode,
 } from './billing-expr'
 import { resolveBillingTimeZone } from './billing-time'
+import type { CachePricingMode } from './cache-pricing'
 import { evaluatePricingAst, type PricingFunction } from './pricing-evaluator'
-
-export const CACHE_MODE_TIMED = 'timed'
-export const CACHE_MODE_GENERIC = 'generic'
-export type CacheMode = typeof CACHE_MODE_TIMED | typeof CACHE_MODE_GENERIC
 
 export type TierConditionInput = {
   var: 'p' | 'c' | 'len'
@@ -39,7 +36,7 @@ export type VisualTier = {
   conditions: TierConditionInput[]
   input_unit_cost: number
   output_unit_cost: number
-  cache_mode: CacheMode
+  cache_mode?: CachePricingMode
   cache_read_unit_cost?: number
   cache_create_unit_cost?: number
   cache_create_1h_unit_cost?: number
@@ -55,16 +52,6 @@ export type VisualConfig = {
   tiers: VisualTier[]
 }
 
-export function getTierCacheMode(
-  tier: Partial<VisualTier> | null | undefined
-): CacheMode {
-  if (tier?.cache_mode === CACHE_MODE_TIMED) return CACHE_MODE_TIMED
-  if (tier?.cache_mode === CACHE_MODE_GENERIC) return CACHE_MODE_GENERIC
-  return Number(tier?.cache_create_1h_unit_cost) > 0
-    ? CACHE_MODE_TIMED
-    : CACHE_MODE_GENERIC
-}
-
 export function normalizeVisualTier(
   tier: Partial<VisualTier> = {}
 ): VisualTier {
@@ -72,7 +59,6 @@ export function normalizeVisualTier(
     label: tier.label ?? '',
     input_unit_cost: Number(tier.input_unit_cost) || 0,
     output_unit_cost: Number(tier.output_unit_cost) || 0,
-    cache_mode: getTierCacheMode(tier),
     conditions: Array.isArray(tier.conditions) ? tier.conditions : [],
     ...tier,
     cache_read_unit_cost: Number(tier.cache_read_unit_cost) || 0,
@@ -97,7 +83,6 @@ export function createDefaultVisualConfig(): VisualConfig {
         input_unit_cost: 0,
         output_unit_cost: 0,
         label: 'base',
-        cache_mode: CACHE_MODE_GENERIC,
       }),
     ],
   }

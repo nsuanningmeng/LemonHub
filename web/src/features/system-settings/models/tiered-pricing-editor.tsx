@@ -32,6 +32,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -52,8 +53,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
-import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { Textarea } from '@/components/ui/textarea'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
   BILLING_EXTRA_VARS,
   COMMON_TIMEZONES,
@@ -76,6 +77,7 @@ import {
   createEmptyRuleGroup,
   createEmptyTimeCondition,
   getRequestRuleMatchOptions,
+  parseTiersFromExpr,
   splitBillingExprAndRequestRules,
   tryParseRequestRuleExpr,
   type ParamHeaderCondition,
@@ -85,9 +87,13 @@ import {
   type TimeFunc,
 } from '@/features/pricing/lib/billing-expr'
 import {
-  CACHE_MODE_GENERIC,
-  CACHE_MODE_TIMED,
-  type CacheMode,
+  CACHE_PRICING_MODES,
+  getCachePriceLabels,
+  getCachePricingMode,
+  getTierCachePricingMode,
+  type CachePricingMode,
+} from '@/features/pricing/lib/cache-pricing'
+import {
   type ExtraTokenValues,
   type TierConditionInput,
   type VisualConfig,
@@ -96,7 +102,6 @@ import {
   evalExprLocally,
   exprUsesExtraVars,
   generateExprFromVisualConfig,
-  getTierCacheMode,
   normalizeVisualConfig,
   normalizeVisualTier,
   tryParseVisualConfig,
@@ -515,6 +520,7 @@ function PriceField({ label, hint, value, onChange }: PriceFieldProps) {
 // ---------------------------------------------------------------------------
 
 type VisualTierCardProps = {
+  modelName?: string
   tier: VisualTier
   index: number
   total: number
@@ -524,6 +530,7 @@ type VisualTierCardProps = {
 }
 
 function VisualTierCard({
+  modelName,
   tier,
   index,
   total,
@@ -532,7 +539,21 @@ function VisualTierCard({
   onAddCondition,
 }: VisualTierCardProps) {
   const { t } = useTranslation()
-  const cacheMode = getTierCacheMode(tier)
+  const [pendingMode, setPendingMode] = useState<CachePricingMode | null>(null)
+  const configured = CACHE_PRICE_VARS.filter((variable) => {
+    const value = variable.tierField ? tier[variable.tierField] : undefined
+    return variable.key === 'cc12h' ? value != null : Number(value) > 0
+  })
+  const cacheMode =
+    tier.cache_mode ??
+    getCachePricingMode(
+      configured.map((variable) => variable.key),
+      modelName
+    )
+  const removedPrices = (mode: CachePricingMode) =>
+    configured.filter(
+      (variable) => !CACHE_PRICING_MODES[mode].variables.includes(variable.key)
+    )
 
   const handleConditionChange = (
     conditionIndex: number,
@@ -554,13 +575,13 @@ function VisualTierCard({
     onChange({ ...tier, [field]: value })
   }
 
-  const handleCacheModeChange = (mode: CacheMode) => {
-    onChange({
-      ...tier,
-      cache_mode: mode,
-      cache_create_1h_unit_cost:
-        mode === CACHE_MODE_TIMED ? (tier.cache_create_1h_unit_cost ?? 0) : 0,
-    })
+  const applyCacheMode = (mode: CachePricingMode) => {
+    const next: VisualTier = { ...tier, cache_mode: mode }
+    for (const variable of removedPrices(mode)) {
+      if (variable.tierField) delete next[variable.tierField]
+    }
+    onChange(next)
+    setPendingMode(null)
   }
 
   const inputUnitPrice = unitCostToPrice(tier.input_unit_cost)
@@ -584,7 +605,7 @@ function VisualTierCard({
     return (
       <PriceField
         key={variable.key}
-        label={t(variable.label)}
+        label={t(getCachePriceLabels(variable, cacheMode).label)}
         value={value}
         onChange={(next) => handlePriceChange(fieldKey, priceToUnitCost(next))}
       />
@@ -680,32 +701,76 @@ function VisualTierCard({
           </div>
 
           <div className='space-y-2'>
-            <div className='flex h-7 items-center'>
-              <Tabs
-                value={cacheMode}
-                onValueChange={(value) =>
-                  value !== null && handleCacheModeChange(value as CacheMode)
-                }
-              >
-                <TabsList className='h-8'>
-                  <TabsTrigger
-                    value={CACHE_MODE_GENERIC}
-                    className='px-2 text-xs'
-                  >
-                    {t('Generic cache')}
-                  </TabsTrigger>
-                  <TabsTrigger
-                    value={CACHE_MODE_TIMED}
-                    className='px-2 text-xs'
-                  >
-                    {t('Time-sliced cache (Claude)')}
-                  </TabsTrigger>
-                </TabsList>
-              </Tabs>
-            </div>
+            <ToggleGroup
+              aria-label={t('Cache billing method')}
+              value={[cacheMode]}
+              spacing={2}
+              variant='outline'
+              className='grid w-full grid-cols-2 sm:grid-cols-4'
+              onValueChange={(values) => {
+                const mode = values[0] as CachePricingMode | undefined
+                if (!mode || mode === cacheMode) return
+                if (removedPrices(mode).length) setPendingMode(mode)
+                else applyCacheMode(mode)
+              }}
+            >
+              {Object.entries(CACHE_PRICING_MODES).map(([mode, option]) => (
+                <ToggleGroupItem
+                  key={mode}
+                  value={mode}
+                  aria-label={t(option.label)}
+                  className='h-auto min-h-14 min-w-0 flex-col items-start gap-1 px-3 py-2 text-start whitespace-normal'
+                >
+                  {t(option.label)}
+                  <small className='text-muted-foreground text-xs'>
+                    {t(option.hint)}
+                  </small>
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+            <p className='text-muted-foreground text-xs'>
+              {t(CACHE_PRICING_MODES[cacheMode].description)}
+            </p>
+            {cacheMode === 'generic' && (
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'Gemini explicit cache storage is charged by cached tokens and retention time and must be accounted for separately.'
+                )}
+              </p>
+            )}
+            <ConfirmDialog
+              open={pendingMode !== null}
+              onOpenChange={(open) => {
+                if (!open) setPendingMode(null)
+              }}
+              title={t('Switch cache billing method?')}
+              desc={
+                pendingMode
+                  ? t(
+                      'Switching to {{method}} removes these configured cache prices: {{prices}}.',
+                      {
+                        method: t(CACHE_PRICING_MODES[pendingMode].label),
+                        prices: removedPrices(pendingMode)
+                          .map((variable) =>
+                            t(getCachePriceLabels(variable, cacheMode).label)
+                          )
+                          .join(', '),
+                      }
+                    )
+                  : ''
+              }
+              confirmText={t('Switch method')}
+              handleConfirm={() => {
+                if (pendingMode) applyCacheMode(pendingMode)
+              }}
+            />
             <div className='flex flex-wrap gap-x-4 gap-y-2'>
               {CACHE_PRICE_VARS.map((variable) => {
-                if (variable.key === 'cc1h' && cacheMode !== CACHE_MODE_TIMED) {
+                if (
+                  !CACHE_PRICING_MODES[cacheMode].variables.includes(
+                    variable.key
+                  )
+                ) {
                   return null
                 }
                 if (variable.key === 'cc12h') {
@@ -779,11 +844,16 @@ function VisualTierCard({
 // ---------------------------------------------------------------------------
 
 type VisualEditorProps = {
+  modelName?: string
   visualConfig: VisualConfig | null
   onChange: (next: VisualConfig) => void
 }
 
-function VisualEditor({ visualConfig, onChange }: VisualEditorProps) {
+function VisualEditor({
+  visualConfig,
+  onChange,
+  modelName,
+}: VisualEditorProps) {
   const { t } = useTranslation()
   const config = useMemo(
     () => normalizeVisualConfig(visualConfig),
@@ -861,6 +931,7 @@ function VisualEditor({ visualConfig, onChange }: VisualEditorProps) {
           // eslint-disable-next-line react/no-array-index-key -- Tier labels are editable and not unique identifiers.
           key={index}
           tier={tier}
+          modelName={modelName}
           index={index}
           total={config.tiers.length}
           onChange={(next) => handleTierChange(index, next)}
@@ -1401,10 +1472,15 @@ function PresetSection({ applyPreset }: PresetSectionProps) {
 // ---------------------------------------------------------------------------
 
 type EstimatorProps = {
+  modelName?: string
   effectiveExpr: string
 }
 
-function CostEstimator({ effectiveExpr }: EstimatorProps) {
+function CostEstimator({ effectiveExpr, modelName }: EstimatorProps) {
+  const cacheMode = useMemo(
+    () => getTierCachePricingMode(parseTiersFromExpr(effectiveExpr), modelName),
+    [effectiveExpr, modelName]
+  )
   const { t } = useTranslation()
   const [promptTokens, setPromptTokens] = useState(0)
   const [completionTokens, setCompletionTokens] = useState(0)
@@ -1471,11 +1547,12 @@ function CostEstimator({ effectiveExpr }: EstimatorProps) {
           if (variable.group !== 'cache' && !usesExtras && !extras[stateKey]) {
             return null
           }
+          const label = t(getCachePriceLabels(variable, cacheMode).shortLabel)
           return (
             <div key={variable.key} className='space-y-1'>
-              <Label className='text-xs'>{t(variable.shortLabel)}</Label>
+              <Label className='text-xs'>{label}</Label>
               <DraftNumberInput
-                aria-label={t(variable.shortLabel)}
+                aria-label={label}
                 min={0}
                 value={extras[stateKey]}
                 onValueChange={(value) =>
@@ -1877,6 +1954,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
       <div className='bg-muted/30 space-y-3 rounded-md border p-3'>
         {editorMode === 'visual' ? (
           <VisualEditor
+            modelName={modelName}
             visualConfig={visualConfig}
             onChange={handleVisualChange}
           />
@@ -1945,7 +2023,7 @@ export const TieredPricingEditor = memo(function TieredPricingEditor({
         )}
       </div>
 
-      <CostEstimator effectiveExpr={effectiveExpr} />
+      <CostEstimator effectiveExpr={effectiveExpr} modelName={modelName} />
     </div>
   )
 })

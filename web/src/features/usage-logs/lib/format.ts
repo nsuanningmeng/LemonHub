@@ -23,6 +23,10 @@ import {
   parseTiersFromExpr,
   type ParsedTier,
 } from '@/features/pricing/lib/billing-expr'
+import {
+  getTierCachePricingMode,
+  getCachePriceLabels,
+} from '@/features/pricing/lib/cache-pricing'
 
 import type { UsageLog } from '../data/schema'
 import type { LogOtherData } from '../types'
@@ -332,7 +336,8 @@ export function hasAnyCacheTokens(
 }
 
 export function getTieredBillingSummary(
-  other: LogOtherData | null
+  other: LogOtherData | null,
+  modelName?: string
 ): TieredBillingSummary | null {
   if (!other || other.billing_mode !== 'tiered_expr') return null
   const exprStr = decodeBillingExprB64(other.expr_b64)
@@ -342,25 +347,20 @@ export function getTieredBillingSummary(
   if (!tier) return null
 
   const cacheTokensPresent = hasAnyCacheTokens(other)
+  const cacheMode = getTierCachePricingMode(tiers, modelName)
 
   const priceEntries: TieredBillingSummary['priceEntries'] = []
   for (const v of BILLING_PRICING_VARS) {
-    if (
-      !v.field ||
-      (v.key === 'cc12h' && !tier.configuredPriceFields?.includes(v.field))
-    ) {
+    if (!v.field || !tier.configuredPriceFields?.includes(v.field)) {
       continue
     }
     if (v.group === 'cache' && !cacheTokensPresent) continue
     const raw = tier[v.field as keyof ParsedTier]
     const price = Number(raw)
-    if (
-      Number.isFinite(price) &&
-      (price > 0 || (price === 0 && v.key === 'cc12h' && raw != null))
-    ) {
+    if (Number.isFinite(price) && price >= 0) {
       priceEntries.push({
         field: v.field,
-        shortLabel: v.shortLabel,
+        shortLabel: getCachePriceLabels(v, cacheMode).shortLabel,
         price,
       })
     }

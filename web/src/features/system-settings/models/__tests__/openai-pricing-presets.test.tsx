@@ -283,7 +283,28 @@ test('keeps cache counts visible after switching to an expression with fallback 
   await user.clear(expression)
   await user.type(expression, 'tier("base", p * 5 + c * 20)')
   expect(
-    screen.getByRole('spinbutton', { name: 'Cache Write (12h)' })
+    screen.getByRole('spinbutton', { name: 'Cache Write (GPT 12h)' })
   ).toHaveValue(30)
   expect(screen.getByText('Estimated quota cost: 300')).toBeVisible()
+})
+
+test('changing the cache billing method requires confirmation before losing an explicitly free 12-hour price', async () => {
+  const user = userEvent.setup()
+  const expression = 'tier("base", p * 5 + c * 20 + cc * 6.25 + cc12h * 0)'
+  render(<BillingEditorFixture initialExpr={expression} />)
+  await user.click(screen.getByRole('button', { name: 'Claude' }))
+  expect(await screen.findByRole('alertdialog')).toHaveTextContent(
+    'Cache create (12h) price'
+  )
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  await user.click(screen.getByRole('button', { name: 'Save pricing' }))
+  expect(
+    screen.getByRole('status', { name: 'Saved billing expression' }).textContent
+  ).toBe(expression)
+  await user.click(screen.getByRole('button', { name: 'Claude' }))
+  await user.click(screen.getByRole('button', { name: 'Switch method' }))
+  await user.click(screen.getByRole('button', { name: 'Save pricing' }))
+  expect(
+    screen.getByRole('status', { name: 'Saved billing expression' }).textContent
+  ).toBe('tier("base", p * 5 + c * 20 + cc * 6.25)')
 })

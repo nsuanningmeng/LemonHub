@@ -101,3 +101,26 @@ test.each(['cc', 'cc1h', 'cr'])(
     ).toBeNull()
   }
 )
+
+test('mixed cache durations remain distinct in the catalog and the matched usage log, including a free write', () => {
+  const expression =
+    'tier("base", p * 5 + c * 20 + cc * 6.25 + cc1h * 0 + cc12h * 12)'
+  const catalog = getDynamicPriceEntries(parseTiersFromExpr(expression)[0], {
+    tokenUnit: 'M',
+  })
+  const log = getTieredBillingSummary({
+    billing_mode: 'tiered_expr',
+    expr_b64: btoa(expression),
+    matched_tier: 'base',
+    cache_creation_tokens: 10,
+  })
+  const prices = [
+    ['Cache Write', 6.25],
+    ['Cache Write (Claude 1h)', 0],
+    ['Cache Write (GPT 12h)', 12],
+  ]
+  expect(catalog.slice(2).map((x) => [x.shortLabel, x.value])).toEqual(prices)
+  expect(
+    log?.priceEntries.slice(2).map((x) => [x.shortLabel, x.price])
+  ).toEqual(prices)
+})

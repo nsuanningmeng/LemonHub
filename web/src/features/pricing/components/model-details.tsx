@@ -63,6 +63,7 @@ import { cn } from '@/lib/utils'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { usePricingData } from '../hooks/use-pricing-data'
+import { getTierCachePricingMode } from '../lib/cache-pricing'
 import {
   getDynamicPriceEntries,
   getDynamicPricingSummary,
@@ -928,7 +929,12 @@ function GroupPricingSection(props: {
       )
     }
 
+    const cacheMode = getTierCachePricingMode(
+      dynamicTiers,
+      props.model.model_name
+    )
     const priceFields = getDynamicPriceFields(dynamicTiers, {
+      cacheMode,
       tokenUnit: props.tokenUnit,
       showRechargePrice,
       priceRate: props.priceRate,
@@ -941,6 +947,7 @@ function GroupPricingSection(props: {
         return [
           group,
           getDynamicFormattedPricesByTier(dynamicTiers, {
+            cacheMode,
             tokenUnit: props.tokenUnit,
             showRechargePrice,
             priceRate: props.priceRate,
@@ -1181,7 +1188,10 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
               showRechargePrice={showRechargePrice}
             />
             {isDynamic && (
-              <DynamicPricingBreakdown billingExpr={props.model.billing_expr} />
+              <DynamicPricingBreakdown
+                modelName={props.model.model_name}
+                billingExpr={props.model.billing_expr}
+              />
             )}
             <GroupPricingSection
               model={props.model}

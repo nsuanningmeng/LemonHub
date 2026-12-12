@@ -172,3 +172,19 @@ test.each([
     expect(screen.queryByText('Tiered price table')).not.toBeInTheDocument()
   }
 )
+
+test('distinguishes a free Claude cache write from a missing price in another tier', () => {
+  render(
+    <DynamicPricingBreakdown billingExpr='len <= 500 ? tier("short", p * 2 + c * 3 + cc * 2.5 + cc1h * 0) : tier("long", p * 4 + c * 6 + cc * 5)' />
+  )
+  expect(
+    screen.getByRole('columnheader', { name: 'Cache Write (5m)' })
+  ).toBeInTheDocument()
+  expect(
+    screen.getByRole('columnheader', { name: 'Cache Write (1h)' })
+  ).toBeInTheDocument()
+  expect(screen.getAllByText('$0.0000')).toHaveLength(2)
+  expect(
+    within(screen.getByRole('row', { name: /long/ })).queryByText('$0.0000')
+  ).not.toBeInTheDocument()
+})

@@ -218,7 +218,7 @@ function BillingBreakdown(props: {
   const isClaude = other.claude === true
   const hasCacheWrite12h = (other.cache_creation_tokens_12h || 0) > 0
   const isTieredExpr = other.billing_mode === 'tiered_expr'
-  const tieredSummary = getTieredBillingSummary(other)
+  const tieredSummary = getTieredBillingSummary(other, log.model_name)
 
   const rows: Array<{ label: string; value: string }> = []
   const priceOpts = { digitsLarge: 4, digitsSmall: 6, abbreviate: false }
@@ -1157,6 +1157,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
         {isTieredBilling && other?.expr_b64 && (
           <DetailSection label={t('Dynamic Pricing')}>
             <DynamicPricingBreakdown
+              modelName={props.log.model_name}
               compact
               showRawExpression
               billingExpr={decodeBillingExprB64(other.expr_b64)}

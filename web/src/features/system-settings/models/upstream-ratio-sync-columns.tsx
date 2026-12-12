@@ -25,6 +25,11 @@ import { DataTableColumnHeader } from '@/components/data-table'
 import { StatusBadge } from '@/components/status-badge'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import {
   Tooltip,
   TooltipContent,
   TooltipProvider,
@@ -32,6 +37,7 @@ import {
 } from '@/components/ui/tooltip'
 
 import type { RatioType } from '../types'
+import { SyncExpressionPreview } from './sync-expression-preview'
 import {
   getAlignedRatioTypes,
   getPreferredSyncField,
@@ -146,9 +152,16 @@ export function useUpstreamRatioSyncColumns(
                             }
                           />
                           <TooltipContent>
-                            <p className='max-w-xs text-xs break-all'>
-                              {String(current)}
-                            </p>
+                            {ratioType === 'billing_expr' ? (
+                              <SyncExpressionPreview
+                                modelName={row.original.model}
+                                expression={String(current)}
+                              />
+                            ) : (
+                              <p className='max-w-xs text-xs break-all'>
+                                {String(current)}
+                              </p>
+                            )}
                           </TooltipContent>
                         </Tooltip>
                       </TooltipProvider>
@@ -239,6 +252,10 @@ export function useUpstreamRatioSyncColumns(
                     <div className='min-w-0 flex-1'>
                       {renderUpstreamValue({
                         upstreamVal,
+                        expressionModel:
+                          ratioType === 'billing_expr'
+                            ? row.original.model
+                            : undefined,
                         isAvailable: isVisibleForSource,
                         isConfident,
                         isSelected: isSelectedResolutionValue(
@@ -285,6 +302,7 @@ export function useUpstreamRatioSyncColumns(
 }
 
 type RenderUpstreamValueArgs = {
+  expressionModel?: string
   upstreamVal: number | string | 'same' | null | undefined
   isAvailable: boolean
   isConfident: boolean
@@ -343,20 +361,40 @@ function renderUpstreamValue(args: RenderUpstreamValueArgs) {
         }}
         className='size-4'
       />
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger
-            render={
-              <span className='inline-block max-w-[240px] cursor-default truncate font-mono text-sm' />
-            }
+      {args.expressionModel !== undefined ? (
+        <Popover>
+          <PopoverTrigger
+            openOnHover
+            className='max-w-[240px] min-w-0 cursor-pointer truncate font-mono text-sm underline decoration-dotted underline-offset-4'
           >
             {text}
-          </TooltipTrigger>
-          <TooltipContent>
-            <p className='max-w-xs text-xs break-all'>{text}</p>
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+          </PopoverTrigger>
+          <PopoverContent
+            aria-label={getSyncFieldLabel('billing_expr', t)}
+            className='w-[min(90vw,24rem)]'
+          >
+            <SyncExpressionPreview
+              modelName={args.expressionModel}
+              expression={text}
+            />
+          </PopoverContent>
+        </Popover>
+      ) : (
+        <TooltipProvider>
+          <Tooltip>
+            <TooltipTrigger
+              render={
+                <span className='inline-block max-w-[240px] cursor-default truncate font-mono text-sm' />
+              }
+            >
+              {text}
+            </TooltipTrigger>
+            <TooltipContent>
+              <p className='max-w-xs text-xs break-all'>{text}</p>
+            </TooltipContent>
+          </Tooltip>
+        </TooltipProvider>
+      )}
       {!isConfident && (
         <TooltipProvider>
           <Tooltip>

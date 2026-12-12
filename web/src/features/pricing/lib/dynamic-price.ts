@@ -29,9 +29,15 @@ import {
   type BillingVar,
   type ParsedTier,
 } from './billing-expr'
+import {
+  getCachePriceLabels,
+  getTierCachePricingMode,
+  type CachePricingMode,
+} from './cache-pricing'
 import { getDisplayGroupRatio } from './model-helpers'
 
 type DynamicPriceOptions = {
+  cacheMode?: CachePricingMode
   tokenUnit: TokenUnit
   showRechargePrice?: boolean
   priceRate?: number
@@ -135,27 +141,17 @@ export function getDynamicPriceEntries(
 ): DynamicPriceEntry[] {
   if (!tier) return []
 
-  const hasCache12hPrice =
-    tier.configuredPriceFields?.includes('cacheCreate12hPrice') === true
+  const cacheMode = options.cacheMode ?? getTierCachePricingMode([tier])
   return BILLING_PRICING_VARS.flatMap((variable) => {
-    if (!variable.field || (variable.key === 'cc12h' && !hasCache12hPrice)) {
-      return []
-    }
-    const value = Number(tier[variable.field])
     if (
-      !Number.isFinite(value) ||
-      value < 0 ||
-      (value === 0 && variable.key !== 'cc12h')
+      !variable.field ||
+      !tier.configuredPriceFields?.includes(variable.field)
     ) {
       return []
     }
-
-    let label = variable.label
-    let shortLabel = variable.shortLabel
-    if (variable.key === 'cc' && hasCache12hPrice) {
-      label = 'Cache Creation (30m)'
-      shortLabel = 'Cache Write (30m)'
-    }
+    const value = Number(tier[variable.field])
+    if (!Number.isFinite(value) || value < 0) return []
+    const { label, shortLabel } = getCachePriceLabels(variable, cacheMode)
     return [
       {
         key: variable.key,
@@ -183,7 +179,10 @@ export function getDynamicPricingSummary(
 
   const tiers = getDynamicPricingTiers(model)
   const tier = tiers[0] || null
-  const entries = getDynamicPriceEntries(tier, options)
+  const entries = getDynamicPriceEntries(tier, {
+    ...options,
+    cacheMode: getTierCachePricingMode(tiers, model.model_name),
+  })
   const rawExpression = model.billing_expr || ''
   const { requestRuleExpr } = splitBillingExprAndRequestRules(rawExpression)
 

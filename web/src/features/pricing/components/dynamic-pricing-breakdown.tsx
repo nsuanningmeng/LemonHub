@@ -35,6 +35,10 @@ import {
   type ParsedTier,
   type RequestRuleTrace,
 } from '../lib/billing-expr'
+import {
+  getTierCachePricingMode,
+  getCachePriceLabels,
+} from '../lib/cache-pricing'
 import { getExpressionBillingLabel } from '../lib/dynamic-price'
 import {
   formatRequestRuleGroup,
@@ -42,6 +46,7 @@ import {
 } from '../lib/pricing-description'
 
 type DynamicPricingBreakdownProps = {
+  modelName?: string
   billingExpr: string | null | undefined
   /**
    * Label of the tier that fired for the current request. When provided,
@@ -77,6 +82,7 @@ function nextOccurrenceKey(
 }
 
 export function DynamicPricingBreakdown({
+  modelName,
   billingExpr,
   matchedTierLabel,
   requestRules,
@@ -162,13 +168,23 @@ export function DynamicPricingBreakdown({
     )
   }
 
-  const visiblePriceFields = BILLING_PRICING_VARS.filter((v) => {
-    if (!hasTiers) return false
-    if (hideCacheColumns && v.group === 'cache') return false
-    return tiers.some(
-      (tier) => Number(tier[v.field as string as keyof ParsedTier] || 0) > 0
-    )
+  const cacheMode = getTierCachePricingMode(tiers, modelName)
+  const visiblePriceFields = BILLING_PRICING_VARS.flatMap((v) => {
+    const field = v.field
+    if (!field || (hideCacheColumns && v.group === 'cache')) return []
+    if (!tiers.some((tier) => tier.configuredPriceFields?.includes(field))) {
+      return []
+    }
+    return [{ field, shortLabel: getCachePriceLabels(v, cacheMode).shortLabel }]
   })
+  const unitPrice = (tier: ParsedTier, field: string) => {
+    if (!tier.configuredPriceFields?.includes(field)) return null
+    const value = Number(tier[field]) * rate
+    if (!Number.isFinite(value)) return null
+    return (
+      symbol + (value > 0 && value < 0.0001 ? String(value) : value.toFixed(4))
+    )
+  }
   const mobileTierKeyOccurrences = new Map<string, number>()
   const requestRuleKeyOccurrences = new Map<string, number>()
 
@@ -250,9 +266,7 @@ export function DynamicPricingBreakdown({
                   )}
                   <div className='grid grid-cols-2 gap-x-3 gap-y-1.5'>
                     {visiblePriceFields.map((v) => {
-                      const value = Number(
-                        tier[v.field as string as keyof ParsedTier] || 0
-                      )
+                      const value = unitPrice(tier, v.field)
                       return (
                         <div key={v.field} className='min-w-0'>
                           <div className='text-muted-foreground truncate text-[10px] font-medium tracking-wider uppercase'>
@@ -264,9 +278,7 @@ export function DynamicPricingBreakdown({
                               compact ? 'text-xs' : 'text-sm font-semibold'
                             )}
                           >
-                            {value > 0
-                              ? `${symbol}${(value * rate).toFixed(4)}`
-                              : '-'}
+                            {value ?? '-'}
                           </div>
                         </div>
                       )
@@ -341,8 +353,8 @@ export function DynamicPricingBreakdown({
                   )
                 },
               },
-              ...visiblePriceFields.map((v, index) => ({
-                id: v.field ?? `price-${index}`,
+              ...visiblePriceFields.map((v) => ({
+                id: v.field,
                 header: t(v.shortLabel),
                 className: cn(
                   'text-muted-foreground py-2 text-right font-medium',
@@ -353,12 +365,10 @@ export function DynamicPricingBreakdown({
                   compact ? 'py-2' : 'py-2.5'
                 ),
                 cell: (tier: ParsedTier) => {
-                  const value = Number(
-                    tier[v.field as string as keyof ParsedTier] || 0
-                  )
-                  return value > 0 ? (
+                  const value = unitPrice(tier, v.field)
+                  return value !== null ? (
                     <span className={cn(!compact && 'font-semibold')}>
-                      {`${symbol}${(value * rate).toFixed(4)}`}
+                      {value}
                     </span>
                   ) : (
                     '-'
