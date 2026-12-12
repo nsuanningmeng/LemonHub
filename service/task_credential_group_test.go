@@ -45,8 +45,8 @@ func TestSunoPollingCancellationStopsRemainingCredentialGroups(t *testing.T) {
 		return &credentialGroupAdaptor{calls: &calls, cancel: cancel}
 	}
 	tasks := map[string]*model.Task{
-		"a": {PrivateData: model.TaskPrivateData{Key: "selected-a"}},
-		"b": {PrivateData: model.TaskPrivateData{Key: "selected-b"}},
+		"a": {ChannelId: ch.Id, TaskID: "a", PrivateData: model.TaskPrivateData{Key: "selected-a"}},
+		"b": {ChannelId: ch.Id, TaskID: "b", PrivateData: model.TaskPrivateData{Key: "selected-b"}},
 	}
 	err := updateSunoTasks(ctx, ch.Id, []string{"a", "b"}, tasks)
 	require.ErrorIs(t, err, context.Canceled)
@@ -70,10 +70,10 @@ func TestSunoPollingGroupsCredentialsAndSkipsUnknown(t *testing.T) {
 	calls := []string{}
 	GetTaskAdaptorFunc = func(constant.TaskPlatform) TaskPollingAdaptor { return &credentialGroupAdaptor{calls: &calls} }
 	tasks := map[string]*model.Task{
-		"a1":      {PrivateData: model.TaskPrivateData{Key: "selected-a"}},
-		"unknown": {Status: model.TaskStatusNotStart, Quota: 123},
-		"b1":      {PrivateData: model.TaskPrivateData{Key: "selected-b"}},
-		"a2":      {PrivateData: model.TaskPrivateData{Key: "selected-a"}},
+		"a1":      {ChannelId: ch.Id, TaskID: "a1", PrivateData: model.TaskPrivateData{Key: "selected-a"}},
+		"unknown": {ChannelId: ch.Id, TaskID: "unknown", Status: model.TaskStatusNotStart, Quota: 123},
+		"b1":      {ChannelId: ch.Id, TaskID: "b1", PrivateData: model.TaskPrivateData{Key: "selected-b"}},
+		"a2":      {ChannelId: ch.Id, TaskID: "a2", PrivateData: model.TaskPrivateData{Key: "selected-a"}},
 	}
 	err := updateSunoTasks(context.Background(), ch.Id, []string{"a1", "unknown", "b1", "a2"}, tasks)
 	require.ErrorContains(t, err, "credential provenance unavailable")

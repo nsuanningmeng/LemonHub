@@ -120,7 +120,11 @@ func TestSunoPollingHTTPIsolatesCredentialGroups(t *testing.T) {
 	require.NoError(t, model.DB.Create(ch).Error)
 	t.Cleanup(func() { model.DB.Delete(ch) })
 	service.GetTaskAdaptorFunc = func(constant.TaskPlatform) service.TaskPollingAdaptor { return &suno.TaskAdaptor{} }
-	tasks := map[string]*model.Task{"a": {PrivateData: model.TaskPrivateData{Key: "selected-a"}}, "unknown": {Status: model.TaskStatusNotStart, Quota: 99}, "b": {PrivateData: model.TaskPrivateData{Key: "selected-b"}}}
+	tasks := map[string]*model.Task{
+		"a":       {ChannelId: ch.Id, TaskID: "a", PrivateData: model.TaskPrivateData{Key: "selected-a"}},
+		"unknown": {ChannelId: ch.Id, TaskID: "unknown", Status: model.TaskStatusNotStart, Quota: 99},
+		"b":       {ChannelId: ch.Id, TaskID: "b", PrivateData: model.TaskPrivateData{Key: "selected-b"}},
+	}
 	require.NoError(t, service.UpdateSunoTasks(context.Background(), map[int][]string{ch.Id: {"a", "unknown", "b"}}, tasks))
 	mu.Lock()
 	defer mu.Unlock()

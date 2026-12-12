@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -113,7 +114,8 @@ func sweepTimedOutTasks(ctx context.Context) {
 type TaskPollSummary struct {
 	UnfinishedTasks  int `json:"unfinished_tasks"`
 	PlatformsScanned int `json:"platforms_scanned"`
-	NullTasksFailed  int `json:"null_tasks_failed"`
+	// Retained for older consumers. Missing IDs now defer without failing a task.
+	NullTasksFailed int `json:"null_tasks_failed"`
 }
 
 // RunTaskPollingOnce performs one async-task (Suno/video) polling pass
@@ -153,35 +155,15 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 			continue
 		}
 		summary.PlatformsScanned++
+		// Only the local row ID is unique across channels. Resolve the upstream
+		// IDs inside each channel before exposing its credentials to an adaptor.
 		taskChannelM := make(map[int][]string)
-		taskM := make(map[string]*model.Task)
-		nullTaskIds := make([]int64, 0)
+		taskM := make(map[string]*model.Task, len(tasks))
 		for _, task := range tasks {
-			upstreamID := task.GetUpstreamTaskID()
-			if upstreamID == "" {
-				// 统计失败的未完成任务
-				nullTaskIds = append(nullTaskIds, task.ID)
-				continue
-			}
-			taskM[upstreamID] = task
-			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], upstreamID)
+			ref := strconv.FormatInt(task.ID, 10)
+			taskM[ref] = task
+			taskChannelM[task.ChannelId] = append(taskChannelM[task.ChannelId], ref)
 		}
-		if len(nullTaskIds) > 0 {
-			summary.NullTasksFailed += len(nullTaskIds)
-			err := model.TaskBulkUpdateByID(nullTaskIds, map[string]any{
-				"status":   "FAILURE",
-				"progress": "100%",
-			})
-			if err != nil {
-				logger.LogError(ctx, fmt.Sprintf("Fix null task_id task error: %v", err))
-			} else {
-				logger.LogInfo(ctx, fmt.Sprintf("Fix null task_id task success: %v", nullTaskIds))
-			}
-		}
-		if len(taskChannelM) == 0 {
-			continue
-		}
-
 		DispatchPlatformUpdate(ctx, platform, taskChannelM, taskM)
 	}
 	if report != nil && ctx.Err() == nil {
@@ -189,6 +171,50 @@ func RunTaskPollingOnce(ctx context.Context, report func(processed, total int)) 
 	}
 	common.SysLog("任务进度轮询完成")
 	return summary
+}
+
+// A submission credential belongs to one channel. Never pick an arbitrary
+// owner for an ambiguous ID or infer upstream failure from a local lookup
+// error. Leave those rows eligible for recovery and the usual timeout sweep.
+func indexChannelPollTasks(ctx context.Context, channelID int, refs []string, tasks map[string]*model.Task) ([]string, map[string]*model.Task) {
+	ids := make([]string, 0, len(refs))
+	byID := make(map[string]*model.Task, len(refs))
+	for _, ref := range refs {
+		task := tasks[ref]
+		if task == nil {
+			logger.LogWarn(ctx, fmt.Sprintf("channel #%d polling deferred: missing task", channelID))
+			continue
+		}
+		if channelID <= 0 || task.ChannelId != channelID {
+			logger.LogWarn(ctx, fmt.Sprintf("channel #%d task row %d polling deferred: channel mismatch", channelID, task.ID))
+			continue
+		}
+		if !task.BillingReady() || task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure {
+			continue
+		}
+		id := task.GetUpstreamTaskID()
+		if strings.TrimSpace(id) == "" {
+			logger.LogWarn(ctx, fmt.Sprintf("channel #%d task row %d polling deferred: missing task ID", channelID, task.ID))
+			continue
+		}
+		if first, exists := byID[id]; exists {
+			if first != nil {
+				logger.LogWarn(ctx, fmt.Sprintf("channel #%d task row %d polling deferred: ambiguous upstream ID", channelID, first.ID))
+			}
+			logger.LogWarn(ctx, fmt.Sprintf("channel #%d task row %d polling deferred: ambiguous upstream ID", channelID, task.ID))
+			byID[id] = nil
+			continue
+		}
+		ids = append(ids, id)
+		byID[id] = task
+	}
+	unique := ids[:0]
+	for _, id := range ids {
+		if byID[id] != nil {
+			unique = append(unique, id)
+		}
+	}
+	return unique, byID
 }
 
 // DispatchPlatformUpdate 按平台分发轮询更新
@@ -227,28 +253,13 @@ func updateSunoTasks(ctx context.Context, channelId int, taskIds []string, taskM
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	taskIds, taskM = indexChannelPollTasks(ctx, channelId, taskIds, taskM)
 	if len(taskIds) == 0 {
 		return nil
 	}
 	ch, err := model.CacheGetChannel(channelId)
 	if err != nil {
-		common.SysLog(fmt.Sprintf("CacheGetChannel: %v", err))
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
-		var failedIDs []int64
-		for _, upstreamID := range taskIds {
-			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
-			}
-		}
-		err = model.TaskBulkUpdateByID(failedIDs, map[string]any{
-			"fail_reason": fmt.Sprintf("获取渠道信息失败，请联系管理员，渠道ID：%d", channelId),
-			"status":      "FAILURE",
-			"progress":    "100%",
-		})
-		if err != nil {
-			common.SysLog(fmt.Sprintf("UpdateSunoTask error: %v", err))
-		}
-		return err
+		return fmt.Errorf("Suno polling deferred: channel lookup failed: %w", err)
 	}
 	keys := []string{}
 	groups := map[string][]string{}
@@ -303,11 +314,11 @@ func updateSunoTaskGroup(ctx context.Context, ch *model.Channel, key string, tas
 		common.SysLog(fmt.Sprintf("Get Task Do req error: %v", err))
 		return err
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		logger.LogError(ctx, fmt.Sprintf("Get Task status code: %d", resp.StatusCode))
 		return fmt.Errorf("Get Task status code: %d", resp.StatusCode)
 	}
-	defer resp.Body.Close()
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		common.SysLog(fmt.Sprintf("Get Suno Task parse body error: %v", err))
@@ -324,6 +335,17 @@ func updateSunoTaskGroup(ctx context.Context, ch *model.Channel, key string, tas
 		return err
 	}
 
+	// A batch must have at most one result per ID. Check before applying
+	// any result so a second item cannot reverse a terminal state or refund.
+	results := make(map[string]int, len(taskM))
+	for _, item := range responseItems.Data {
+		if task := taskM[item.TaskID]; task != nil {
+			results[item.TaskID]++
+			if results[item.TaskID] == 2 {
+				logger.LogWarn(ctx, fmt.Sprintf("channel #%d task row %d polling deferred: duplicate Suno results", channelId, task.ID))
+			}
+		}
+	}
 	for _, responseItem := range responseItems.Data {
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -333,7 +355,7 @@ func updateSunoTaskGroup(ctx context.Context, ch *model.Channel, key string, tas
 			logger.LogWarn(ctx, fmt.Sprintf("Suno task response ignored: unknown task_id=%s", responseItem.TaskID))
 			continue
 		}
-		if !taskNeedsUpdate(task, responseItem) {
+		if results[responseItem.TaskID] != 1 || !taskNeedsUpdate(task, responseItem) {
 			continue
 		}
 
@@ -441,27 +463,13 @@ func updateVideoTasks(ctx context.Context, platform constant.TaskPlatform, chann
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
+	taskIds, taskM = indexChannelPollTasks(ctx, channelId, taskIds, taskM)
 	if len(taskIds) == 0 {
 		return nil
 	}
 	cacheGetChannel, err := model.CacheGetChannel(channelId)
 	if err != nil {
-		// Collect DB primary key IDs for bulk update (taskIds are upstream IDs, not task_id column values)
-		var failedIDs []int64
-		for _, upstreamID := range taskIds {
-			if t, ok := taskM[upstreamID]; ok {
-				failedIDs = append(failedIDs, t.ID)
-			}
-		}
-		errUpdate := model.TaskBulkUpdateByID(failedIDs, map[string]any{
-			"fail_reason": fmt.Sprintf("Failed to get channel info, channel ID: %d", channelId),
-			"status":      "FAILURE",
-			"progress":    "100%",
-		})
-		if errUpdate != nil {
-			common.SysLog(fmt.Sprintf("UpdateVideoTask error: %v", errUpdate))
-		}
-		return fmt.Errorf("CacheGetChannel failed: %w", err)
+		return fmt.Errorf("video polling deferred: channel lookup failed: %w", err)
 	}
 	adaptor := GetTaskAdaptorFunc(platform)
 	if adaptor == nil {
