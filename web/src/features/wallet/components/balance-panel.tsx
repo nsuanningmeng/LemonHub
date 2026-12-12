@@ -57,9 +57,14 @@ export function BalancePanel(props: BalancePanelProps) {
         className='flex flex-1 flex-col justify-between gap-5'
       >
         <dt className='flex flex-wrap items-center justify-between gap-2 text-sm font-medium'>
-          <span className='flex items-center gap-2'>
-            <WalletCards className='size-4 text-(--citrus)' aria-hidden />
-            {props.label}
+          <span className='flex min-w-0 items-center gap-2'>
+            <WalletCards
+              className='size-4 shrink-0 text-(--citrus)'
+              aria-hidden
+            />
+            <span className='wrap-anywhere sm:truncate' title={props.label}>
+              {props.label}
+            </span>
           </span>
           {props.status}
         </dt>
