@@ -631,3 +631,27 @@ export async function checkClusterNameAvailability(name: string): Promise<{
   })
   return res.data
 }
+
+export type SquareSettings = {
+  sort_mode: 'manual' | 'usage' | 'mixed'
+  sort_metric: 'requests' | 'tokens'
+  sort_days: number
+  sort_models: string[]
+}
+type ModelSquarePreview = {
+  order: SquareSettings
+  models: { model_name: string; requests: number; tokens: number }[]
+}
+
+export async function getModelSquareOrder(
+  days: number | undefined,
+  signal: AbortSignal
+): Promise<ModelSquarePreview> {
+  const { data } = await api.get<{
+    success: boolean
+    data?: ModelSquarePreview
+    message?: string
+  }>('/api/option/model_square_order', { params: { days }, signal })
+  if (!data.success || !data.data) throw new Error(data.message)
+  return data.data
+}

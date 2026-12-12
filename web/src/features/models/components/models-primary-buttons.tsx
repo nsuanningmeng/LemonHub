@@ -35,6 +35,8 @@ import {
   DropdownMenuShortcut,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu'
+import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { useModels } from './models-provider'
 
@@ -42,6 +44,9 @@ export function ModelsPrimaryButtons() {
   const { t } = useTranslation()
   const { setOpen, setCurrentRow } = useModels()
 
+  const isRoot = useAuthStore(
+    (state) => state.auth.user?.role === ROLE.SUPER_ADMIN
+  )
   const handleCreateModel = () => {
     setCurrentRow(null)
     setOpen('create-model')
@@ -77,6 +82,11 @@ export function ModelsPrimaryButtons() {
           <MoreHorizontal className='h-4 w-4' />
         </DropdownMenuTrigger>
         <DropdownMenuContent align='end' className='w-56'>
+          {isRoot && (
+            <DropdownMenuItem onClick={() => setOpen('model-square-order')}>
+              {t('Model square order')}
+            </DropdownMenuItem>
+          )}
           <DropdownMenuItem onClick={handleMissingModels}>
             {t('Missing Models')}
             <DropdownMenuShortcut>

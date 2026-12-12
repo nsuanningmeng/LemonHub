@@ -26,6 +26,9 @@ import type { TokenUnit } from './types'
 
 /** Sort options for pricing models */
 export const SORT_OPTIONS = {
+  RECOMMENDED: 'recommended',
+  MOST_REQUESTS: 'requests',
+  MOST_TOKENS: 'tokens',
   NAME: 'name',
   INPUT_PRICE_LOW: 'input-price-low',
   INPUT_PRICE_HIGH: 'input-price-high',
@@ -39,6 +42,7 @@ export type SortOption = (typeof SORT_OPTIONS)[keyof typeof SORT_OPTIONS]
 
 /** Keep saved pricing URLs compatible with the former generic price sort. */
 export function normalizeSortOption(value?: string): SortOption {
+  if (value === undefined || value === null) return SORT_OPTIONS.RECOMMENDED
   if (value === 'price-low') return SORT_OPTIONS.INPUT_PRICE_LOW
   if (value === 'price-high') return SORT_OPTIONS.INPUT_PRICE_HIGH
   return (
@@ -49,6 +53,9 @@ export function normalizeSortOption(value?: string): SortOption {
 
 export function getSortLabels(t: TFunction): Record<SortOption, string> {
   return {
+    [SORT_OPTIONS.RECOMMENDED]: t('Recommended'),
+    [SORT_OPTIONS.MOST_REQUESTS]: t('Most requests'),
+    [SORT_OPTIONS.MOST_TOKENS]: t('Most tokens'),
     [SORT_OPTIONS.NAME]: t('Name'),
     [SORT_OPTIONS.INPUT_PRICE_LOW]: t('Input Price: Low to High'),
     [SORT_OPTIONS.INPUT_PRICE_HIGH]: t('Input Price: High to Low'),

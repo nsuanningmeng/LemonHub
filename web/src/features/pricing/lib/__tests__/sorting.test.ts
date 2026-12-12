@@ -140,3 +140,26 @@ test.each(['input', 'output'])(
     ).toEqual(['paid', 'free', 'missing'])
   }
 )
+
+test.each([
+  ['recommended', ['gamma', 'alpha', 'beta']],
+  ['requests', ['beta', 'alpha', 'gamma']],
+  ['tokens', ['gamma', 'beta', 'alpha']],
+  ['name', ['alpha', 'beta', 'gamma']],
+])(
+  'catalog sort %s uses only listed names and alphabetizes the remaining models',
+  (sort, expected) => {
+    const listed = [model('beta', {}), model('gamma', {}), model('alpha', {})]
+    const order = {
+      recommended: ['private', 'gamma'],
+      requests: ['beta'],
+      tokens: ['gamma', 'beta'],
+    }
+    expect(
+      sortModels(listed, sort, order).map((row) => row.model_name)
+    ).toEqual(expected)
+    expect(
+      sortModels(listed, 'recommended').map((row) => row.model_name)
+    ).toEqual(['alpha', 'beta', 'gamma'])
+  }
+)

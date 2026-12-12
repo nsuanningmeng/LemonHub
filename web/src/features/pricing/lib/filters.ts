@@ -26,7 +26,7 @@ import {
   type SortOption,
   type QuotaTypeOption,
 } from '../constants'
-import type { PricingModel } from '../types'
+import type { ModelOrder, PricingModel } from '../types'
 import { classifyBillingQuotaType } from './billing-expr'
 import { getDynamicPricingSummary } from './dynamic-price'
 import { isTokenBasedModel } from './model-helpers'
@@ -155,7 +155,8 @@ function getSortPrice(
 /** Sort by the requested price kind, with unavailable prices last in either direction. */
 export function sortModels(
   models: PricingModel[],
-  sortBy: string
+  sortBy: string,
+  modelOrder?: ModelOrder
 ): PricingModel[] {
   const sorted = [...models]
   const normalizedSort = normalizeSortOption(sortBy)
@@ -172,6 +173,19 @@ export function sortModels(
       }
       return priceSort.dir * (priceA - priceB)
     })
+  } else if (
+    normalizedSort === 'recommended' ||
+    normalizedSort === 'requests' ||
+    normalizedSort === 'tokens'
+  ) {
+    const order = modelOrder?.[normalizedSort] ?? []
+    const rank = new Map(order.map((name, index) => [name, index]))
+    sorted.sort(
+      (a, b) =>
+        (rank.get(a.model_name) ?? order.length) -
+          (rank.get(b.model_name) ?? order.length) ||
+        a.model_name.localeCompare(b.model_name)
+    )
   } else if (normalizedSort === SORT_OPTIONS.NAME) {
     sorted.sort((a, b) =>
       (a.model_name || '').localeCompare(b.model_name || '')
@@ -193,6 +207,7 @@ export function filterAndSortModels(
     endpointType: string
     tag: string
     sortBy: string
+    modelOrder?: ModelOrder
   }
 ): PricingModel[] {
   let result = filterBySearch(models, filters.search)
@@ -201,7 +216,7 @@ export function filterAndSortModels(
   result = filterByQuotaType(result, filters.quotaType)
   result = filterByEndpointType(result, filters.endpointType)
   result = filterByTag(result, filters.tag)
-  result = sortModels(result, filters.sortBy)
+  result = sortModels(result, filters.sortBy, filters.modelOrder)
 
   return result
 }

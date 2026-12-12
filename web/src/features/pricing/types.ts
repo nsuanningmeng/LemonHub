@@ -88,7 +88,10 @@ export type ModelCapability =
   | 'caching'
   | 'embeddings'
 
+export type ModelOrder = Record<'recommended' | 'requests' | 'tokens', string[]>
+
 export type PricingData = {
+  model_order?: ModelOrder
   success: boolean
   message?: string
   data: PricingModel[]

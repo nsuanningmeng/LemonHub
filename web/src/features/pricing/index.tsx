@@ -47,6 +47,7 @@ export function Pricing() {
 
   const {
     models,
+    modelOrder,
     vendors,
     groupRatio,
     usableGroup,
@@ -86,7 +87,7 @@ export function Pricing() {
     availableTags,
     clearFilters,
     clearSearch,
-  } = useFilters(models || [])
+  } = useFilters(models || [], modelOrder)
 
   const handleModelClick = useCallback((modelName: string) => {
     const active = document.activeElement
