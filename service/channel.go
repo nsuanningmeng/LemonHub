@@ -2,6 +2,7 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -47,14 +48,34 @@ func EnableChannel(channelId int, usingKey string, channelName string, probeCont
 	return success
 }
 
+// A local validation failure can echo client-controlled text, so never
+// compare it with disable keywords. Keep adapter-reported responses and
+// transport failures eligible even when wrapped in a local relay error.
+func channelFailureCause(err *types.NewAPIError) *types.NewAPIError {
+	for err != nil && err.GetErrorType() == types.ErrorTypeNewAPIError && !types.IsChannelError(err) {
+		switch err.GetErrorCode() {
+		case types.ErrorCodeDoRequestFailed, types.ErrorCodeReadResponseBodyFailed, types.ErrorCodeBadResponseStatusCode,
+			types.ErrorCodeBadResponse, types.ErrorCodeBadResponseBody, types.ErrorCodeEmptyResponse, types.ErrorCodeAwsInvokeError:
+			return err
+		}
+		var inner *types.NewAPIError
+		if !errors.As(err.Unwrap(), &inner) || inner == err {
+			return nil
+		}
+		err = inner
+	}
+	return err
+}
+
 func ShouldDisableChannel(err *types.NewAPIError) bool {
 	if !common.AutomaticDisableChannelEnabled {
 		return false
 	}
-	if err == nil {
+	cause := channelFailureCause(err)
+	if cause == nil {
 		return false
 	}
-	if types.IsChannelError(err) {
+	if types.IsChannelError(cause) {
 		return true
 	}
 	if types.IsSkipRetryError(err) {

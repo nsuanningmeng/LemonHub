@@ -182,7 +182,9 @@ func TestB19RelayQuotaErrorsLocalizeWithoutChangingFundingOrLegacyMatching(t *te
 				operation_setting.AutomaticDisableKeywords = oldKeywords
 				operation_setting.AutomaticDisableStatusCodeRanges = oldRanges
 			})
-			downstream := types.NewErrorWithStatusCode(fmt.Errorf("%s", payload.Error.Message), types.ErrorCodeInsufficientUserQuota, 403)
+			local := types.NewErrorWithStatusCode(fmt.Errorf("%s", payload.Error.Message), types.ErrorCodeInsufficientUserQuota, 403)
+			assert.False(t, service.ShouldDisableChannel(local), "local quota rejection must not disable a channel")
+			downstream := types.WithOpenAIError(types.OpenAIError{Message: payload.Error.Message, Code: string(types.ErrorCodeInsufficientUserQuota)}, 403)
 			assert.True(t, service.ShouldDisableChannel(downstream), "old downstream provider classification still matches Chinese keyword")
 		})
 	}

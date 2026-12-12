@@ -32,7 +32,7 @@ func newPassthroughRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (com
 	}
 	jsonData, err = relaycommon.ApplyParamOverrideWithRelayInfo(jsonData, info)
 	if err != nil {
-		if _, ok := relaycommon.AsParamOverrideReturnError(err); ok {
+		if _, ok := relaycommon.AsParamOverrideReturnError(err); ok || errors.Is(err, relaycommon.ErrParamOverrideRequestType) {
 			return nil, nil, newAPIErrorFromParamOverride(err)
 		}
 		return nil, nil, newAPIErrorFromParamOverride(errors.New("invalid passthrough parameter override"))
