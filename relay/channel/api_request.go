@@ -650,8 +650,14 @@ func DoTaskApiRequest(a TaskAdaptor, c *gin.Context, info *common.RelayInfo, req
 	if err != nil {
 		return nil, fmt.Errorf("setup request header failed: %w", err)
 	}
+	contentType := req.Header.Get("Content-Type")
 	if err = ApplyHeaderOverride(info, c, req); err != nil {
 		return nil, err
+	}
+	// A wildcard header rule must not replace the rebuilt body's boundary
+	// with the client boundary from the original request.
+	if strings.HasPrefix(contentType, "multipart/form-data;") && contentType != c.GetHeader("Content-Type") {
+		req.Header.Set("Content-Type", contentType)
 	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"io"
+	"mime"
 	"mime/multipart"
 	"net/http"
 	"net/textproto"
@@ -64,9 +65,10 @@ type responseTask struct {
 type TaskAdaptor struct {
 	info *relaycommon.RelayInfo
 	taskcommon.BaseBilling
-	ChannelType int
-	apiKey      string
-	baseURL     string
+	ChannelType          int
+	apiKey               string
+	baseURL              string
+	multipartContentType string
 }
 
 func (a *TaskAdaptor) Init(info *relaycommon.RelayInfo) {
@@ -141,22 +143,26 @@ func (a *TaskAdaptor) BuildRequestURL(info *relaycommon.RelayInfo) (string, erro
 // BuildRequestHeader sets required headers.
 func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) error {
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
-	req.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
+	contentType := a.multipartContentType
+	if contentType == "" {
+		contentType = c.GetHeader("Content-Type")
+	}
+	req.Header.Set("Content-Type", contentType)
 	return nil
 }
 
 func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
+	a.multipartContentType = ""
 	storage, err := common.GetBodyStorage(c)
 	if err != nil {
 		return nil, errors.Wrap(err, "get_request_body_failed")
 	}
-	cachedBody, err := storage.Bytes()
-	if err != nil {
-		return nil, errors.Wrap(err, "read_body_bytes_failed")
-	}
 	contentType := c.GetHeader("Content-Type")
-
 	if strings.HasPrefix(contentType, "application/json") {
+		cachedBody, err := storage.Bytes()
+		if err != nil {
+			return nil, errors.Wrap(err, "read_body_bytes_failed")
+		}
 		var bodyMap map[string]interface{}
 		if err := common.Unmarshal(cachedBody, &bodyMap); err == nil {
 			bodyMap["model"] = info.UpstreamModelName
@@ -170,55 +176,70 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 	if strings.Contains(contentType, "multipart/form-data") {
 		formData, err := common.ParseMultipartFormReusable(c)
 		if err != nil {
-			return bytes.NewReader(cachedBody), nil
+			return nil, err
 		}
+		defer formData.RemoveAll()
 		var buf bytes.Buffer
 		writer := multipart.NewWriter(&buf)
-		writer.WriteField("model", info.UpstreamModelName)
+		if err = writer.WriteField("model", info.UpstreamModelName); err != nil {
+			return nil, err
+		}
 		for key, values := range formData.Value {
 			if key == "model" {
 				continue
 			}
 			for _, v := range values {
-				writer.WriteField(key, v)
+				if err = writer.WriteField(key, v); err != nil {
+					return nil, err
+				}
 			}
 		}
 		for fieldName, fileHeaders := range formData.File {
 			for _, fh := range fileHeaders {
-				f, err := fh.Open()
-				if err != nil {
-					continue
+				if err = writeReferenceFile(writer, fieldName, fh); err != nil {
+					return nil, err
 				}
-				ct := fh.Header.Get("Content-Type")
-				if ct == "" || ct == "application/octet-stream" {
-					buf512 := make([]byte, 512)
-					n, _ := io.ReadFull(f, buf512)
-					ct = http.DetectContentType(buf512[:n])
-					// Re-open after sniffing so the full content is copied below
-					f.Close()
-					f, err = fh.Open()
-					if err != nil {
-						continue
-					}
-				}
-				h := make(textproto.MIMEHeader)
-				h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, fieldName, fh.Filename))
-				h.Set("Content-Type", ct)
-				part, err := writer.CreatePart(h)
-				if err != nil {
-					f.Close()
-					continue
-				}
-				io.Copy(part, f)
-				f.Close()
 			}
 		}
-		writer.Close()
-		c.Request.Header.Set("Content-Type", writer.FormDataContentType())
+		if err = writer.Close(); err != nil {
+			return nil, err
+		}
+		// Each attempt has its own boundary. The client headers still describe
+		// the original replayable bytes used by subsequent attempts.
+		a.multipartContentType = writer.FormDataContentType()
 		return &buf, nil
 	}
 
 	return common.NewReplayableBodyReader(storage), nil
+}
+
+func writeReferenceFile(writer *multipart.Writer, field string, fh *multipart.FileHeader) error {
+	file, err := fh.Open()
+	if err != nil {
+		return err
+	}
+	defer file.Close()
+	contentType := fh.Header.Get("Content-Type")
+	if contentType == "" || contentType == "application/octet-stream" {
+		var prefix [512]byte
+		n, err := io.ReadFull(file, prefix[:])
+		if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+			return err
+		}
+		contentType = http.DetectContentType(prefix[:n])
+		if _, err = file.Seek(0, io.SeekStart); err != nil {
+			return err
+		}
+	}
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", mime.FormatMediaType("form-data", map[string]string{"name": field, "filename": fh.Filename}))
+	header.Set("Content-Type", contentType)
+	part, err := writer.CreatePart(header)
+	if err != nil {
+		return err
+	}
+	_, err = io.Copy(part, file)
+	return err
 }
 
 // DoRequest delegates to common helper.
