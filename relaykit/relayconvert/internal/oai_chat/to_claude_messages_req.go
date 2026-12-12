@@ -51,16 +51,11 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		if tool.Type != "function" && kitutil.GetJsonType(tool.Function.Parameters) != "object" {
 			continue
 		}
-		schema, ok := sharedclaude.FunctionParametersToInputSchema(tool.Function.Parameters)
-		if !ok && tool.Type != "function" {
-			continue
+		converted, err := sharedclaude.FunctionTool(info, types.RelayFormatOpenAI, tool.Function)
+		if err != nil {
+			return nil, err
 		}
-		claudeTools = append(claudeTools, &dto.Tool{
-			Name:        tool.Function.Name,
-			Description: tool.Function.Description,
-			InputSchema: schema,
-			Strict:      tool.Function.Strict,
-		})
+		claudeTools = append(claudeTools, converted)
 	}
 
 	if textRequest.WebSearchOptions != nil {

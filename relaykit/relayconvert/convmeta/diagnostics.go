@@ -8,6 +8,7 @@ import (
 
 const DiagnosticDeveloperRoleMerged = "developer_role_merged"
 const DiagnosticTrailingAssistantOmitted = "trailing_assistant_omitted"
+const DiagnosticClaudeSchemaFlattened = "claude_top_level_schema_union_flattened"
 const DiagnosticGeminiSchemaNormalized = "gemini_schema_normalized"
 
 // ConversionDiagnostic describes a compatibility mapping without request data.
@@ -29,6 +30,11 @@ type ConversionDiagnosticObserver interface {
 // NormalizeConversionDiagnostic admits only fixed, redacted compatibility
 // descriptions. Caller-supplied messages never enter logs or consume metadata.
 func NormalizeConversionDiagnostic(d ConversionDiagnostic) (ConversionDiagnostic, bool) {
+	if d.Code == DiagnosticClaudeSchemaFlattened && d.Target == types.RelayFormatClaude &&
+		(d.Source == types.RelayFormatOpenAI || d.Source == types.RelayFormatOpenAIResponses) && d.Field == "tools.input_schema" {
+		d.Message = "Claude does not support top-level schema combinations. Tool parameters were merged into one object and branch-specific constraints may be lost."
+		return d, true
+	}
 	if d.Code == DiagnosticGeminiSchemaNormalized && d.Source == types.RelayFormatGemini && d.Target == types.RelayFormatOpenAI && d.Field == "tools.functionDeclarations.parameters" {
 		d.Message = "Gemini presentation-only schema fields were omitted while converting tool parameters to JSON Schema"
 		return d, true

@@ -55,7 +55,15 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		return nil, err
 	}
 	if len(functions) > 0 {
-		claudeRequest.Tools = responsesFunctionDeclarationsToClaudeTools(functions)
+		tools := make([]any, 0, len(functions))
+		for _, function := range functions {
+			tool, err := sharedclaude.FunctionTool(info, types.RelayFormatOpenAIResponses, function)
+			if err != nil {
+				return nil, err
+			}
+			tools = append(tools, tool)
+		}
+		claudeRequest.Tools = tools
 	}
 
 	toolChoice, err := RequestToolChoiceToChat(req.ToolChoice)
@@ -170,20 +178,6 @@ func OpenAIResponsesRequestToClaudeMessages(c context.Context, info convmeta.Met
 		return nil, sharedclaude.ErrMissingMaxTokens
 	}
 	return claudeRequest, nil
-}
-
-func responsesFunctionDeclarationsToClaudeTools(functions []dto.FunctionRequest) []any {
-	tools := make([]any, 0, len(functions))
-	for _, function := range functions {
-		schema, _ := sharedclaude.FunctionParametersToInputSchema(function.Parameters)
-		tools = append(tools, &dto.Tool{
-			Name:        function.Name,
-			Description: function.Description,
-			InputSchema: schema,
-			Strict:      function.Strict,
-		})
-	}
-	return tools
 }
 
 func applyResponsesReasoningToClaude(req *dto.OpenAIResponsesRequest, claudeRequest *dto.ClaudeRequest) {
