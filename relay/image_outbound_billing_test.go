@@ -189,11 +189,12 @@ func TestImageOutboundRejectsAmbiguousQuantityKeys(t *testing.T) {
 
 func TestImageOutboundImagenRequiresExplicitCount(t *testing.T) {
 	for _, apiType := range []int{constant.APITypeGemini, constant.APITypeVertexAi} {
+		quantity := outboundImageQuantity{apiType: apiType}
 		for _, body := range []string{`{}`, `{"parameters":null}`, `{"parameters":{}}`, `{"parameters":{"sampleCount":null}}`, `{"parameters":{"sampleCount":0}}`} {
-			_, err := outboundImageCount(strings.NewReader(body), apiType)
+			_, err := quantity.read(strings.NewReader(body))
 			require.Error(t, err, "Imagen's server-side default must not be guessed as one")
 		}
-		count, err := outboundImageCount(strings.NewReader(`{"parameters":{"sampleCount":3}}`), apiType)
+		count, err := quantity.read(strings.NewReader(`{"parameters":{"sampleCount":3}}`))
 		require.NoError(t, err)
 		assert.EqualValues(t, 3, count)
 	}

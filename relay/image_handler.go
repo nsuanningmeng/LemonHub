@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"strconv"
 	"strings"
@@ -12,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/relay/channel/volcengine"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -53,12 +55,14 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	if imageCount > dto.MaxImageN {
 		return types.NewErrorWithStatusCode(fmt.Errorf("n must be an integer between 1 and %d", dto.MaxImageN), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
+	var multipartForm *multipart.Form
 	if strings.EqualFold(c.ContentType(), "multipart/form-data") {
 		form, err := common.ParseMultipartFormReusable(c)
 		if err != nil {
 			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 		}
 		defer form.RemoveAll()
+		multipartForm = form
 		// Both converted and passthrough multipart bodies forward every value.
 		// Reject ambiguous counts instead of trusting the validator's first n
 		// while a provider might use its last value.
@@ -87,6 +91,14 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 		}
 	}
 
+	seedream55 := info.ApiType == constant.APITypeVolcEngine &&
+		(info.UpstreamModelName == volcengine.Seedream55 || info.OriginModelName == volcengine.Seedream55)
+	if seedream55 {
+		if err := volcengine.ValidateSeedream55Input(imageReq, multipartForm); err != nil {
+			return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+	}
+	quantity := outboundImageQuantity{apiType: info.ApiType, seedream55: seedream55}
 	var requestBody io.Reader
 
 	if model_setting.GetGlobalSettings().PassThroughRequestEnabled || info.ChannelSetting.PassThroughBodyEnabled {
@@ -112,7 +124,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 			if err != nil {
 				return types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 			}
-			imageCount, err = outboundImageCount(reader, info.ApiType)
+			imageCount, err = quantity.read(reader)
 			_ = reader.Close()
 			if err != nil {
 				return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -122,7 +134,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	} else {
 		convertedRequest, err := adaptor.ConvertImageRequest(c, info, *request)
 		if err != nil {
-			return types.NewError(err, types.ErrorCodeConvertRequestFailed)
+			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 
@@ -142,7 +154,7 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 					return newAPIErrorFromParamOverride(err)
 				}
 			}
-			imageCount, err = outboundImageCount(bytes.NewReader(jsonData), info.ApiType)
+			imageCount, err = quantity.read(bytes.NewReader(jsonData))
 			if err != nil {
 				return types.NewErrorWithStatusCode(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 			}
@@ -242,11 +254,10 @@ func ImageHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *type
 	return nil
 }
 
-// outboundImageCount reads only the provider's quantity field from the final
+// read validates the provider's quantity and output settings in the final
 // JSON body. Provider-native fields can override the original OpenAI n even
 // without a channel override (for example Replicate extra_fields/extra input).
-func outboundImageCount(reader io.Reader, apiType int) (uint, error) {
-	quantity := outboundImageQuantity{apiType: apiType}
+func (quantity outboundImageQuantity) read(reader io.Reader) (uint, error) {
 	if err := common.DecodeJsonBody(reader, &quantity); err != nil {
 		return 0, fmt.Errorf("invalid image billing parameters: %w", err)
 	}
@@ -254,8 +265,9 @@ func outboundImageCount(reader io.Reader, apiType int) (uint, error) {
 }
 
 type outboundImageQuantity struct {
-	apiType int
-	count   uint
+	apiType    int
+	count      uint
+	seedream55 bool
 }
 
 // JSON's usual struct decoder accepts case-insensitive keys and silently uses
@@ -278,6 +290,11 @@ func (q *outboundImageQuantity) UnmarshalJSON(data []byte) error {
 		path = []string{"batch_size"}
 	}
 	value := gjson.ParseBytes(data)
+	if q.apiType == constant.APITypeVolcEngine && (q.seedream55 || value.Get("model").String() == volcengine.Seedream55) {
+		if err := volcengine.ValidateSeedream55Output(value); err != nil {
+			return err
+		}
+	}
 	for _, key := range path {
 		if !value.IsObject() {
 			return fmt.Errorf("%s requires a JSON object", strings.Join(path, "."))
