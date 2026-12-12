@@ -84,9 +84,7 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 				}
 			}
 		}
-		if request.GenerationConfig.ThinkingConfig == nil {
-			relayconvert.ApplyGeminiThinkingConfig(request, info)
-		}
+		relayconvert.ApplyGeminiThinkingConfig(request, info)
 	}
 
 	adaptor := GetAdaptor(info.ApiType)

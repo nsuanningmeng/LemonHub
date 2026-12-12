@@ -1,11 +1,12 @@
 package gemini
 
 import (
+	"testing"
+
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
-	"testing"
 )
 
 func TestGemini25EffortSuffixUsesModelBudget(t *testing.T) {
@@ -41,4 +42,44 @@ func TestGeminiArgonEffortSuffixUsesSupportedLevels(t *testing.T) {
 		assert.Equal(t, tc.want, req.GenerationConfig.ThinkingConfig.ThinkingLevel)
 		assert.Nil(t, req.GenerationConfig.ThinkingConfig.ThinkingBudget)
 	}
+}
+
+func TestGemini4ThinkingLevels(t *testing.T) {
+	for _, tc := range []struct{ model, effort, want string }{
+		{"gemini-4-neon-preview", "max", "xhigh"},
+		{"gemini-4-hydrogen", "minimal", "low"},
+		{"gemini-4-hydrogen-2026", "xhigh", "xhigh"},
+		{"gemini-4-carbon", "xhigh", "high"},
+		{"gemini-4-carbon", "medium", "medium"},
+		{"gemini-3-pro", "high", "high"},
+	} {
+		t.Run(tc.model+"/"+tc.effort, func(t *testing.T) {
+			info := &convmeta.Values{UpstreamModelName: tc.model + "-" + tc.effort, ChannelMetaAttached: true, Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{ThinkingAdapterEnabled: true}}}
+			req := &dto.GeminiChatRequest{}
+			ApplyThinkingConfig(req, info)
+			require.NotNil(t, req.GenerationConfig.ThinkingConfig)
+			assert.Equal(t, tc.want, req.GenerationConfig.ThinkingConfig.ThinkingLevel)
+			assert.Nil(t, req.GenerationConfig.ThinkingConfig.ThinkingBudget)
+			assert.Equal(t, tc.want, info.GetReasoningEffort())
+		})
+	}
+}
+
+func TestGemini4ExplicitThinkingConfigTakesPrecedence(t *testing.T) {
+	info := &convmeta.Values{UpstreamModelName: "gemini-4-hydrogen-low", ChannelMetaAttached: true, Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{ThinkingAdapterEnabled: true}}}
+	req := &dto.GeminiChatRequest{}
+	req.GenerationConfig.ThinkingConfig = &dto.GeminiThinkingConfig{ThinkingLevel: "MAX"}
+	ApplyThinkingConfig(req, info)
+	require.NotNil(t, req.GenerationConfig.ThinkingConfig)
+	assert.Equal(t, "xhigh", req.GenerationConfig.ThinkingConfig.ThinkingLevel)
+	assert.False(t, req.GenerationConfig.ThinkingConfig.IncludeThoughts)
+
+	info.UpstreamModelName = "gemini-4-argon"
+	req = &dto.GeminiChatRequest{}
+	ApplyThinkingConfig(req, info, dto.GeneralOpenAIRequest{ReasoningEffort: "max"})
+	require.NotNil(t, req.GenerationConfig.ThinkingConfig)
+	assert.Equal(t, "high", req.GenerationConfig.ThinkingConfig.ThinkingLevel)
+	req = &dto.GeminiChatRequest{}
+	ApplyThinkingConfig(req, info, dto.GeneralOpenAIRequest{})
+	assert.Nil(t, req.GenerationConfig.ThinkingConfig)
 }

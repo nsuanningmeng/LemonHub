@@ -154,7 +154,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		}
 	}
 
-	if !adaptorWithExtraBody {
+	if !adaptorWithExtraBody || strings.HasPrefix(upstreamModelName, "gemini-4-") {
 		sharedgemini.ApplyThinkingConfig(&geminiRequest, info, textRequest)
 	}
 

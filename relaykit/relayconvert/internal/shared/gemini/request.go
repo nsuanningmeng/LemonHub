@@ -105,6 +105,22 @@ func AttachFirstTextThoughtSignature(opts *convmeta.Options, parts []dto.GeminiP
 	return false
 }
 
+// Gemini 4 Hydrogen and Neon support xhigh. Other Gemini 4 families
+// currently cap the effort at high. Native levels can also be uppercase.
+func gemini4ThinkingLevel(modelName, level string) string {
+	switch strings.ToLower(level) {
+	case "minimal":
+		return "low"
+	case "xhigh", "max":
+		if strings.HasPrefix(modelName, "gemini-4-neon") || strings.HasPrefix(modelName, "gemini-4-hydrogen") {
+			return "xhigh"
+		}
+		return "high"
+	default:
+		return level
+	}
+}
+
 func ApplyThinkingConfig(geminiRequest *dto.GeminiChatRequest, info convmeta.Meta, oaiRequest ...dto.GeneralOpenAIRequest) {
 	opts := convmeta.OptionsOf(info)
 	if geminiRequest == nil || info == nil || !opts.Gemini.ThinkingAdapterEnabled {
@@ -112,6 +128,16 @@ func ApplyThinkingConfig(geminiRequest *dto.GeminiChatRequest, info convmeta.Met
 	}
 
 	modelName := convmeta.UpstreamModelName(info)
+	isGemini4 := strings.HasPrefix(modelName, "gemini-4-")
+	if config := geminiRequest.GenerationConfig.ThinkingConfig; config != nil {
+		// Native or extra_body settings take precedence over suffixes. Preserve
+		// an explicit budget (including zero) and includeThoughts.
+		if isGemini4 && config.ThinkingLevel != "" {
+			config.ThinkingLevel = gemini4ThinkingLevel(modelName, config.ThinkingLevel)
+			info.SetReasoningEffort(config.ThinkingLevel)
+		}
+		return
+	}
 	isNew25Pro := strings.HasPrefix(modelName, "gemini-2.5-pro") &&
 		!strings.HasPrefix(modelName, "gemini-2.5-pro-preview-05-06") &&
 		!strings.HasPrefix(modelName, "gemini-2.5-pro-preview-03-25")
@@ -180,18 +206,20 @@ func ApplyThinkingConfig(geminiRequest *dto.GeminiChatRequest, info convmeta.Met
 			}
 			config.ThinkingBudget = kitutil.GetPointer(clampThinkingBudget(modelName, budget))
 		} else {
-			if strings.HasPrefix(modelName, "gemini-4-argon") {
-				switch level {
-				case "minimal":
-					level = "low"
-				case "xhigh", "max":
-					level = "high"
-				}
+			if isGemini4 {
+				level = gemini4ThinkingLevel(modelName, level)
 			}
 			config.ThinkingLevel = level
 		}
 		geminiRequest.GenerationConfig.ThinkingConfig = config
 		info.SetReasoningEffort(level)
+	} else if isGemini4 && len(oaiRequest) > 0 {
+		switch level := strings.ToLower(oaiRequest[0].ReasoningEffort); level {
+		case "minimal", "low", "medium", "high", "xhigh", "max":
+			level = gemini4ThinkingLevel(modelName, level)
+			geminiRequest.GenerationConfig.ThinkingConfig = &dto.GeminiThinkingConfig{IncludeThoughts: true, ThinkingLevel: level}
+			info.SetReasoningEffort(level)
+		}
 	}
 }
 

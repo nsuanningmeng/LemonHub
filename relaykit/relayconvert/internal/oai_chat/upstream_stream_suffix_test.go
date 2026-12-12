@@ -73,3 +73,26 @@ func TestClaudeEffortSuffixHonorsDisabledAdapter(t *testing.T) {
 		}
 	}
 }
+
+func TestGemini4ExtraBodyAndEffortSuffix(t *testing.T) {
+	for _, tc := range []struct {
+		model, extra, want string
+		enabled            bool
+	}{
+		{"gemini-4-neon-max", `{"google":{"image_config":{"image_size":"1K"}}}`, "xhigh", true},
+		{"gemini-4-argon-medium", `{"google":{"thinking_config":{"thinking_level":"max","include_thoughts":false}}}`, "high", true},
+		{"gemini-4-argon-medium", `{"google":{"thinking_config":{"thinking_level":"max"}}}`, "max", false},
+		{"gemini-3-pro-high", `{"google":{"image_config":{"image_size":"1K"}}}`, "", true},
+	} {
+		info := &convmeta.Values{UpstreamModelName: tc.model, ChannelMetaAttached: true, Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{ThinkingAdapterEnabled: tc.enabled}}}
+		req := dto.GeneralOpenAIRequest{Model: tc.model, ExtraBody: []byte(tc.extra), Messages: []dto.Message{{Role: "user", Content: "hi"}}}
+		out, err := OpenAIChatRequestToGeminiGenerateContent(context.Background(), req, info)
+		require.NoError(t, err)
+		if tc.want == "" {
+			assert.Nil(t, out.GenerationConfig.ThinkingConfig)
+			continue
+		}
+		require.NotNil(t, out.GenerationConfig.ThinkingConfig, tc.model)
+		assert.Equal(t, tc.want, out.GenerationConfig.ThinkingConfig.ThinkingLevel)
+	}
+}
