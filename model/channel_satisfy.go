@@ -44,8 +44,8 @@ func IsChannelEnabledForAnyGroupModel(groups []string, modelName string, channel
 
 func isChannelEnabledForGroupModelDB(group string, modelName string, channelID int) bool {
 	var count int64
-	err := DB.Model(&Ability{}).
-		Where(commonGroupCol+" = ? and model = ? and channel_id = ? and enabled = ?", group, modelName, channelID, true).
+	err := enabledAbilityQuery(group, modelName).
+		Where("channel_id = ?", channelID).
 		Count(&count).Error
 	if err == nil && count > 0 {
 		return true
@@ -55,8 +55,8 @@ func isChannelEnabledForGroupModelDB(group string, modelName string, channelID i
 		return false
 	}
 	count = 0
-	err = DB.Model(&Ability{}).
-		Where(commonGroupCol+" = ? and model = ? and channel_id = ? and enabled = ?", group, normalized, channelID, true).
+	err = enabledAbilityQuery(group, normalized).
+		Where("channel_id = ?", channelID).
 		Count(&count).Error
 	return err == nil && count > 0
 }

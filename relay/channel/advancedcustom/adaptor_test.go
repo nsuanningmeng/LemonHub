@@ -872,3 +872,38 @@ func mustAdvancedCustomRawMessage(t *testing.T, value any) []byte {
 	require.NoError(t, err)
 	return raw
 }
+
+func TestAdaptorNativeGeminiGenerateContentURL(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		stream bool
+		action string
+		alt    string
+	}{
+		{"streaming", true, "streamGenerateContent", "sse"},
+		{"non-streaming", false, "generateContent", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{
+				Routes: []dto.AdvancedCustomRoute{{
+					IncomingPath: "/v1beta/models/{model}:generateContent",
+					UpstreamPath: "https://upstream.example/v1beta/models/{model}:generateContent?existing=1",
+				}},
+			})
+			info.RequestURLPath = "/v1beta/models/original:" + tc.action
+			info.RelayFormat = types.RelayFormatGemini
+			info.RelayMode = relayconstant.RelayModeGemini
+			info.UpstreamModelName = "mapped"
+			info.IsStream = tc.stream
+
+			requestURL, err := (&Adaptor{}).GetRequestURL(info)
+			require.NoError(t, err)
+			parsedURL, err := url.Parse(requestURL)
+			require.NoError(t, err)
+			assert.Equal(t, "/v1beta/models/mapped:"+tc.action, parsedURL.Path)
+			assert.Equal(t, tc.alt, parsedURL.Query().Get("alt"))
+			assert.Equal(t, "1", parsedURL.Query().Get("existing"))
+			assert.Equal(t, tc.stream, info.DisablePing)
+		})
+	}
+}

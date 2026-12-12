@@ -11,6 +11,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+var errChannelLookup = errors.New("channel lookup unavailable")
+
 type RetryParam struct {
 	Ctx          *gin.Context
 	TokenGroup   string
@@ -44,6 +46,41 @@ func (p *RetryParam) IncreaseRetry() {
 
 func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
+}
+
+// RequestPriorityGroups returns the original token groups and the concrete
+// groups eligible for selection, including any token-specific Auto limits.
+func RequestPriorityGroups(ctx *gin.Context, fallback string) (rawGroups, priorityGroups []string) {
+	userGroup := common.GetContextKeyString(ctx, constant.ContextKeyUserGroup)
+
+	rawGroups = getRawTokenGroups(ctx, fallback)
+	containsAuto := slices.Contains(rawGroups, "auto")
+
+	// "auto" 展开使用请求级解析（上游 #6590）：令牌自带的 auto 分组快照优先，
+	// 缺失时回退到全局自动分组列表，均按当前用户可选分组过滤。
+	var autoGroups []string
+	if containsAuto {
+		autoGroups = GetRequestAutoGroups(ctx, userGroup)
+	}
+
+	// 展开优先级分组序列："auto" 就地展开为解析出的自动分组，其余原样保留，
+	// 整体保序去重（语义同 ResolveTokenPriorityGroups，但尊重令牌级 auto 快照）。
+	priorityGroups = make([]string, 0, len(rawGroups)+len(autoGroups))
+	seen := make(map[string]bool, len(rawGroups)+len(autoGroups))
+	for _, g := range rawGroups {
+		expanded := []string{g}
+		if g == "auto" {
+			expanded = autoGroups
+		}
+		for _, eg := range expanded {
+			if eg != "" && !seen[eg] {
+				seen[eg] = true
+				priorityGroups = append(priorityGroups, eg)
+			}
+		}
+	}
+
+	return rawGroups, priorityGroups
 }
 
 // CacheGetRandomSatisfiedChannel tries to get a random channel that satisfies the requirements.
@@ -80,35 +117,9 @@ func (p *RetryParam) ResetRetryNextTry() {
 //	Retry=0: GroupA, priority0    Retry=1: GroupA, priority1
 //	Retry=2: GroupA exhausted → GroupB, priority0    Retry=3: GroupB, priority1
 func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, error) {
-	userGroup := common.GetContextKeyString(param.Ctx, constant.ContextKeyUserGroup)
 	affinityRetryOffset := param.Ctx.GetInt(ginKeyChannelAffinityRetryOffset)
-	rawGroups := getRawTokenGroups(param.Ctx, param.TokenGroup)
+	rawGroups, priorityGroups := RequestPriorityGroups(param.Ctx, param.TokenGroup)
 	containsAuto := slices.Contains(rawGroups, "auto")
-
-	// "auto" 展开使用请求级解析（上游 #6590）：令牌自带的 auto 分组快照优先，
-	// 缺失时回退到全局自动分组列表，均按当前用户可选分组过滤。
-	var autoGroups []string
-	if containsAuto {
-		autoGroups = GetRequestAutoGroups(param.Ctx, userGroup)
-	}
-
-	// 展开优先级分组序列："auto" 就地展开为解析出的自动分组，其余原样保留，
-	// 整体保序去重（语义同 ResolveTokenPriorityGroups，但尊重令牌级 auto 快照）。
-	priorityGroups := make([]string, 0, len(rawGroups)+len(autoGroups))
-	seen := make(map[string]bool, len(rawGroups)+len(autoGroups))
-	for _, g := range rawGroups {
-		expanded := []string{g}
-		if g == "auto" {
-			expanded = autoGroups
-		}
-		for _, eg := range expanded {
-			if eg != "" && !seen[eg] {
-				seen[eg] = true
-				priorityGroups = append(priorityGroups, eg)
-			}
-		}
-	}
-
 	// 保留原 "auto" 语义：配置了 auto 但解析不到任何自动分组、且没有其他
 	// 具体分组可用时直接报错。
 	if containsAuto && len(priorityGroups) == 0 {
@@ -123,7 +134,8 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		}
 		channel, err := model.GetRandomSatisfiedChannel(group, param.ModelName, max(param.GetRetry()-affinityRetryOffset, 0), param.RequestPath)
 		if err != nil {
-			return nil, group, err
+			logger.LogError(param.Ctx, "channel lookup failed: "+err.Error())
+			return nil, group, errChannelLookup
 		}
 		return channel, group, nil
 	}
@@ -133,8 +145,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	explicitMulti := len(rawGroups) > 1
 	crossGroupRetry := explicitMulti || common.GetContextKeyBool(param.Ctx, constant.ContextKeyTokenCrossGroupRetry)
 
-	var channel *model.Channel
-	selectGroup := param.TokenGroup
+	var lookupErr error
 
 	// startGroupIndex: the group index to start searching from
 	// startGroupIndex: 开始搜索的分组索引
@@ -158,8 +169,12 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 		logger.LogDebug(param.Ctx, "Priority selecting group: %s, priorityRetry: %d", group, priorityRetry)
 
-		channel, _ = model.GetRandomSatisfiedChannel(group, param.ModelName, priorityRetry, param.RequestPath)
-		if channel == nil {
+		channel, err := model.GetRandomSatisfiedChannel(group, param.ModelName, priorityRetry, param.RequestPath)
+		if err != nil {
+			logger.LogError(param.Ctx, "channel lookup failed: "+err.Error())
+			lookupErr = errChannelLookup
+		}
+		if channel == nil || err != nil {
 			// Current group has no available channel for this model, try next group
 			// 当前分组没有该模型的可用渠道，尝试下一个分组
 			logger.LogDebug(param.Ctx, "No available channel in group %s for model %s at priorityRetry %d, trying next group", group, param.ModelName, priorityRetry)
@@ -177,7 +192,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		// group exposed to RelayInfo, logs, metrics, and other downstream consumers.
 		common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroup, group)
 		common.SetContextKey(param.Ctx, constant.ContextKeyUsingGroup, group)
-		selectGroup = group
+
 		logger.LogDebug(param.Ctx, "Priority selected group: %s", group)
 
 		// Prepare state for next retry
@@ -199,9 +214,9 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 			// 保持在当前分组，保存当前状态
 			common.SetContextKey(param.Ctx, constant.ContextKeyAutoGroupIndex, i)
 		}
-		break
+		return channel, group, nil
 	}
-	return channel, selectGroup, nil
+	return nil, param.TokenGroup, lookupErr
 }
 
 // getRawTokenGroups 取令牌的原始有序分组列表：优先读 ContextKeyTokenGroupList，

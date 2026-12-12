@@ -92,7 +92,7 @@ func GetPerfMetricsEligibleChannelIDs() ([]int, error) {
 // Keep ordinary indexed predicates alongside the exact MySQL predicates.
 func perfMetricIdentityColumns() (string, string) {
 	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		return "CAST(CONVERT(model_name USING utf8mb4) AS BINARY)", "CAST(CONVERT(" + commonGroupCol + " USING utf8mb4) AS BINARY)"
+		return mysqlExactColumn("model_name"), mysqlExactColumn(commonGroupCol)
 	}
 	return "model_name", commonGroupCol
 }

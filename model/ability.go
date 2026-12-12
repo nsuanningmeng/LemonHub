@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/samber/lo"
 	"gorm.io/gorm"
@@ -47,6 +48,31 @@ func GetGroupEnabledModels(group string) []string {
 	return models
 }
 
+// IsModelConfiguredForGroups checks enabled and disabled channel abilities for
+// the requested model and its routing name.
+func IsModelConfiguredForGroups(groups []string, modelName string) (bool, error) {
+	names := []string{modelName}
+	if normalized := ratio_setting.FormatMatchingModelName(modelName); normalized != "" && normalized != modelName {
+		names = append(names, normalized)
+	}
+	var ability Ability
+	result := abilityQuery(groups, names).Select("channel_id").Limit(1).Find(&ability)
+	return result.RowsAffected > 0, result.Error
+}
+
+func abilityQuery(groups, names []string) *gorm.DB {
+	query := DB.Model(&Ability{}).Where(map[string]any{"group": groups, "model": names})
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		// Keep the indexed predicate, then match the exact names used by the cache.
+		query = query.Where(mysqlExactColumn(commonGroupCol)+" IN ? AND "+mysqlExactColumn("model")+" IN ?", groups, names)
+	}
+	return query
+}
+
+func enabledAbilityQuery(group, model string) *gorm.DB {
+	return abilityQuery([]string{group}, []string{model}).Where("enabled = ?", true)
+}
+
 func GetEnabledModels() []string {
 	var models []string
 	// Find distinct models
@@ -63,9 +89,8 @@ func GetAllEnableAbilities() []Ability {
 func getPriority(group string, model string, retry int) (int, error) {
 
 	var priorities []int
-	err := DB.Model(&Ability{}).
+	err := enabledAbilityQuery(group, model).
 		Select("DISTINCT(priority)").
-		Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true).
 		Order("priority DESC").              // 按优先级降序排序
 		Pluck("priority", &priorities).Error // Pluck用于将查询的结果直接扫描到一个切片中
 
@@ -91,18 +116,15 @@ func getPriority(group string, model string, retry int) (int, error) {
 }
 
 func getChannelQuery(group string, model string, retry int) (*gorm.DB, error) {
-	maxPrioritySubQuery := DB.Model(&Ability{}).Select("MAX(priority)").Where(commonGroupCol+" = ? and model = ? and enabled = ?", group, model, true)
-	channelQuery := DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = (?)", group, model, true, maxPrioritySubQuery)
-	if retry != 0 {
-		priority, err := getPriority(group, model, retry)
-		if err != nil {
-			return nil, err
-		} else {
-			channelQuery = DB.Where(commonGroupCol+" = ? and model = ? and enabled = ? and priority = ?", group, model, true, priority)
-		}
+	if retry == 0 {
+		maxPriority := enabledAbilityQuery(group, model).Select("MAX(priority)")
+		return enabledAbilityQuery(group, model).Where("priority = (?)", maxPriority), nil
 	}
-
-	return channelQuery, nil
+	priority, err := getPriority(group, model, retry)
+	if err != nil {
+		return nil, err
+	}
+	return enabledAbilityQuery(group, model).Where("priority = ?", priority), nil
 }
 
 func GetChannel(group string, model string, retry int, requestPath string) (*Channel, error) {

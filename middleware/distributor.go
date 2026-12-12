@@ -112,37 +112,11 @@ func Distribute() func(c *gin.Context) {
 					affinityUsable := false
 					preferred, err := model.CacheGetChannel(preferredChannelID)
 					if err == nil && preferred != nil && preferred.Status == common.ChannelStatusEnabled &&
-						channelSupportsRequestPath(preferred, c.Request.URL.Path, modelRequest.Model) {
+						channelSupportsRequestPath(preferred, common.NormalizeRelayPath(c.Request.URL.Path), modelRequest.Model) {
 						// 泛化为按令牌的有序优先级分组列表匹配亲和渠道（兼容 auto 展开与多分组）。
 						// "auto" 展开使用请求级解析（上游 #6590）：令牌自带的 auto 分组快照优先，
 						// 缺失时回退到全局自动分组列表（语义同 CacheGetRandomSatisfiedChannel）。
-						userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
-						var rawGroups []string
-						if v, exists := common.GetContextKey(c, constant.ContextKeyTokenGroupList); exists {
-							if list, ok := v.([]string); ok {
-								rawGroups = list
-							}
-						}
-						if len(rawGroups) == 0 {
-							rawGroups = []string{usingGroup}
-						}
-						affinityGroups := make([]string, 0, len(rawGroups))
-						seen := make(map[string]bool, len(rawGroups))
-						for _, g := range rawGroups {
-							expanded := []string{g}
-							if g == "auto" {
-								expanded = service.GetRequestAutoGroups(c, userGroup)
-							}
-							for _, eg := range expanded {
-								if eg != "" && !seen[eg] {
-									seen[eg] = true
-									affinityGroups = append(affinityGroups, eg)
-								}
-							}
-						}
-						if len(affinityGroups) == 0 {
-							affinityGroups = []string{usingGroup}
-						}
+						rawGroups, affinityGroups := service.RequestPriorityGroups(c, usingGroup)
 						// 多分组 / auto 展开场景同时记录实际分组：AutoGroup 供计费刷新，
 						// UsingGroup 供 RelayInfo、日志和其他下游消费者使用。
 						trackSelectedGroup := len(rawGroups) > 1 || slices.Contains(rawGroups, "auto")
@@ -170,7 +144,7 @@ func Distribute() func(c *gin.Context) {
 						Ctx:         c,
 						ModelName:   modelRequest.Model,
 						TokenGroup:  usingGroup,
-						RequestPath: c.Request.URL.Path,
+						RequestPath: common.NormalizeRelayPath(c.Request.URL.Path),
 						Retry:       common.GetPointer(0),
 					})
 					if err != nil {
@@ -188,8 +162,14 @@ func Distribute() func(c *gin.Context) {
 						return
 					}
 					if channel == nil {
-						message := i18n.T(c, i18n.MsgDistributorNoAvailableChannel, map[string]any{"Group": usingGroup, "Model": modelRequest.Model})
-						abortWithOpenAiMessage(c, http.StatusServiceUnavailable, maskChannelRoutingError(c, message), types.ErrorCodeModelNotFound)
+						_, groups := service.RequestPriorityGroups(c, usingGroup)
+						configured, lookupErr := model.IsModelConfiguredForGroups(groups, modelRequest.Model)
+						status, key := http.StatusServiceUnavailable, i18n.MsgDistributorNoAvailableChannel
+						if lookupErr == nil && !configured {
+							status, key = http.StatusNotFound, i18n.MsgDistributorModelNotFound
+						}
+						message := i18n.T(c, key, map[string]any{"Group": usingGroup, "Model": modelRequest.Model})
+						abortWithOpenAiMessage(c, status, maskChannelRoutingError(c, message), types.ErrorCodeModelNotFound)
 						return
 					}
 				}
