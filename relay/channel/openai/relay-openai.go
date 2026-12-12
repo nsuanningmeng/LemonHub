@@ -131,7 +131,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	seenStreamToolCalls := make(map[string]struct{})
 	var streamFunctionCallNames []string
 	var fatal *types.NewAPIError
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, hasOpenAIStreamOutput, func(data string, sr *helper.StreamResult) {
 		fail := func(err *types.NewAPIError) { fatal = err; sr.Stop(err) }
 		var envelope map[string]any
 		if err := common.UnmarshalJsonStr(data, &envelope); err != nil || envelope == nil {

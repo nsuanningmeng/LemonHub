@@ -76,6 +76,13 @@ func ExtendWriteDeadline(c *gin.Context) {
 }
 
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
+	StreamScannerHandlerWithFirstResponse(c, resp, info, nil, dataHandler)
+}
+
+// StreamScannerHandlerWithFirstResponse records latency on the first data frame
+// matching hasOutput. All frames still reach the handler, including role-only
+// deltas and usage metadata. Passing nil preserves first-data-frame timing.
+func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, hasOutput func(string) bool, dataHandler func(data string, sr *StreamResult)) {
 
 	if resp == nil || dataHandler == nil {
 		return
@@ -328,7 +335,9 @@ func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon
 				continue
 			}
 			if data != "[DONE]" {
-				info.SetFirstResponseTime()
+				if info.IsFirstResponsePending() && (hasOutput == nil || hasOutput(data)) {
+					info.SetFirstResponseTime()
+				}
 				info.ReceivedResponseCount++
 
 				select {

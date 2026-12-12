@@ -120,7 +120,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return true
 	}
 
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, hasOpenAIStreamOutput, func(data string, sr *helper.StreamResult) {
 		var envelope map[string]any
 		if err := common.UnmarshalJsonStr(data, &envelope); err == nil {
 			if apiErr := ClassifyOpenAIEmbeddedError(envelope["error"]); apiErr != nil {

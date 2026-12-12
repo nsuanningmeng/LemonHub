@@ -98,7 +98,7 @@ func TestStreamWriterPreservesFrameBytesAndCommitsOnlyOnEmission(t *testing.T) {
 	w = &errorStreamWriter{header: make(http.Header)}
 	c = writerContext(w)
 	require.NoError(t, ClaudeChunkData(c, dto.ClaudeResponse{Type: "content_block_delta"}, `{"delta":"x"}`))
-	assert.Equal(t, "event: content_block_delta\ndata: {\"delta\":\"x\"}\n\n\n", string(w.body))
+	assert.Equal(t, "event: content_block_delta\ndata: {\"delta\":\"x\"}\n\n", string(w.body))
 }
 
 type bufferedFlushWriter struct {

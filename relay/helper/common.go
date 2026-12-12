@@ -113,7 +113,7 @@ func ClaudeChunkData(c *gin.Context, resp dto.ClaudeResponse, data string) error
 	if err := renderStreamData(c, fmt.Sprintf("event: %s\n", resp.Type)); err != nil {
 		return err
 	}
-	if err := renderStreamData(c, fmt.Sprintf("data: %s\n", data)); err != nil {
+	if err := renderStreamData(c, "data: "+data); err != nil {
 		return err
 	}
 	if err := FlushWriter(c); err != nil {
