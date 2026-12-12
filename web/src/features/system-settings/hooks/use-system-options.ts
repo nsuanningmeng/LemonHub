@@ -23,7 +23,8 @@ import { getSystemOptions } from '../api'
 export function useSystemOptions() {
   return useQuery({
     queryKey: ['system-options'],
-    queryFn: getSystemOptions,
+    // A post-mutation refresh must not reuse a request started before the write.
+    queryFn: ({ signal }) => getSystemOptions(signal),
     staleTime: 5 * 60 * 1000,
   })
 }

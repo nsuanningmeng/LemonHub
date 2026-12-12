@@ -6,6 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
 )
 
 func TestAdminBindSubscriptionUsesRenamedPlanEvenWithStalePlanCache(t *testing.T) {
@@ -137,4 +138,122 @@ func TestRenameGroupRejectsExistingSubscriptionTargets(t *testing.T) {
 		require.NoError(t, DB.Create(&sub).Error)
 		require.ErrorIs(t, RenameGroup("vip", baseline), ErrGroupNameConflict)
 	}
+}
+
+func TestRenameGroupRejectsInvalidRelatedPendingOrder(t *testing.T) {
+	for _, tc := range []struct {
+		name, snapshot, currentGroup string
+	}{
+		{"truncated", `{"version":`, "vip"},
+		{"missing fields", `null`, "vip"},
+		{"plan changed since checkout", `{"version":0,"downgrade_group":"vip"}`, "starter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupGroupRename(t, false)
+			plan := createSubscriptionOrderSnapshotTestPlan(t, 0)
+			require.NoError(t, db.Model(plan).UpdateColumn("upgrade_group", tc.currentGroup).Error)
+			order := newSubscriptionOrderSnapshotTestOrder(1, plan.Id, "bad-snapshot")
+			order.PlanSnapshot = tc.snapshot
+			require.NoError(t, db.Create(order).Error)
+
+			require.ErrorIs(t, RenameGroup("vip", "gold"), ErrSubscriptionOrderPlanSnapshot)
+			var stored SubscriptionPlan
+			require.NoError(t, db.First(&stored, plan.Id).Error)
+			assert.Equal(t, tc.currentGroup, stored.UpgradeGroup)
+			assert.Equal(t, order, GetSubscriptionOrderByTradeNo(order.TradeNo))
+			assert.JSONEq(t, `{"default":1,"vip":0.8,"svip":0.3}`, requireOptionValue(t, db, "GroupRatio"))
+		})
+	}
+}
+
+func TestRenameGroupIgnoresInvalidUnrelatedOrderAndPreservesLegacyCheckout(t *testing.T) {
+	db := setupGroupRename(t, false)
+	require.NoError(t, db.AutoMigrate(&TopUp{}, &RewardActivityEvent{}))
+	other := createSubscriptionOrderSnapshotTestPlan(t, 0)
+	unrelated := newSubscriptionOrderSnapshotTestOrder(1, other.Id, "unrelated-snapshot")
+	unrelated.PlanSnapshot = "{"
+	require.NoError(t, db.Create(unrelated).Error)
+
+	plan := createSubscriptionOrderSnapshotTestPlan(t, 0)
+	user := createSubscriptionOrderSnapshotTestUser(t, "starter")
+	legacy := newSubscriptionOrderSnapshotTestOrder(user.Id, plan.Id, "legacy")
+	require.NoError(t, db.Model(plan).UpdateColumns(map[string]any{
+		"upgrade_group": "vip", "updated_at": legacy.CreateTime - 1,
+	}).Error)
+	require.NoError(t, db.Create(legacy).Error)
+
+	require.NoError(t, RenameGroup("vip", "gold"))
+	assert.Equal(t, unrelated, GetSubscriptionOrderByTradeNo(unrelated.TradeNo))
+	assert.Equal(t, legacy, GetSubscriptionOrderByTradeNo(legacy.TradeNo))
+	require.NoError(t, CompleteSubscriptionOrder(legacy.TradeNo, "", PaymentProviderEpay, "alipay"))
+	assert.Equal(t, "gold", subRevertUserGroup(t, user.Id))
+}
+
+func TestRenameGroupRollsBackConcurrentSubscriptionRevert(t *testing.T) {
+	db := setupGroupRename(t, false)
+	user := createSubscriptionOrderSnapshotTestUser(t, "premium")
+	sub := UserSubscription{
+		UserId: user.Id, PlanId: 1, Status: "active", UpgradeGroup: "premium",
+		PrevUserGroup: "vip", EndTime: GetDBTimestamp() - 1,
+	}
+	require.NoError(t, db.Create(&sub).Error)
+
+	// SQLite has a single writer. Simulate the state visible after an admin
+	// deletion restores the old group between the user and subscription scans.
+	reverted := false
+	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:delete-before-rename", func(query *gorm.DB) {
+		if reverted || query.Statement.Table != "user_subscriptions" {
+			return
+		}
+		reverted = true
+		tx := query.Session(&gorm.Session{NewDB: true})
+		if _, err := downgradeUserGroupForSubscriptionTx(tx, &sub, common.GetTimestamp()); err != nil {
+			query.AddError(err)
+			return
+		}
+		query.AddError(tx.Delete(&sub).Error)
+	}))
+	require.ErrorIs(t, RenameGroup("vip", "gold"), ErrGroupInUse)
+	require.True(t, reverted)
+	assert.Equal(t, "premium", subRevertUserGroup(t, user.Id))
+	assert.JSONEq(t, `{"default":1,"vip":0.8,"svip":0.3}`, requireOptionValue(t, db, "GroupRatio"))
+
+	expired, err := ExpireDueSubscriptions(10)
+	require.NoError(t, err)
+	require.Equal(t, 1, expired)
+	require.Equal(t, "vip", subRevertUserGroup(t, user.Id))
+	require.NoError(t, RenameGroup("vip", "gold"))
+	assert.Equal(t, "gold", subRevertUserGroup(t, user.Id))
+}
+
+func TestRenameGroupRollsBackConcurrentRenewalInheritingOldGroup(t *testing.T) {
+	db := setupGroupRename(t, false)
+	plan := createSubscriptionOrderSnapshotTestPlan(t, 0)
+	user := createSubscriptionOrderSnapshotTestUser(t, plan.UpgradeGroup)
+	sub := UserSubscription{
+		UserId: user.Id, PlanId: plan.Id, Status: "active", UpgradeGroup: plan.UpgradeGroup,
+		PrevUserGroup: "vip", EndTime: GetDBTimestamp() + 60,
+	}
+	require.NoError(t, db.Create(&sub).Error)
+
+	// A renewal holding the user lock can commit after the last subscription
+	// batch has been read. It inherits the still-unchanged baseline.
+	inserted := false
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:renew-before-rename", func(query *gorm.DB) {
+		if inserted || query.Statement.Table != "user_subscriptions" {
+			return
+		}
+		inserted = true
+		tx := query.Session(&gorm.Session{NewDB: true})
+		_, err := CreateUserSubscriptionFromPlanTx(tx, user.Id, plan, "order")
+		query.AddError(err)
+	}))
+	require.ErrorIs(t, RenameGroup("vip", "gold"), ErrGroupInUse)
+	require.True(t, inserted)
+	require.NoError(t, db.First(&sub, sub.Id).Error)
+	assert.Equal(t, "vip", sub.PrevUserGroup)
+	require.NoError(t, RenameGroup("vip", "gold"))
+	renewal, err := CreateUserSubscriptionFromPlanTx(db, user.Id, plan, "order")
+	require.NoError(t, err)
+	assert.Equal(t, "gold", renewal.PrevUserGroup)
 }

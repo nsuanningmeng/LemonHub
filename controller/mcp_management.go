@@ -335,6 +335,8 @@ func mcpRouteNames(args map[string]any, field string, maxNames, maxNameLength in
 }
 
 func mcpUpdateChannel(c *gin.Context, args map[string]any) (any, error) {
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	id := args["id"].(int)
 	patch := model.MCPChannelPatch{Revision: args["base_revision"].(string), Name: mcpStringField(args, "name"), Tag: mcpStringField(args, "tag"), Remark: mcpStringField(args, "remark")}
 	var err error

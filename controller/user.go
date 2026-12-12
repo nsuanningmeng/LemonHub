@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/QuantumNous/new-api/constant"
 
@@ -840,6 +841,8 @@ func UpdateUser(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgUserInputInvalid, map[string]any{"Error": err.Error()})
 		return
 	}
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	originUser, err := model.GetUserById(updatedUser.Id, false)
 	if err != nil {
 		common.ApiError(c, err)
@@ -853,6 +856,13 @@ func UpdateUser(c *gin.Context) {
 	myRole := c.GetInt("role")
 	if !canManageTargetRole(myRole, originUser.Role) {
 		common.ApiErrorI18n(c, i18n.MsgUserNoPermissionHigherLevel)
+		return
+	}
+	if _, provided := rawFields["group"]; !provided {
+		updatedUser.Group = originUser.Group
+	}
+	if updatedUser.Group != originUser.Group && updatedUser.Group != "" && !ratio_setting.ContainsGroupRatio(updatedUser.Group) {
+		common.ApiErrorI18n(c, i18n.MsgGroupRenameMissing)
 		return
 	}
 	// Money-policy fields (promoter cash-settlement flag + per-user commission rate) may only be

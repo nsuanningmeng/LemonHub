@@ -215,8 +215,9 @@ group.rename_invalid: "请填写不同且有效的分组名。系统内置分组
 group.rename_missing: "原分组已不存在，请刷新页面后重试。"
 group.rename_conflict: "新名称已被其他分组或规则使用，请换一个名称。"
 group.rename_too_long: "改名后渠道或 API 密钥的分组列表会超长，请使用更短的名称。"
-group.rename_in_use: "有未保存计费快照的旧任务或定向邮件正在使用该分组，请在任务完成后重试。"
+group.rename_in_use: "订阅变更、未保存计费快照的旧任务或定向邮件正在使用该分组，请稍后重试。"
 group.rename_pending: "待支付的订阅订单引用了该分组，请在订单完成或过期后重试。"
+group.rename_invalid_order: "相关待支付订阅订单的套餐快照无效。请查看服务日志中的订单 ID，核实订单后重试。"
 group.rename_cache: "分组已重命名，部分缓存刷新失败。请检查缓存连接，确认新分组可用。"
 group.rename_failed: "分组重命名未能完成，请刷新页面并核对分组配置后再试。"
 

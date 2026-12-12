@@ -70,9 +70,10 @@ func GetUserGroups(c *gin.Context) {
 	})
 }
 
-// Token edits validate groups before saving them. A concurrent rename must
-// either see the saved key or let it validate against the new group settings.
-var tokenGroupWriteMu sync.RWMutex
+// Serialize renaming with read-modify-write operations that can restore a
+// stale group or validate a new assignment against the previous policy.
+// Acquire after reading request bodies, before reading group-dependent state.
+var groupWriteMu sync.RWMutex
 
 func RenameGroup(c *gin.Context) {
 	var request struct {
@@ -83,8 +84,8 @@ func RenameGroup(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
-	tokenGroupWriteMu.Lock()
-	defer tokenGroupWriteMu.Unlock()
+	groupWriteMu.Lock()
+	defer groupWriteMu.Unlock()
 	err := model.RenameGroup(request.OldName, request.NewName)
 	switch {
 	case err == nil:
@@ -99,6 +100,8 @@ func RenameGroup(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgGroupRenameTooLong)
 	case errors.Is(err, model.ErrGroupInUse):
 		common.ApiErrorI18n(c, i18n.MsgGroupRenameInUse)
+	case errors.Is(err, model.ErrSubscriptionOrderPlanSnapshot):
+		common.ApiErrorI18n(c, i18n.MsgGroupRenameInvalidOrder)
 	case errors.Is(err, model.ErrGroupPendingOrder):
 		common.ApiErrorI18n(c, i18n.MsgGroupRenamePending)
 	case errors.Is(err, model.ErrGroupCacheRefresh):

@@ -214,8 +214,9 @@ group.rename_invalid: "Choose a different, valid group name. Built-in groups can
 group.rename_missing: "The original group no longer exists. Refresh the page and try again."
 group.rename_conflict: "The new name is already used by another group or rule. Choose another name."
 group.rename_too_long: "The new name would make a channel or API key group list too long. Choose a shorter name."
-group.rename_in_use: "An older task without a billing snapshot or a targeted email campaign is still using this group. Try again after it finishes."
+group.rename_in_use: "A subscription change, an older task without a billing snapshot, or a targeted email campaign is using this group. Try again later."
 group.rename_pending: "A pending subscription order references this group. Try again after the order is settled or expires."
+group.rename_invalid_order: "A related pending subscription order has an invalid plan snapshot. Check the server logs for the order ID and review the order before retrying."
 group.rename_cache: "The group was renamed, but some caches could not be refreshed. Check cache connectivity before using the new name."
 group.rename_failed: "Could not complete the rename. Refresh the page and check the group settings before retrying."
 

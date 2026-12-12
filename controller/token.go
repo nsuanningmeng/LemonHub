@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
@@ -77,13 +78,15 @@ func buildMaskedTokenResponses(tokens []*model.Token, now int64) []*tokenRespons
 }
 
 func getTokenRequestUserGroup(c *gin.Context) (string, error) {
-	if userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup); userGroup != "" {
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	if userGroup == "" {
+		userGroup = c.GetString("group")
+	}
+	if userGroup != "" && ratio_setting.ContainsGroupRatio(userGroup) {
 		return userGroup, nil
 	}
-	if userGroup := c.GetString("group"); userGroup != "" {
-		return userGroup, nil
-	}
-	return model.GetUserGroup(c.GetInt("id"), false)
+	// Authentication may have run before a concurrent rename.
+	return model.GetUserGroup(c.GetInt("id"), true)
 }
 
 func setTokenAutoGroups(c *gin.Context, token *model.Token, groups []string) bool {
@@ -397,8 +400,8 @@ func AddToken(c *gin.Context) {
 	if !validateTokenQuota(c, &token) {
 		return
 	}
-	tokenGroupWriteMu.RLock()
-	defer tokenGroupWriteMu.RUnlock()
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	if !validateTokenGroups(c, &token) {
 		return
 	}
@@ -479,8 +482,8 @@ func UpdateToken(c *gin.Context) {
 	if !validateTokenQuota(c, &token) {
 		return
 	}
-	tokenGroupWriteMu.RLock()
-	defer tokenGroupWriteMu.RUnlock()
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	var enablingGroup string
 	if statusOnly != "" {
 		if token.Status < common.TokenStatusEnabled || token.Status > common.TokenStatusExhausted {

@@ -661,6 +661,8 @@ func AddChannel(c *gin.Context) {
 	}
 
 	// 使用统一的校验函数
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
@@ -918,6 +920,8 @@ func EditTagChannels(c *gin.Context) {
 		})
 		return
 	}
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	if (channelTag.ParamOverride != nil || channelTag.HeaderOverride != nil) &&
 		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
 		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
@@ -1032,6 +1036,8 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	clearChannelReadOnlyFields(&channel, requestData)
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	originChannel, err := model.GetChannelById(channel.Id, true)
 	if err != nil {
 		common.ApiError(c, err)
@@ -1510,6 +1516,8 @@ func CopyChannel(c *gin.Context) {
 	}
 
 	// fetch original channel with key
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	origin, err := model.GetChannelById(id, true)
 	if err != nil {
 		common.SysError("failed to get channel by id: " + err.Error())
@@ -1595,6 +1603,8 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	channel, err := model.GetChannelById(request.ChannelId, true)
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{

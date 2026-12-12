@@ -60,6 +60,10 @@ func authHelper(c *gin.Context, minRole int) {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"success": false, "code": "AUTH_USER_INVALID", "message": common.TranslateMessage(c, i18n.MsgAuthUserInfoInvalid)})
 		return
 	}
+	if !model.GroupPolicyReady(user.Group) {
+		c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": common.TranslateMessage(c, i18n.MsgRetryLater)})
+		return
+	}
 	setDashboardAuthContext(c, user, identity, useAccessToken)
 	if common.GetContextKeyInt(c, constant.ContextKeyMCPAdminCredentialID) > 0 {
 		if site, ok := c.Get("operator_site_id"); !ok || site != 0 {
@@ -291,6 +295,10 @@ func TokenOrUserAuth() func(c *gin.Context) {
 				writeDashboardAuthError(c, err)
 				return
 			}
+			if !model.GroupPolicyReady(user.Group) {
+				c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"success": false, "message": common.TranslateMessage(c, i18n.MsgRetryLater)})
+				return
+			}
 			setDashboardAuthContext(c, user, identity, false)
 			c.Next()
 			return
@@ -500,6 +508,10 @@ func TokenAuth() func(c *gin.Context) {
 		c.Set("operator_site_id", userCache.SiteId)
 
 		userGroup := userCache.Group
+		if !model.GroupPolicyReady(userGroup) {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, common.TranslateMessage(c, i18n.MsgRetryLater))
+			return
+		}
 		// 令牌支持多分组（逗号分隔有序列表），逐个校验访问权限与有效性。
 		tokenGroups := token.GetGroups()
 		if len(tokenGroups) > 0 {

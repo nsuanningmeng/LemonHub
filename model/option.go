@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"sort"
 	"strconv"
 	"strings"
@@ -23,7 +24,12 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-var optionWriterMu sync.Mutex
+var optionWriterMu sync.RWMutex
+
+var groupRatioOptionAliases = map[string]string{
+	"group_ratio_setting.group_ratio":       "GroupRatio",
+	"group_ratio_setting.group_group_ratio": "GroupGroupRatio",
+}
 
 type Option struct {
 	Key   string `json:"key" gorm:"primaryKey"`
@@ -339,10 +345,22 @@ func loadOptionsFromDatabase() error {
 			return fmt.Errorf("invalid stored option %s", option.Key)
 		}
 	}
+	// Publish membership after special prices and access rules. A node that
+	// sees an unfamiliar user group waits here via GroupPolicyReady.
+	var membership []*Option
 	for _, option := range options {
 		if isEmailDeliveryOption(option.Key) {
 			continue
 		}
+		if option.Key == "GroupRatio" || option.Key == "group_ratio_setting.group_ratio" {
+			membership = append(membership, option)
+			continue
+		}
+		if err := updateOptionMap(option.Key, option.Value); err != nil {
+			return err
+		}
+	}
+	for _, option := range membership {
 		if err := updateOptionMap(option.Key, option.Value); err != nil {
 			return err
 		}
@@ -418,6 +436,18 @@ func UpdateOptionsBulk(values map[string]string) error {
 	if len(values) == 0 {
 		return nil
 	}
+	// Older clients use the registered spelling. Write through the same
+	// canonical key as the pricing editor, without changing caller-owned maps.
+	for alias, key := range groupRatioOptionAliases {
+		if raw, ok := values[alias]; ok {
+			if other, exists := values[key]; exists && other != raw {
+				return errors.New("conflicting group ratio settings")
+			}
+			values = maps.Clone(values)
+			values[key] = raw
+			delete(values, alias)
+		}
+	}
 	keys := make([]string, 0, len(values))
 	updatesEmail := false
 	for key, value := range values {
@@ -475,6 +505,15 @@ func UpdateOptionsBulk(values map[string]string) error {
 				return err
 			}
 		}
+		// Keep any legacy rows in sync until an explicit rename consolidates
+		// them. Do not create extra aliases on sites that have none.
+		for alias, key := range groupRatioOptionAliases {
+			if raw, ok := values[key]; ok {
+				if err := tx.Model(&Option{Key: alias}).UpdateColumn("value", raw).Error; err != nil {
+					return err
+				}
+			}
+		}
 		return nil
 	})
 	if err != nil {
@@ -504,6 +543,18 @@ func updateOptionMap(key string, value string) (err error) {
 	}
 	common.OptionMapRWMutex.Lock()
 	defer common.OptionMapRWMutex.Unlock()
+	// Both spellings address the same RWMap. Publish them together on load
+	// and on save, so the pricing editor cannot show a stale default.
+	for alias, canonical := range groupRatioOptionAliases {
+		if key != alias && key != canonical {
+			continue
+		}
+		if _, err := handleConfigUpdate(alias, value); err != nil {
+			return err
+		}
+		common.OptionMap[canonical], common.OptionMap[alias] = value, value
+		return nil
+	}
 	// Publish the raw value only after a layered setter succeeds.
 	if handled, configErr := handleConfigUpdate(key, value); handled {
 		if configErr != nil {
@@ -839,10 +890,6 @@ func updateOptionMap(key string, value string) (err error) {
 		common.DataExportDefaultTime = value
 	case "ModelRatio":
 		err = ratio_setting.UpdateModelRatioByJSONString(value)
-	case "GroupRatio":
-		err = ratio_setting.UpdateGroupRatioByJSONString(value)
-	case "GroupGroupRatio":
-		err = ratio_setting.UpdateGroupGroupRatioByJSONString(value)
 	case "UserUsableGroups":
 		err = setting.UpdateUserUsableGroupsByJSONString(value)
 	case "CompletionRatio":

@@ -27,9 +27,10 @@ import {
 import userEvent from '@testing-library/user-event'
 import { useForm } from 'react-hook-form'
 import { Toaster } from 'sonner'
-import { expect, test, vi } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { SettingsPageProvider } from '../../components/settings-page-context'
 import {
@@ -43,6 +44,7 @@ function renderPricingForm(
     GroupRatio?: string
     TopupGroupRatio?: string
     UserUsableGroups?: string
+    GroupSpecialUsableGroup?: string
   } = {}
 ) {
   const client = new QueryClient()
@@ -107,7 +109,8 @@ test('saved groups require an explicit rename while unsaved names stay editable'
 
 test('only unambiguous group names from the pricing map can be renamed', () => {
   renderPricingForm({
-    GroupRatio: '{"vip":1," team ":0.8,"team,a":2,"+:test":3}',
+    GroupRatio:
+      '{"vip":1," team ":0.8,"team,a":2,"+:test":3,"DEFAULT":1,"Auto":1}',
     TopupGroupRatio: '{"topup":1.2}',
     UserUsableGroups: '{"plus":"Premium"}',
   })
@@ -117,7 +120,17 @@ test('only unambiguous group names from the pricing map can be renamed', () => {
 })
 
 test('confirmation posts one explicit rename and refreshes affected data', async () => {
-  const { user, client, rename, get, post, save } = renderPricingForm()
+  const previousAuth = useAuthStore.getState()
+  onTestFinished(() => useAuthStore.setState(previousAuth, true))
+  previousAuth.auth.setUser({
+    id: 1,
+    username: 'admin',
+    role: 100,
+    group: 'vip',
+  })
+  const { user, client, rename, get, post, save } = renderPricingForm({
+    GroupSpecialUsableGroup: '{"vip":{"+:business":"Pro"}}',
+  })
   const keys = [
     'channels',
     'models',
@@ -137,6 +150,10 @@ test('confirmation posts one explicit rename and refreshes affected data', async
           value: '{"default":1,"Premium":0.8,"business":1,"auto":1}',
         },
         { key: 'AutoGroups', value: '["Premium"]' },
+        {
+          key: 'GroupSpecialUsableGroup',
+          value: '{"Premium":{"+:business":"Pro"}}',
+        },
       ],
     },
   })
@@ -165,11 +182,16 @@ test('confirmation posts one explicit rename and refreshes affected data', async
   await waitFor(() =>
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   )
-  expect(get).toHaveBeenCalledWith('/api/option/')
+  expect(get).toHaveBeenCalledWith('/api/option/', {
+    signal: expect.any(AbortSignal),
+  })
   expect(
     await screen.findByRole('button', { name: 'Rename group Premium' })
   ).toBeEnabled()
   expect(screen.queryByDisplayValue('vip')).not.toBeInTheDocument()
+  expect(screen.queryByText('vip')).not.toBeInTheDocument()
+  expect(screen.queryByText('Not in pricing table')).not.toBeInTheDocument()
+  expect(useAuthStore.getState().auth.user?.group).toBe('Premium')
   for (const key of keys) {
     expect(client.getQueryState([key])?.isInvalidated).toBe(true)
   }
@@ -187,6 +209,8 @@ test('invalid names are rejected and cancellation leaves group assignments untou
     'business',
     'default',
     'auto',
+    'Auto',
+    'DEFAULT',
     'ALL',
     'Null',
     '__proto__',
@@ -269,4 +293,61 @@ test('JSON cannot replace existing names in one save even after switching views'
   expect(saveButton).toBeDisabled()
   expect(screen.getByDisplayValue('premium')).toBeVisible()
   expect(post).not.toHaveBeenCalled()
+})
+
+test('a destination matching a padded name in a secondary map is unavailable', async () => {
+  const { user, post, rename } = renderPricingForm({
+    TopupGroupRatio: '{" team ":1}',
+  })
+  await user.click(rename)
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.type(
+    dialog.getByRole('textbox', { name: 'New group name' }),
+    ' team '
+  )
+  expect(dialog.getByRole('alert')).toHaveTextContent(
+    'This group name is already in use'
+  )
+  expect(dialog.getByRole('button', { name: 'Rename' })).toBeDisabled()
+  expect(post).not.toHaveBeenCalled()
+})
+
+test('draft rows that would disappear from JSON block rename and save until corrected', async () => {
+  const { user, rename, saveButton } = renderPricingForm({
+    GroupRatio: JSON.stringify({ vip: 1 }, null, 2),
+    UserUsableGroups: JSON.stringify({ vip: '' }, null, 2),
+  })
+  await user.click(screen.getByRole('button', { name: 'Add group' }))
+  const draft = screen.getByDisplayValue('group_1')
+  for (const value of ['', 'vip']) {
+    fireEvent.change(draft, { target: { value } })
+    expect(draft).toHaveAttribute('aria-invalid', 'true')
+    expect(rename).toBeDisabled()
+    expect(saveButton).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: 'Switch to JSON' })
+    ).toBeDisabled()
+  }
+  fireEvent.change(draft, { target: { value: 'vip2' } })
+  expect(saveButton).toBeEnabled()
+  expect(rename).toBeDisabled()
+})
+
+test('ordinary group saves keep the underlying editor locked until the save completes', async () => {
+  const { user, save, rename, saveButton } = renderPricingForm()
+  let finish!: () => void
+  save.mockReturnValueOnce(
+    new Promise<void>((resolve) => {
+      finish = resolve
+    })
+  )
+  fireEvent.click(saveButton)
+  await waitFor(() => expect(saveButton).toBeDisabled())
+  const add = screen.getByRole('button', { name: 'Add group' })
+  expect(add).toBeDisabled()
+  expect(rename).toBeDisabled()
+  await user.click(add)
+  expect(screen.queryByDisplayValue('group_1')).not.toBeInTheDocument()
+  finish()
+  await waitFor(() => expect(add).toBeEnabled())
 })

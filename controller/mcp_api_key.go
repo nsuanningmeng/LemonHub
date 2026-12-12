@@ -68,6 +68,8 @@ func mcpListAPIKeys(c *gin.Context, args map[string]any) (any, error) {
 }
 
 func mcpCreateAPIKey(c *gin.Context, args map[string]any) (any, error) {
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	key := args["request_key"].(string)
 	if !model.ValidMCPRequestKey(key) {
 		return nil, mcpError("request_key must be a lowercase UUID.")
@@ -82,6 +84,8 @@ func mcpCreateAPIKey(c *gin.Context, args map[string]any) (any, error) {
 }
 
 func mcpUpdateAPIKey(c *gin.Context, args map[string]any) (any, error) {
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	v, _ := c.Get("mcp_credential")
 	cred, _ := v.(*model.MCPCredential)
 	row, err := model.UpdateMCPAPIKey(c.Request.Context(), cred, args["id"].(int), args["base_revision"].(string), mcpAPIKeyEdits(args))

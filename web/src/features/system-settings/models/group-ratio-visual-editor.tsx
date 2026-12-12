@@ -82,6 +82,7 @@ type GroupRenameProps = {
   savedGroupNames: string[]
   renameBlocked: boolean
   onRename: (name: string) => void
+  onInvalidDraftChange: (invalid: boolean) => void
 }
 
 type GroupRatioVisualEditorProps = GroupRenameProps & {
@@ -142,10 +143,11 @@ function parseUsableMap(value: string): Record<string, string> {
 function parseNestedRatioMap(
   value: string
 ): Record<string, Record<string, number>> {
-  return safeJsonParse<Record<string, Record<string, number>>>(value, {
+  const parsed = safeJsonParse<Record<string, Record<string, number>>>(value, {
     fallback: {},
     silent: true,
   })
+  return Object.assign(Object.create(null), parsed)
 }
 
 function buildGroupPricingRows(
@@ -170,14 +172,16 @@ function buildGroupPricingRows(
     ratio: String(normalizeRatio(ratioMap[name])),
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
     selectable: Object.hasOwn(usableMap, name),
-    description: String(usableMap[name] ?? ''),
+    description: Object.hasOwn(usableMap, name)
+      ? String(usableMap[name] ?? '')
+      : '',
   }))
 }
 
 function serializeGroupPricingRows(rows: GroupPricingRow[]) {
-  const groupRatio: Record<string, number> = {}
-  const userUsableGroups: Record<string, string> = {}
-  const topupGroupRatio: Record<string, number> = {}
+  const groupRatio: Record<string, number> = Object.create(null)
+  const userUsableGroups: Record<string, string> = Object.create(null)
+  const topupGroupRatio: Record<string, number> = Object.create(null)
 
   for (const row of rows) {
     const name = row.name.trim()
@@ -280,6 +284,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   savedGroupNames,
   renameBlocked,
   onRename,
+  onInvalidDraftChange,
   onChange,
 }: GroupRatioVisualEditorProps) {
   const { t } = useTranslation()
@@ -352,6 +357,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
         savedGroupNames={savedGroupNames}
         renameBlocked={renameBlocked}
         onRename={onRename}
+        onInvalidDraftChange={onInvalidDraftChange}
         groupRatio={groupRatio}
         userUsableGroups={userUsableGroups}
         topupGroupRatio={topupGroupRatio}
@@ -460,6 +466,7 @@ function GroupPricingTable({
   savedGroupNames,
   renameBlocked,
   onRename,
+  onInvalidDraftChange,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
@@ -552,8 +559,7 @@ function GroupPricingTable({
           (name) =>
             name &&
             name === name.trim() &&
-            name !== 'default' &&
-            name !== 'auto' &&
+            !/^(default|auto)$/i.test(name) &&
             !/^[+-]:|,/.test(name)
         )
       ),
@@ -571,6 +577,18 @@ function GroupPricingTable({
       .filter(([, count]) => count > 1)
       .map(([name]) => name)
   }, [rows])
+
+  // Empty or duplicate draft names can serialize to the same map as the
+  // saved settings. They still need to be fixed before switching or saving.
+  const blankDraft = rows.some((row) => !row.persisted && !row.name.trim())
+  const invalidDraft =
+    blankDraft ||
+    rows.some(
+      (row) => !row.persisted && duplicateNames.includes(row.name.trim())
+    )
+  useEffect(() => {
+    onInvalidDraftChange(invalidDraft)
+  }, [invalidDraft, onInvalidDraftChange])
 
   return (
     <Card className={sectionCardClassName}>
@@ -592,7 +610,7 @@ function GroupPricingTable({
       </CardHeader>
       <CardContent>
         <div className='space-y-3'>
-          {renameBlocked && renamableGroups.size > 0 && (
+          {renameBlocked && !invalidDraft && renamableGroups.size > 0 && (
             <p className='text-muted-foreground text-sm'>
               {t('Save your group changes before renaming a group.')}
             </p>
@@ -616,7 +634,10 @@ function GroupPricingTable({
                       if (row.persisted) return
                       updateRow(row._id, 'name', event.target.value)
                     }}
-                    aria-invalid={duplicateNames.includes(row.name.trim())}
+                    aria-invalid={
+                      !row.name.trim() ||
+                      duplicateNames.includes(row.name.trim())
+                    }
                   />
                 ),
               },
@@ -701,7 +722,7 @@ function GroupPricingTable({
                         variant='ghost'
                         size='sm'
                         onClick={() => onRename(row.name)}
-                        disabled={renameBlocked}
+                        disabled={renameBlocked || invalidDraft}
                         aria-label={t('Rename group {{name}}', {
                           name: row.name,
                         })}
@@ -733,8 +754,13 @@ function GroupPricingTable({
             ]}
           />
 
+          {blankDraft && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('Name is required')}
+            </p>
+          )}
           {duplicateNames.length > 0 && (
-            <p className='text-destructive text-sm'>
+            <p role='alert' className='text-destructive text-sm'>
               {t('Duplicate group names: {{names}}', {
                 names: duplicateNames.join(', '),
               })}
@@ -840,13 +866,11 @@ function GroupOverrideRules({
     (targetGroup: string, ratio: number, oldTargetGroup?: string) => {
       if (!overrideUserGroup) return
       const map = parseNestedRatioMap(groupGroupRatio)
-      if (!map[overrideUserGroup]) {
-        map[overrideUserGroup] = {}
-      }
+      const overrides = { ...map[overrideUserGroup], [targetGroup]: ratio }
       if (oldTargetGroup && oldTargetGroup !== targetGroup) {
-        delete map[overrideUserGroup][oldTargetGroup]
+        delete overrides[oldTargetGroup]
       }
-      map[overrideUserGroup][targetGroup] = ratio
+      map[overrideUserGroup] = overrides
       emitMap(map)
       setOverrideDialogOpen(false)
     },
@@ -1271,7 +1295,9 @@ function GroupDetailSheet(props: GroupDetailSheetProps) {
       ratio: entry?.ratio,
       topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : null,
       selectable: Object.hasOwn(usableMap, name),
-      description: String(usableMap[name] ?? ''),
+      description: Object.hasOwn(usableMap, name)
+        ? String(usableMap[name] ?? '')
+        : '',
       incomingOverrides,
       outgoingOverrides,
       visibilityRules,

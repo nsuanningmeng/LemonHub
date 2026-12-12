@@ -30,6 +30,7 @@ test.each([0.0001, 0.125, 1.2345])(
         savedGroupNames={['default']}
         renameBlocked={false}
         onRename={vi.fn()}
+        onInvalidDraftChange={vi.fn()}
         groupRatio='{"default":1}'
         topupGroupRatio='{"default":1}'
         userUsableGroups='{"default":"Default"}'

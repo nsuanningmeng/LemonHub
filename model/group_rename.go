@@ -30,7 +30,7 @@ var (
 // special access rule or a channel filter sentinel.
 func validateGroupRename(oldName, newName string) error {
 	if oldName == "" || oldName != strings.TrimSpace(oldName) || newName == "" || oldName == newName ||
-		oldName == "default" || oldName == "auto" || newName == "default" || newName == "auto" ||
+		oldName == "default" || oldName == "auto" || strings.EqualFold(newName, "default") || strings.EqualFold(newName, "auto") ||
 		strings.Contains(oldName, ",") || strings.Contains(newName, ",") || strings.IndexFunc(newName, unicode.IsControl) >= 0 ||
 		!utf8.ValidString(newName) || utf8.RuneCountInString(newName) > 50 ||
 		strings.HasPrefix(oldName, "+:") || strings.HasPrefix(oldName, "-:") ||
@@ -87,7 +87,8 @@ func RenameGroup(oldName, newName string) error {
 	var refreshIdentities func() error
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var err error
-		options, err = persistGroupRenameOptions(tx, oldName, newName)
+		var otherGroups []string
+		options, otherGroups, err = persistGroupRenameOptions(tx, oldName, newName)
 		if err != nil {
 			return err
 		}
@@ -100,7 +101,7 @@ func RenameGroup(oldName, newName string) error {
 		if err != nil {
 			return err
 		}
-		if err := checkGroupRenameOrders(tx, oldName, newName); err != nil {
+		if err := checkGroupRenameOrders(tx, oldName, newName, planIDs); err != nil {
 			return err
 		}
 		refreshIdentities, err = renameGroupIdentities(tx, oldName, newName)
@@ -110,7 +111,7 @@ func RenameGroup(oldName, newName string) error {
 		if err := renameGroupSubscriptions(tx, oldName, newName); err != nil {
 			return err
 		}
-		snapshot, err = renameGroupChannels(tx, oldName, newName, options["GroupRatio"])
+		snapshot, err = renameGroupChannels(tx, oldName, newName, otherGroups)
 		return err
 	}, txOptions)
 	if err != nil {
@@ -120,10 +121,18 @@ func RenameGroup(oldName, newName string) error {
 	// Only a confirmed commit may change live caches. A refresh error does not
 	// mean that callers should replay the transaction.
 	var cacheErr error
+	// Publish membership last so the first request under the new name sees
+	// the new access rules and special prices. Both aliases are mirrored.
 	for key, value := range options {
+		if key == "GroupRatio" || key == "group_ratio_setting.group_ratio" {
+			continue
+		}
 		if err := updateOptionMap(key, value); err != nil {
 			cacheErr = ErrGroupCacheRefresh
 		}
+	}
+	if err := updateOptionMap("GroupRatio", options["GroupRatio"]); err != nil {
+		cacheErr = ErrGroupCacheRefresh
 	}
 	publishChannelCache(snapshot)
 	for _, id := range planIDs {
@@ -137,7 +146,7 @@ func RenameGroup(oldName, newName string) error {
 
 // Initialized defaults may not have an options row. Prefer locked persisted
 // values so another node's changes are not lost between synchronization ticks.
-func persistGroupRenameOptions(tx *gorm.DB, oldName, newName string) (map[string]string, error) {
+func persistGroupRenameOptions(tx *gorm.DB, oldName, newName string) (map[string]string, []string, error) {
 	values := map[string]string{
 		"GroupRatio":                 ratio_setting.GroupRatio2JSONString(),
 		"GroupGroupRatio":            ratio_setting.GroupGroupRatio2JSONString(),
@@ -149,10 +158,7 @@ func persistGroupRenameOptions(tx *gorm.DB, oldName, newName string) (map[string
 	}
 	// Both spellings write the same live ratio maps. Conflicting definitions
 	// would make the effective rate depend on database read order.
-	aliases := map[string]string{
-		"group_ratio_setting.group_ratio":       "GroupRatio",
-		"group_ratio_setting.group_group_ratio": "GroupGroupRatio",
-	}
+	aliases := groupRatioOptionAliases
 	keys := make([]string, 0, len(values)+len(aliases))
 	for key := range values {
 		keys = append(keys, key)
@@ -163,7 +169,7 @@ func persistGroupRenameOptions(tx *gorm.DB, oldName, newName string) (map[string
 	var rows []Option
 	if err := lockForUpdate(tx).Where(map[string]any{"key": keys}).
 		Order(clause.OrderByColumn{Column: clause.Column{Name: "key"}}).Find(&rows).Error; err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	stored := make(map[string]string, len(rows))
 	for _, row := range rows {
@@ -180,7 +186,7 @@ func persistGroupRenameOptions(tx *gorm.DB, oldName, newName string) (map[string
 		if canonical, ok := stored[key]; ok {
 			var a, b any
 			if common.UnmarshalJsonStr(canonical, &a) != nil || common.UnmarshalJsonStr(value, &b) != nil || !reflect.DeepEqual(a, b) {
-				return nil, errors.New("conflicting stored group ratios")
+				return nil, nil, errors.New("conflicting stored group ratios")
 			}
 			continue
 		}
@@ -189,17 +195,35 @@ func persistGroupRenameOptions(tx *gorm.DB, oldName, newName string) (map[string
 
 	updates, err := renamedGroupOptions(values, oldName, newName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
+	}
+	var otherGroups []string
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		otherGroups, err = groupRenameRoutingNames(values, oldName, newName)
+		if err != nil {
+			return nil, nil, err
+		}
+		// An account can use its own group in the playground even without
+		// a registered ratio. Check the column's collation before updating.
+		var matches []string
+		if err := tx.Model(&User{}).Where(commonGroupCol+" = ?", newName).Pluck("group", &matches).Error; err != nil {
+			return nil, nil, err
+		}
+		for _, name := range matches {
+			if name != oldName {
+				return nil, nil, ErrGroupNameConflict
+			}
+		}
 	}
 	for key, value := range updates {
 		if _, exists := stored[key]; exists {
 			if err := tx.Model(&Option{Key: key}).UpdateColumn("value", value).Error; err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		} else {
 			// Do not overwrite a concurrent insert into a previously absent row.
 			if err := tx.Create(&Option{Key: key, Value: value}).Error; err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 		}
 	}
@@ -209,16 +233,16 @@ func persistGroupRenameOptions(tx *gorm.DB, oldName, newName string) (map[string
 		if value, changed := updates[key]; changed {
 			if _, exists := stored[alias]; exists {
 				if err := tx.Delete(&Option{Key: alias}).Error; err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 			}
 			updates[alias] = value
 		}
 	}
-	return updates, nil
+	return updates, otherGroups, nil
 }
 
-func renameGroupChannels(tx *gorm.DB, oldName, newName, groupRatio string) (*channelCacheSnapshot, error) {
+func renameGroupChannels(tx *gorm.DB, oldName, newName string, otherGroups []string) (*channelCacheSnapshot, error) {
 	var channels []*Channel
 	if err := lockForUpdate(tx).Order("id").Find(&channels).Error; err != nil {
 		return nil, err
@@ -254,19 +278,8 @@ func renameGroupChannels(tx *gorm.DB, oldName, newName, groupRatio string) (*cha
 			return nil, err
 		}
 	}
-	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-		// A configured group without channels could now match the new
-		// abilities under the SQL column's case/accent-insensitive collation.
-		var prices map[string]float64
-		if err := common.UnmarshalJsonStr(groupRatio, &prices); err != nil {
-			return nil, err
-		}
-		otherGroups := []string{"auto", "default"}
-		for name := range prices {
-			if name != newName {
-				otherGroups = append(otherGroups, name)
-			}
-		}
+	if len(otherGroups) > 0 {
+		// Include grants that have no price or channel of their own.
 		var collisions []string
 		if err := tx.Model(&Ability{}).Where(commonGroupCol+" = ? AND "+commonGroupCol+" IN ?", newName, otherGroups).
 			Limit(1).Pluck("group", &collisions).Error; err != nil {
@@ -311,4 +324,32 @@ func checkGroupRenameActivity(tx *gorm.DB, oldName, newName string) error {
 			}
 			return nil
 		}).Error
+}
+
+// GroupPolicyReady prevents an unchanged key from bypassing account-specific
+// restrictions when a different node has committed a rename. A legacy account
+// without a base price is valid if it is also unpriced in the shared options.
+func GroupPolicyReady(group string) bool {
+	if group == "" || ratio_setting.ContainsGroupRatio(group) {
+		return true
+	}
+	optionWriterMu.RLock()
+	defer optionWriterMu.RUnlock()
+	if ratio_setting.ContainsGroupRatio(group) {
+		return true
+	}
+	var rows []Option
+	if err := DB.Where(map[string]any{"key": []string{"GroupRatio", "group_ratio_setting.group_ratio"}}).Find(&rows).Error; err != nil {
+		return false
+	}
+	for _, row := range rows {
+		var groups map[string]float64
+		if common.UnmarshalJsonStr(row.Value, &groups) != nil {
+			return false
+		}
+		if _, registered := groups[group]; registered {
+			return false
+		}
+	}
+	return true
 }

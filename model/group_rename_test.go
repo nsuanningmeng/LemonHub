@@ -169,6 +169,7 @@ func TestRenameGroupRejectsUnsafeNamesAndChannelConflicts(t *testing.T) {
 	db := setupGroupRename(t, false)
 	for _, tc := range []struct{ oldName, newName string }{
 		{"default", "new"}, {"auto", "new"}, {"vip", "auto"}, {"vip", "default"}, {"vip", "vip "},
+		{"vip", "DEFAULT"}, {"vip", "AuTo"},
 		{" vip ", "gold"}, {"vip", " "}, {"vip", "Null"}, {"vip", "ALL"}, {"vip", "x,y"}, {"vip", "+:restricted"},
 		{"vip", "x\ny"}, {"vip", strings.Repeat("长", 51)}, {"vip", "__proto__"},
 	} {

@@ -174,9 +174,9 @@ func renameGroupIdentities(tx *gorm.DB, oldName, newName string) (func() error, 
 	}, nil
 }
 
-// Token hashes hold the live spendable balance. Only patch an existing hash
-// that still has the exact pre-rename metadata, preserving pending debits,
-// expiry, and any newer changes written after the transaction committed.
+// Invalidate only the signature of a matching pre-rename hash. Its next
+// authenticated read repairs metadata from SQL, without ever signing fields
+// read from Redis or discarding pending debits, quota generation or expiry.
 // Also guard delayed cache fills (including task reconciliation) on both
 // warm and cold keys without weakening an unrelated mutation fence.
 func refreshRenamedTokenGroups(changes []tokenGroupCacheChange) error {
@@ -184,12 +184,12 @@ func refreshRenamedTokenGroups(changes []tokenGroupCacheChange) error {
 local matches = redis.call('HGET', KEYS[1], 'Id') == ARGV[1]
   and (redis.call('HGET', KEYS[1], 'Group') or '') == ARGV[2]
   and (redis.call('HGET', KEYS[1], 'AutoGroups') or '') == ARGV[3]
-if (not fence and (matches or redis.call('EXISTS', KEYS[1]) == 0))
+if (not fence and (matches or redis.call('HEXISTS', KEYS[1], 'CacheMAC') == 0))
   or (fence and fence == groupFence(ARGV[2], ARGV[3])) then
   redis.call('SET', KEYS[2], groupFence(ARGV[4], ARGV[5]), 'EX', ARGV[6])
 end
 if matches then
-  redis.call('HSET', KEYS[1], 'Group', ARGV[4], 'AutoGroups', ARGV[5])
+  redis.call('HDEL', KEYS[1], 'CacheMAC')
 end
 return 1`
 	ctx := context.Background()

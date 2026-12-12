@@ -2195,6 +2195,18 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 			}
 			expiredCount += int(res.RowsAffected)
 
+			// Take the user lock before the first non-locking read. Otherwise
+			// MySQL can retain a snapshot from before a concurrent rename and
+			// restore an obsolete group from an earlier subscription.
+			currentGroup, err := getUserGroupByIdTx(tx, userId)
+			if err != nil {
+				return err
+			}
+			currentGroup = strings.TrimSpace(currentGroup)
+			if currentGroup == "" {
+				return nil
+			}
+
 			// If there's an active upgraded subscription, keep current group.
 			var activeSub UserSubscription
 			activeQuery := tx.Where("user_id = ? AND status = ? AND end_time > ? AND upgrade_group <> ''",
@@ -2219,14 +2231,6 @@ func ExpireDueSubscriptions(limit int) (int, error) {
 				Limit(1).
 				Find(&lastExpired)
 			if expiredQuery.Error != nil || expiredQuery.RowsAffected == 0 {
-				return nil
-			}
-			currentGroup, err := getUserGroupByIdTx(tx, userId)
-			if err != nil {
-				return err
-			}
-			currentGroup = strings.TrimSpace(currentGroup)
-			if currentGroup == "" {
 				return nil
 			}
 			// An explicit downgrade group takes precedence; otherwise revert to the

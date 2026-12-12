@@ -118,7 +118,7 @@ function flattenRules(nested: Record<string, Record<string, string>>): Rule[] {
 }
 
 function serializeRules(rules: Rule[]): string {
-  const result: Record<string, Record<string, string>> = {}
+  const result: Record<string, Record<string, string>> = Object.create(null)
   for (const { userGroup, visible, targetGroup, description } of rules) {
     if (!userGroup || !targetGroup) continue
     if (!result[userGroup]) result[userGroup] = {}
@@ -402,7 +402,7 @@ export function GroupSpecialUsableRulesEditor(
   )
 
   const grouped = useMemo(() => {
-    const map: Record<string, Rule[]> = {}
+    const map: Record<string, Rule[]> = Object.create(null)
     const order: string[] = []
     for (const r of rules) {
       if (!r.userGroup) continue

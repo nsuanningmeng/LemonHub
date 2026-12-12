@@ -3,6 +3,7 @@ package model
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -12,13 +13,55 @@ import (
 
 const groupSpecialUsableOption = "group_ratio_setting.group_special_usable_group"
 
+// A usable group or an explicit grant can expose a route even when it has
+// no base price. Check all these names under the database's collation.
+func groupRenameRoutingNames(values map[string]string, oldName, newName string) ([]string, error) {
+	names := map[string]bool{"default": true, "auto": true}
+	for _, key := range []string{"GroupRatio", "UserUsableGroups"} {
+		var entries map[string]json.RawMessage
+		if err := common.UnmarshalJsonStr(values[key], &entries); err != nil {
+			return nil, err
+		}
+		for name := range entries {
+			names[strings.TrimSpace(name)] = true
+		}
+	}
+	var rules map[string]map[string]string
+	if err := common.UnmarshalJsonStr(values[groupSpecialUsableOption], &rules); err != nil {
+		return nil, err
+	}
+	for _, grants := range rules {
+		for target := range grants {
+			target = strings.TrimSpace(target)
+			if !strings.HasPrefix(target, "-:") {
+				names[strings.TrimSpace(strings.TrimPrefix(target, "+:"))] = true
+			}
+		}
+	}
+	delete(names, "")
+	delete(names, oldName)
+	delete(names, newName)
+	return slices.Sorted(maps.Keys(names)), nil
+}
+
+// Legacy JSON keys can have padding which the editor trims on its next
+// save. Moving such a key can turn a stale grant or price into a live one.
+func groupRenameConflict(raw, oldName, newName string, special bool) bool {
+	name := strings.TrimSpace(raw)
+	prefix := ""
+	if special && (strings.HasPrefix(name, "+:") || strings.HasPrefix(name, "-:")) {
+		prefix, name = name[:2], strings.TrimSpace(name[2:])
+	}
+	return name == newName || (name == oldName && raw != prefix+oldName)
+}
+
 // Both the global Auto chain and token snapshots carry routing priority.
 func renameAutoGroups(groups []string, oldName, newName string) (bool, error) {
-	if slices.Contains(groups, newName) {
-		return false, ErrGroupNameConflict
-	}
 	changed := false
 	for i, name := range groups {
+		if groupRenameConflict(name, oldName, newName, false) {
+			return false, ErrGroupNameConflict
+		}
 		if name == oldName {
 			groups[i] = newName
 			changed = true
@@ -37,11 +80,11 @@ func renameFlatGroupOption(raw, oldName, newName string) (string, error) {
 	var result strings.Builder
 	start := 0
 	gjson.Parse(raw).ForEach(func(key, _ gjson.Result) bool {
-		switch key.Str {
-		case newName:
+		if groupRenameConflict(key.Str, oldName, newName, false) {
 			err = ErrGroupNameConflict
 			return false
-		case oldName:
+		}
+		if key.Str == oldName {
 			result.WriteString(raw[start:key.Index])
 			result.Write(quoted)
 			start = key.Index + len(key.Raw)
@@ -57,37 +100,40 @@ func renameFlatGroupOption(raw, oldName, newName string) (string, error) {
 
 // A stale destination rule could otherwise grant access or change a price,
 // even in a map that has no entry for the source.
-func renameGroupMapKey[V any](entries map[string]V, oldName, newName string) (bool, error) {
-	if _, exists := entries[newName]; exists {
-		return false, ErrGroupNameConflict
-	}
-	value, exists := entries[oldName]
-	if exists {
-		entries[newName] = value
-		delete(entries, oldName)
-	}
-	return exists, nil
-}
-
-// The outer key is the user's group and the inner key is a routing group.
-// Only special access rules support the +: and -: operators.
-func renameGroupRules(rules map[string]map[string]json.RawMessage, oldName, newName string, special bool) (bool, error) {
-	changed, err := renameGroupMapKey(rules, oldName, newName)
-	if err != nil {
-		return false, err
+func renameGroupMapKeys[V any](entries map[string]V, oldName, newName string, special bool) (bool, error) {
+	for key := range entries {
+		if groupRenameConflict(key, oldName, newName, special) {
+			return false, ErrGroupNameConflict
+		}
 	}
 	prefixes := []string{""}
 	if special {
 		prefixes = []string{"", "+:", "-:"}
 	}
-	for _, entries := range rules {
-		for _, prefix := range prefixes {
-			renamed, err := renameGroupMapKey(entries, prefix+oldName, prefix+newName)
-			if err != nil {
-				return false, err
-			}
-			changed = changed || renamed
+	changed := false
+	for _, prefix := range prefixes {
+		if value, exists := entries[prefix+oldName]; exists {
+			entries[prefix+newName] = value
+			delete(entries, prefix+oldName)
+			changed = true
 		}
+	}
+	return changed, nil
+}
+
+// The outer key is the user's group and the inner key is a routing group.
+// Only special access rules support the +: and -: operators.
+func renameGroupRules(rules map[string]map[string]json.RawMessage, oldName, newName string, special bool) (bool, error) {
+	changed, err := renameGroupMapKeys(rules, oldName, newName, false)
+	if err != nil {
+		return false, err
+	}
+	for _, entries := range rules {
+		renamed, err := renameGroupMapKeys(entries, oldName, newName, special)
+		if err != nil {
+			return false, err
+		}
+		changed = changed || renamed
 	}
 	return changed, nil
 }

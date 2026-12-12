@@ -3,6 +3,8 @@ package model
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -84,4 +86,92 @@ func TestRenamedGroupOptionsRequiresValidSnapshotAndExistingSource(t *testing.T)
 	}, "vip", "gold")
 	assert.Error(t, err)
 	assert.Nil(t, updates)
+}
+
+func TestRenamedGroupOptionsRejectsAmbiguousLegacyWhitespace(t *testing.T) {
+	for _, tc := range []struct{ key, value string }{
+		{"GroupRatio", `{"vip":1," vip ":2}`},
+		{"UserUsableGroups", `{"gold ":"legacy"}`},
+		{"TopupGroupRatio", `{"\u3000gold":1}`},
+		{"GroupGroupRatio", `{" vip":{"other":1}}`},
+		{"GroupGroupRatio", `{"default":{"gold ":0.5}}`},
+		{groupSpecialUsableOption, `{"default":{"+: gold":"legacy"}}`},
+		{groupSpecialUsableOption, `{"default":{" -:vip ":""}}`},
+		{"AutoGroups", `["other"," gold"]`},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			values := map[string]string{"GroupRatio": `{"vip":1}`}
+			values[tc.key] = tc.value
+			updates, err := renamedGroupOptions(values, "vip", "gold")
+			assert.ErrorIs(t, err, ErrGroupNameConflict)
+			assert.Nil(t, updates)
+		})
+	}
+}
+
+func TestRenamedGroupOptionsPreserveInternalSpacesAndUnrelatedLegacyKeys(t *testing.T) {
+	updates, err := renamedGroupOptions(map[string]string{
+		"GroupRatio":             `{"vip tier":1," legacy ":2}`,
+		groupSpecialUsableOption: `{"vip tier":{"+:vip tier":" vip tier ","-:other ":""}}`,
+	}, "vip tier", "gold tier")
+	require.NoError(t, err)
+	assert.JSONEq(t, `{"gold tier":1," legacy ":2}`, updates["GroupRatio"])
+	assert.JSONEq(t, `{"gold tier":{"+:gold tier":" vip tier ","-:other ":""}}`, updates[groupSpecialUsableOption])
+}
+
+func TestGroupRatioAliasesStayConsistentAcrossLegacyLoadAndSettingsEdits(t *testing.T) {
+	for _, tc := range []struct{ key, alias, original, edited string }{
+		{"GroupRatio", "group_ratio_setting.group_ratio", `{"custom":1}`, `{"renamed":1.5}`},
+		{"GroupGroupRatio", "group_ratio_setting.group_group_ratio", `{"custom":{"custom":0.8}}`, `{"renamed":{"renamed":0.5}}`},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			db := optionPersistenceDB(t)
+			oldRatio, oldOverrides := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+			t.Cleanup(func() {
+				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(oldRatio))
+				require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(oldOverrides))
+			})
+			require.NoError(t, db.Create(&Option{Key: tc.alias, Value: tc.original}).Error)
+			require.NoError(t, InitOptionMap())
+			assert.Equal(t, tc.original, common.OptionMap[tc.key])
+			assert.Equal(t, tc.original, common.OptionMap[tc.alias])
+
+			require.NoError(t, UpdateOption(tc.key, tc.edited))
+			assert.Equal(t, tc.edited, common.OptionMap[tc.alias])
+			assert.Equal(t, tc.edited, requireOptionValue(t, db, tc.alias))
+			require.NoError(t, loadOptionsFromDatabase())
+			assert.Equal(t, tc.edited, common.OptionMap[tc.key])
+
+			require.NoError(t, UpdateOption(tc.alias, tc.original))
+			assert.Equal(t, tc.original, requireOptionValue(t, db, tc.key))
+			assert.Equal(t, tc.original, requireOptionValue(t, db, tc.alias))
+			require.NoError(t, loadOptionsFromDatabase())
+			assert.Equal(t, tc.original, common.OptionMap[tc.key])
+			assert.Equal(t, tc.original, common.OptionMap[tc.alias])
+		})
+	}
+}
+
+func TestGroupRenameRoutingNamesIncludesGrantsWithoutBasePrices(t *testing.T) {
+	names, err := groupRenameRoutingNames(map[string]string{
+		"GroupRatio":             `{"vip":1,"priced":0.8,"default":1}`,
+		"UserUsableGroups":       `{"vip":"vip","unpriced":"description"," usable ":""}`,
+		groupSpecialUsableOption: `{"vip":{"+:GRANT":"premium","-:disabled":"","plain":"","+:vip":""},"other":{"+:GRANT":""}}`,
+	}, "vip", "gold")
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []string{"auto", "default", "priced", "unpriced", "usable", "GRANT", "plain"}, names)
+}
+
+func TestGroupRatioBulkWriteRejectsConflictingSpellingsBeforeWriting(t *testing.T) {
+	db := optionPersistenceDB(t)
+	old := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(old)) })
+	err := UpdateOptionsBulk(map[string]string{
+		"GroupRatio":                      `{"changed":0.5}`,
+		"group_ratio_setting.group_ratio": `{"changed":2}`,
+	})
+	require.Error(t, err)
+	requireOptionMissing(t, db, "GroupRatio")
+	requireOptionMissing(t, db, "group_ratio_setting.group_ratio")
+	assert.Equal(t, old, ratio_setting.GroupRatio2JSONString())
 }

@@ -114,6 +114,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
   const { t } = useTranslation()
   const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
   const [guideOpen, setGuideOpen] = useState(false)
+  const [invalidDraft, setInvalidDraft] = useState(false)
   const [renameGroup, setRenameGroup] = useState<string | null>(null)
   const { defaultValues, isDirty, isSubmitting } = useFormState({
     control: form.control,
@@ -168,18 +169,26 @@ export const GroupRatioForm = memo(function GroupRatioForm({
   const replacingNames =
     replacesGroupNames(savedNames.all, names.all) ||
     replacesGroupNames(savedNames.primary, names.primary)
+  const pending = isSaving || isSubmitting
+  const saveBlocked =
+    pending || replacingNames || invalidDraft || renameGroup !== null
   const handleSave = form.handleSubmit(async (values) => {
-    if (!replacingNames) await onSave(values)
+    if (!saveBlocked) await onSave(values)
   })
 
   return (
-    <div className='space-y-6'>
+    <fieldset disabled={pending} className='min-w-0 space-y-6'>
       <div className='flex flex-wrap justify-end gap-2'>
         <Button variant='outline' size='sm' onClick={() => setGuideOpen(true)}>
           <HelpCircle className='mr-2 h-4 w-4' />
           {t('Usage guide')}
         </Button>
-        <Button variant='outline' size='sm' onClick={toggleEditMode}>
+        <Button
+          variant='outline'
+          size='sm'
+          onClick={toggleEditMode}
+          disabled={invalidDraft}
+        >
           {editMode === 'visual' ? (
             <>
               <Code2 className='mr-2 h-4 w-4' />
@@ -224,9 +233,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             type='button'
             size='sm'
             onClick={() => runSettingsAction(handleSave)}
-            disabled={
-              isSaving || isSubmitting || replacingNames || renameGroup !== null
-            }
+            disabled={saveBlocked}
           >
             {isSaving ? t('Saving...') : t('Save group ratios')}
           </Button>
@@ -235,7 +242,8 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           <div className='space-y-6'>
             <GroupRatioVisualEditor
               savedGroupNames={savedNames.all}
-              renameBlocked={isSaving || isSubmitting || isDirty}
+              renameBlocked={pending || isDirty}
+              onInvalidDraftChange={setInvalidDraft}
               onRename={setRenameGroup}
               groupRatio={groupRatio}
               topupGroupRatio={topupGroupRatio}
@@ -277,6 +285,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             />
 
             <GroupSpecialUsableRulesEditor
+              key={defaultValues?.GroupSpecialUsableGroup}
               value={specialGroups}
               groupOptions={names.all}
               onChange={(value) =>
@@ -515,7 +524,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
           </SettingsForm>
         )}
       </Form>
-    </div>
+    </fieldset>
   )
 })
 

@@ -38,6 +38,8 @@ func mcpReadAdminUser(c *gin.Context, args map[string]any) (any, error) {
 }
 
 func mcpChangeUserAccess(c *gin.Context, args map[string]any) (any, error) {
+	groupWriteMu.RLock()
+	defer groupWriteMu.RUnlock()
 	value, _ := c.Get("mcp_credential")
 	cred, _ := value.(*model.MCPCredential)
 	change := model.MCPUserAccessChange{Group: mcpStringField(args, "group"), BaseRevision: args["base_revision"].(string)}

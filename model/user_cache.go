@@ -210,18 +210,16 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	if floor > userCache.AuthVersion {
 		return nil, ErrUserAuthCachePending
 	}
-	// A delayed metadata write may still carry a pre-rename group at the
-	// same auth version. Repair just that field, preserving live Redis quota.
+	// A delayed metadata write can still carry a pre-rename group at the
+	// same auth version. Reject the entire signed snapshot if it is stale.
+	// GetUserCache rehydrates from SQL while preserving the live wallet.
 	if userCache.Group != "" && !ratio_setting.ContainsGroupRatio(userCache.Group) {
 		var current User
-		if err := DB.Select("id", commonGroupCol).First(&current, userId).Error; err != nil {
+		if err := DB.Select("id", commonGroupCol, "auth_version").First(&current, userId).Error; err != nil {
 			return nil, err
 		}
-		if current.Group != userCache.Group {
-			userCache.Group = current.Group
-			if err := RefreshUserGroupCache(userId); err != nil {
-				common.SysError("failed to refresh stale user group")
-			}
+		if current.Group != userCache.Group || current.AuthVersion != userCache.AuthVersion {
+			return nil, ErrUserAuthCachePending
 		}
 	}
 	return &userCache, nil

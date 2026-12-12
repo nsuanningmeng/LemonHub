@@ -213,6 +213,9 @@ local snapshot_age = tonumber(now[1]) * 1000000 + tonumber(now[2]) - tonumber(AR
 if snapshot_age < 0 or snapshot_age >= tonumber(ARGV[25]) then return -1 end
 ` + tokenGroupFenceLua + `
 if fence and fence ~= groupFence(ARGV[12], ARGV[14]) then
+  -- Zero lets GetTokenByKey serve the SQL snapshot without caching it.
+  -- A pre-rename group is stale for both uses.
+  if string.sub(fence, 1, 7) == 'rename:' then return -1 end
   local since = tonumber(string.match(fence, '^edit:(%d+):') or '')
   if since then
     local age = (tonumber(now[1]) - since) * 1000000

@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { expect, it, vi } from 'vitest'
 
@@ -81,4 +81,23 @@ it('keeps the expanded rule editable and removable through named controls', asyn
   expect(
     screen.getByText('No rules yet. Add a group below to get started.')
   ).toBeVisible()
+})
+
+it('keeps renamed group rules editable when the group name is an inherited property name', async () => {
+  const user = userEvent.setup()
+  const onChange = vi.fn()
+  render(
+    <GroupSpecialUsableRulesEditor
+      value='{"constructor":{"+:vip":"Initial"}}'
+      groupOptions={['constructor', 'vip']}
+      onChange={onChange}
+    />
+  )
+  await user.click(screen.getByRole('button', { name: 'Expand' }))
+  fireEvent.change(screen.getByRole('textbox', { name: 'Description' }), {
+    target: { value: 'Updated' },
+  })
+  expect(JSON.parse(onChange.mock.lastCall?.[0] ?? '{}')).toEqual({
+    constructor: { '+:vip': 'Updated' },
+  })
 })

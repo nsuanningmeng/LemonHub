@@ -25,6 +25,7 @@ import { Dialog } from '@/components/dialog'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { renameGroup } from '../api'
 
@@ -59,8 +60,12 @@ export function GroupRenameDialog(props: GroupRenameDialogProps) {
 
   const rename = useMutation({
     mutationFn: renameGroup,
-    onSuccess: async (result) => {
+    onSuccess: async (result, request) => {
       if (!result.success) return
+      const auth = useAuthStore.getState().auth
+      if (auth.user?.group === request.old_name) {
+        auth.setUser({ ...auth.user, group: request.new_name })
+      }
       await client.invalidateQueries({
         predicate: ({ queryKey }) => groupQueries.has(String(queryKey[0])),
       })
@@ -74,12 +79,9 @@ export function GroupRenameDialog(props: GroupRenameDialogProps) {
   })
 
   let validationError = ''
-  if (
-    ['default', 'auto', '__proto__'].includes(trimmed) ||
-    /^(all|null)$/i.test(trimmed)
-  ) {
+  if (trimmed === '__proto__' || /^(default|auto|all|null)$/i.test(trimmed)) {
     validationError = t('This group name is reserved.')
-  } else if (props.groupNames.includes(trimmed)) {
+  } else if (props.groupNames.some((existing) => existing.trim() === trimmed)) {
     validationError = t('This group name is already in use.')
   } else if ([...trimmed].length > 50) {
     validationError = t('Use at most 50 characters.')
@@ -132,10 +134,10 @@ export function GroupRenameDialog(props: GroupRenameDialogProps) {
           rename.mutate({ old_name: props.currentName, new_name: trimmed })
         }}
       >
-        <div className='mb-4 flex flex-wrap items-center gap-2 text-sm'>
-          <span className='text-muted-foreground'>{t('Group name')}</span>
-          <strong className='break-all'>{props.currentName}</strong>
-        </div>
+        <dl className='mb-4 flex flex-wrap items-center gap-2 text-sm'>
+          <dt className='text-muted-foreground'>{t('Group name')}</dt>
+          <dd className='font-medium break-all'>{props.currentName}</dd>
+        </dl>
         <Label htmlFor={`${id}-name`}>{t('New group name')}</Label>
         <Input
           id={`${id}-name`}
