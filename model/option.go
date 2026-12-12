@@ -384,6 +384,9 @@ func validateOptionValue(key string, value string) error {
 		return err
 	}
 	switch key {
+	case operation_setting.ModelSquareOrderKey:
+		_, err := operation_setting.ParseModelSquareSetting(value)
+		return err
 	case "EmailProvider":
 		if value != "smtp" && value != "resend" {
 			return errors.New("Email sending method must be SMTP or Resend")

@@ -1,7 +1,9 @@
 package model
 
 import (
+	"context"
 	"fmt"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
@@ -63,4 +65,33 @@ func applyRankingQuotaTimeRange(query *gorm.DB, startTime int64, endTime int64) 
 		query = query.Where("created_at <= ?", endTime)
 	}
 	return query
+}
+
+type ModelUsageTotal struct {
+	ModelName string `json:"model_name"`
+	Requests  int64  `json:"requests"`
+	Tokens    int64  `json:"tokens"`
+}
+
+// quota_data has no site_id. Scope the aggregate to users of the current site
+// and exclude historical rows whose owner can no longer be established.
+func GetModelUsageTotals(siteID int, startTime, endTime int64) ([]ModelUsageTotal, error) {
+	var rows []ModelUsageTotal
+	name := "quota_data.model_name"
+	// MySQL's default collation can merge distinct model identifiers.
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		name = mysqlExactColumn("quota_data.model_name")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	query := DB.WithContext(ctx).Table("quota_data").
+		Select(name+" AS model_name, SUM(quota_data.count) AS requests, SUM(token_used) AS tokens").
+		Joins("JOIN users ON users.id = quota_data.user_id").
+		Where("users.site_id = ? AND quota_data.created_at BETWEEN ? AND ? AND model_name <> ''", siteID, startTime, endTime)
+	if siteID > 0 {
+		// A new site's owner may already have quota_data from the main site.
+		query = query.Joins("JOIN sites ON sites.id = users.site_id AND quota_data.created_at >= sites.created_time")
+	}
+	err := query.Group(name).Find(&rows).Error
+	return rows, err
 }

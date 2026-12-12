@@ -5,7 +5,7 @@ import (
 	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/constant"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/service"
 
@@ -14,6 +14,14 @@ import (
 )
 
 func GetPerfMetricsSummary(c *gin.Context) {
+	writePerfMetricsSummary(c, service.GetUserPerformanceModelGroups(common.GetContextKeyString(c, constant.ContextKeyUserGroup)))
+}
+
+func GetDashboardPerfMetricsSummary(c *gin.Context) {
+	writePerfMetricsSummary(c, service.GetDashboardPerformanceModelGroups())
+}
+
+func writePerfMetricsSummary(c *gin.Context, modelGroups map[string][]string) {
 	hours := 24
 	if rawHours := c.Query("hours"); rawHours != "" {
 		if parsed, err := strconv.Atoi(rawHours); err == nil {
@@ -21,7 +29,6 @@ func GetPerfMetricsSummary(c *gin.Context) {
 		}
 	}
 
-	modelGroups := getPerfMetricsModelGroups(c)
 	writePerformanceQuery(c, performanceQueryScope{Endpoint: "summary", Hours: hours, Models: modelGroups}, func() (any, error) {
 		return perfmetrics.QuerySummaryAll(hours, modelGroups)
 	})
@@ -44,7 +51,8 @@ func GetPerfMetrics(c *gin.Context) {
 		}
 	}
 
-	activeGroups := getPerfMetricsModelGroups(c)[modelName]
+	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
+	activeGroups := service.GetUserPerformanceModelGroups(userGroup)[modelName]
 	groupFilter := c.Query("group")
 	writePerformanceQuery(c, performanceQueryScope{
 		Endpoint: "detail", Hours: hours, Model: modelName, Group: groupFilter,
@@ -59,16 +67,4 @@ func GetPerfMetrics(c *gin.Context) {
 		})
 		return result, nil
 	})
-}
-
-// Use the same current model memberships and viewer permissions as pricing.
-// A group can still exist globally after it has been removed from one model.
-func getPerfMetricsModelGroups(c *gin.Context) map[string][]string {
-	userGroup := ""
-	if userID, exists := c.Get("id"); exists {
-		if user, err := model.GetUserCache(userID.(int)); err == nil {
-			userGroup = user.Group
-		}
-	}
-	return service.GetUserPerformanceModelGroups(userGroup)
 }

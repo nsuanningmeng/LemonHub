@@ -84,10 +84,12 @@ curl --get 'https://your-domain.example/api/perf-metrics/models' \
 
 ## 查询频率与服务器保护
 
-以下保护覆盖 `/api/perf-metrics`、`/api/perf-metrics/summary` 和 `/api/perf-metrics/models`：
+模型广场的 `/api/perf-metrics` 和 `/api/perf-metrics/summary` 只返回当前访客可用分组的明细和汇总。管理员看板改用 `GET /api/data/perf-metrics/summary`，返回相同格式的全站汇总，包含私有分组。该接口要求主站管理员或更高角色，仍按每个模型当前有效的分组和渠道状态统计。普通用户和子站管理员无法通过该接口查询全站指标。
 
-- 三个接口共用每 IP 每分钟 120 次的专用限额，在用户鉴权前检查；设置环境变量 `PERF_METRICS_IP_RATE_LIMIT` 可调整。
-- `/models` 另外限制每个已认证用户每分钟 60 次，切换访问令牌或 IP 不会重置用户限额；设置 `PERF_METRICS_USER_RATE_LIMIT` 可调整。
+以下保护覆盖上述三个接口及 `/api/perf-metrics/models`。
+
+- 四个接口共用每 IP 每分钟 120 次的专用限额，在用户鉴权前检查。可通过环境变量 `PERF_METRICS_IP_RATE_LIMIT` 调整。
+- `/models` 和管理员汇总接口另外共同限制每个已认证用户每分钟 60 次，切换访问令牌或 IP 不会重置用户限额。可通过环境变量 `PERF_METRICS_USER_RATE_LIMIT` 调整。
 - 专用限流不依赖全局 API 限流开关；上述配置在路由初始化时读取，非正数回退默认值。启用 Redis 时限额跨节点共享，否则各节点独立计数。Redis 使用固定窗口，窗口边界可能短时突发；内存限流使用滑动窗口。
 - 成功响应在当前节点缓存 30 秒，同一有效参数和可见模型/分组范围的并发请求合并查询。失败结果缓存 2 秒，防止数据库故障时重复重试。鉴权和可见范围每次重新计算；权限范围变化后不会命中原范围的响应。
 - 不同统计查询每节点最多并发 4 个，满载时立即返回 `503`。等待相同查询结果的请求每节点合计最多 64 个，最多等待 5 秒，满额或超时也返回 `503`，不无限排队。缓存最多保留 128 项、16 MiB 的响应内容；超大的单条响应不进入缓存。

@@ -208,3 +208,88 @@ func TestModelPerformanceAcceptsUserAccessTokensAndAppliesGroupPermissions(t *te
 	assert.True(t, body.Success)
 	assert.Empty(t, body.Data.Models, "query parameters cannot restore a group excluded by account permissions")
 }
+
+func TestDashboardPerformanceSummarySeparatesAdminAndPublicVisibility(t *testing.T) {
+	engine, member := setupModelPerformanceRouter(t)
+	for _, tc := range []struct {
+		name string
+		role int
+	}{
+		{"local-admin", common.RoleSubSiteAdmin},
+		{"main-admin", common.RoleAdminUser},
+	} {
+		user := &model.User{Username: tc.name, Role: tc.role, Status: common.UserStatusEnabled, Group: "public", AffCode: tc.name, AuthVersion: 1}
+		user.SetAccessToken(tc.name + "-pat")
+		require.NoError(t, model.DB.Create(user).Error)
+	}
+	const path = "/api/data/perf-metrics/summary"
+	for _, tc := range []struct {
+		name, path, key string
+		status, models  int
+	}{
+		{"anonymous", path, "", http.StatusUnauthorized, 0},
+		{"member", path, member.GetAccessToken(), http.StatusForbidden, 0},
+		{"sub-site admin", path, "local-admin-pat", http.StatusForbidden, 0},
+		{"main admin includes private groups", path, "main-admin-pat", http.StatusOK, 1},
+		{"anonymous after admin", "/api/perf-metrics/summary", "", http.StatusOK, 0},
+		{"member with private access", "/api/perf-metrics/summary", member.GetAccessToken(), http.StatusOK, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			if tc.key != "" {
+				req.Header.Set("Authorization", "Bearer "+tc.key)
+			}
+			response := httptest.NewRecorder()
+			engine.ServeHTTP(response, req)
+			require.Equal(t, tc.status, response.Code, response.Body.String())
+			assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+			if tc.status == http.StatusOK {
+				var body struct {
+					Data perfmetrics.SummaryAllResult `json:"data"`
+				}
+				require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+				require.Len(t, body.Data.Models, tc.models)
+				if tc.models > 0 {
+					assert.Equal(t, 75.0, body.Data.Models[0].SuccessRate)
+				}
+			}
+		})
+	}
+}
+
+func TestPricingAndGroupRoutesRespectViewerScope(t *testing.T) {
+	previousExport := common.DataExportEnabled
+	common.DataExportEnabled = false
+	t.Cleanup(func() { common.DataExportEnabled = previousExport })
+	engine, user := setupModelPerformanceRouter(t)
+	for _, tc := range []struct{ path, key, group string }{
+		{"/api/pricing", user.GetAccessToken(), "private"},
+		{"/api/pricing", "", "public"},
+		{"/api/user/groups", "", "public"},
+		{"/api/user/self/groups", user.GetAccessToken(), "private"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		if tc.key != "" {
+			req.Header.Set("Authorization", "Bearer "+tc.key)
+		}
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, req)
+		require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+		assert.Contains(t, response.Header().Get("Cache-Control"), "no-store")
+		if tc.path == "/api/pricing" {
+			var body struct {
+				Data []model.Pricing `json:"data"`
+			}
+			require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+			require.Len(t, body.Data, 1)
+			assert.Equal(t, []string{tc.group}, body.Data[0].EnableGroup)
+			continue
+		}
+		var body struct {
+			Data map[string]any `json:"data"`
+		}
+		require.NoError(t, common.Unmarshal(response.Body.Bytes(), &body))
+		require.Len(t, body.Data, 1)
+		assert.Contains(t, body.Data, tc.group)
+	}
+}

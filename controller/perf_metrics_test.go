@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/setting"
@@ -64,6 +65,9 @@ func requestPerfMetrics(t *testing.T, path string, userID int, handler gin.Handl
 	ctx.Request = httptest.NewRequest(http.MethodGet, path, nil)
 	if userID != 0 {
 		ctx.Set("id", userID)
+		user, err := model.GetUserCache(userID)
+		require.NoError(t, err)
+		common.SetContextKey(ctx, constant.ContextKeyUserGroup, user.Group)
 	}
 	handler(ctx)
 	require.Equal(t, http.StatusOK, recorder.Code, recorder.Body.String())

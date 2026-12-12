@@ -75,7 +75,7 @@ func SetApiRouter(router *gin.Engine) {
 		apiRouter.GET("/contact", controller.GetContact)
 		//apiRouter.GET("/midjourney", controller.GetMidjourney)
 		apiRouter.GET("/home_page_content", controller.GetHomePageContent)
-		apiRouter.GET("/pricing", middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
+		apiRouter.GET("/pricing", middleware.DisableCache(), middleware.HeaderNavModuleAuth("pricing"), controller.GetPricing)
 		perfMetricsRoute := apiRouter.Group("/perf-metrics", middleware.DisableCache(), middleware.PerformanceMetricsIPRateLimit())
 		perfMetricsRoute.GET("/models", middleware.UserAuth(), middleware.PerformanceMetricsUserRateLimit(), controller.GetModelPerformance)
 		publicPerfMetricsRoute := perfMetricsRoute.Group("", middleware.HeaderNavModulePublicOrUserAuth("pricing"))
@@ -128,7 +128,7 @@ func SetApiRouter(router *gin.Engine) {
 			// notify and settles idempotently — the fallback for lost notifies.
 			userRoute.GET("/epay/return", controller.EpayReturn)
 			userRoute.POST("/epay/return", anonymousRequestBodyLimit, controller.EpayReturn)
-			userRoute.GET("/groups", controller.GetUserGroups)
+			userRoute.GET("/groups", middleware.DisableCache(), controller.GetUserGroups)
 
 			selfRoute := userRoute.Group("/")
 			selfRoute.Use(middleware.UserAuth())
@@ -136,7 +136,7 @@ func SetApiRouter(router *gin.Engine) {
 				selfRoute.GET("/sessions", middleware.DisableCache(), controller.GetLoginSessions)
 				selfRoute.DELETE("/sessions/:sid", middleware.DisableCache(), controller.DeleteLoginSession)
 				selfRoute.POST("/sessions/revoke-others", middleware.DisableCache(), controller.RevokeOtherLoginSessions)
-				selfRoute.GET("/self/groups", controller.GetUserGroups)
+				selfRoute.GET("/self/groups", middleware.DisableCache(), controller.GetUserGroups)
 				selfRoute.GET("/self", controller.GetSelf)
 				selfRoute.GET("/self/activity", middleware.DisableCache(), controller.GetUserUsageActivity)
 				selfRoute.GET("/models", controller.GetUserModels)
@@ -315,6 +315,7 @@ func SetApiRouter(router *gin.Engine) {
 		optionRoute.Use(middleware.RootAuth())
 		{
 			optionRoute.GET("/", controller.GetOptions)
+			optionRoute.GET("/model_square_order", middleware.DisableCache(), controller.GetModelSquareOrder)
 			optionRoute.PUT("/", controller.UpdateOption)
 			optionRoute.POST("/rename_group", controller.RenameGroup)
 			optionRoute.POST("/payment_compliance", controller.ConfirmPaymentCompliance)
@@ -463,6 +464,7 @@ func SetApiRouter(router *gin.Engine) {
 		}
 
 		dataRoute := apiRouter.Group("/data")
+		dataRoute.GET("/perf-metrics/summary", middleware.DisableCache(), middleware.PerformanceMetricsIPRateLimit(), middleware.AdminAuth(), middleware.PerformanceMetricsUserRateLimit(), controller.GetDashboardPerfMetricsSummary)
 		dataRoute.GET("/", middleware.AdminAuth(), controller.GetAllQuotaDates)
 		dataRoute.GET("/users", middleware.AdminAuth(), controller.GetQuotaDatesByUser)
 		dataRoute.GET("/self", middleware.UserAuth(), controller.GetUserQuotaDates)

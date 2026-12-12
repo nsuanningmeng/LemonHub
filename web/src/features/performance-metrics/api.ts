@@ -22,10 +22,21 @@ import { api } from '@/lib/api'
 
 import type { PerformanceMetricsData, PerfSummaryAllData } from './types'
 
-export async function getPerfMetricsSummary(
+export function getPerfMetricsSummary(hours = 24): Promise<PerfSummaryAllData> {
+  return loadSummary('/api/perf-metrics/summary', hours)
+}
+
+export function getDashboardPerfMetricsSummary(
   hours = 24
 ): Promise<PerfSummaryAllData> {
-  const res = await api.get<PerfSummaryAllData>('/api/perf-metrics/summary', {
+  return loadSummary('/api/data/perf-metrics/summary', hours)
+}
+
+async function loadSummary(
+  path: string,
+  hours: number
+): Promise<PerfSummaryAllData> {
+  const res = await api.get<PerfSummaryAllData>(path, {
     params: { hours },
   })
   if (!res.data.success) {

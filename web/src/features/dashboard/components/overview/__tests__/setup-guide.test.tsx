@@ -224,7 +224,9 @@ test('an administrator can reach channel management from persistent workspace sh
     quota: 500000,
     request_count: 1,
   })
-  client.setQueryData(['perf-metrics-summary', 24], { data: { models: [] } })
+  client.setQueryData(['dashboard-perf-metrics-summary', 24], {
+    data: { models: [] },
+  })
   renderOverview()
   const shortcuts = await screen.findByRole('region', {
     name: 'Workspace shortcuts',

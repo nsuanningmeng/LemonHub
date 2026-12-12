@@ -177,9 +177,17 @@ func applyQuotaDataSnapshot(tx *gorm.DB, stores map[string]*QuotaData) error {
 	for _, key := range keys {
 		quotaData := stores[key]
 		var existing QuotaData
-		result := tx.Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
-			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName).
-			Order("id").Limit(1).Find(&existing)
+		query := tx.Where("user_id = ? and username = ? and model_name = ? and created_at = ? and use_group = ? and token_id = ? and channel_id = ? and node_name = ?",
+			quotaData.UserID, quotaData.Username, quotaData.ModelName, quotaData.CreatedAt, quotaData.UseGroup, quotaData.TokenID, quotaData.ChannelID, quotaData.NodeName)
+		// Keep the indexed predicate and the in-memory key's exact string identity.
+		// A case- or accent-insensitive MySQL match must not absorb another model's usage.
+		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+			query = query.Where(mysqlExactColumn("model_name")+" = ?", quotaData.ModelName).
+				Where(mysqlExactColumn("use_group")+" = ?", quotaData.UseGroup).
+				Where(mysqlExactColumn("username")+" = ?", quotaData.Username).
+				Where(mysqlExactColumn("node_name")+" = ?", quotaData.NodeName)
+		}
+		result := query.Order("id").Limit(1).Find(&existing)
 		if result.Error != nil {
 			return result.Error
 		}
