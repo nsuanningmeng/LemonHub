@@ -283,12 +283,19 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	}
 
 	var upstreamErr *types.NewAPIError
+	var promptBlocked bool
 	usage, err := geminiStreamHandler(c, info, resp, func(data string, input *dto.GeminiChatResponse) bool {
 		// Gemini can return an error inside an otherwise valid SSE stream.
 		// The successful response DTO ignores this field, as it does unknown fields.
 		if gjson.Get(data, "error").Type != gjson.Null {
 			upstreamErr = types.NewOpenAIError(errors.New("Gemini stream returned an error"), types.ErrorCodeBadResponse, http.StatusBadGateway)
 			return false
+		}
+		if feedback := input.PromptFeedback; len(input.Candidates) == 0 && feedback != nil && feedback.BlockReason != nil {
+			reason := strings.TrimSpace(*feedback.BlockReason)
+			if reason != "" && !strings.EqualFold(reason, "BLOCK_REASON_UNSPECIFIED") {
+				promptBlocked = true
+			}
 		}
 		for _, chunk := range state.ConvertChunk(input, publicModel, nil) {
 			if !send(chunk) {
@@ -306,7 +313,13 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	if c.Request.Context().Err() != nil || c.GetBool("relay_stream_write_failed") || !info.StreamStatus.IsNormalEnd() || info.StreamStatus.HasErrors() {
 		return usage, nil
 	}
-	if info.SendResponseCount > 0 {
+	// A blocked prompt has feedback but no candidate to finalize. Wait for
+	// normal EOF so a later error wins and late usage reaches the client.
+	if promptBlocked && info.SendResponseCount == 0 {
+		if !send(helper.GenerateStopResponse(id, createAt, publicModel, types.FinishReasonContentFilter)) {
+			return usage, nil
+		}
+	} else if info.SendResponseCount > 0 {
 		for _, chunk := range state.Finalize(publicModel) {
 			if !send(chunk) {
 				return usage, nil

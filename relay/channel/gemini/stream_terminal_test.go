@@ -150,3 +150,80 @@ data: [DONE]
 		})
 	}
 }
+
+func TestGeminiBlockedPromptStreamFinishesWithUsageWithoutCandidates(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+
+	const blocked = "data: " + `{"promptFeedback":{"blockReason":"SAFETY"}}` + "\n\n"
+	const usageFrame = "data: " + `{"usageMetadata":{"promptTokenCount":5,"cachedContentTokenCount":2,"totalTokenCount":5}}` + "\n\n"
+	for _, tc := range []struct {
+		format     types.RelayFormat
+		path, wire string
+	}{
+		{types.RelayFormatOpenAI, "/v1/chat/completions", blocked + usageFrame},
+		{types.RelayFormatClaude, "/v1/messages", blocked + blocked + usageFrame + "data: [DONE]\n\n"},
+	} {
+		t.Run(string(tc.format), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, tc.path, nil)
+			info := &relaycommon.RelayInfo{IsStream: true, RelayFormat: tc.format, DisablePing: true, ShouldIncludeUsage: true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-4-neon"}}
+			usage, apiErr := GeminiChatStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(tc.wire))})
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, 5, usage.PromptTokens)
+			assert.Equal(t, 0, usage.CompletionTokens)
+			assert.Equal(t, 5, usage.TotalTokens)
+			assert.Equal(t, 2, usage.PromptTokensDetails.CachedTokens)
+			assert.Equal(t, "gemini_block_reason=SAFETY", common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason))
+			body := recorder.Body.String()
+			assert.NotContains(t, body, "SAFETY")
+			if tc.format == types.RelayFormatClaude {
+				assert.Equal(t, 1, strings.Count(body, "event: message_start"))
+				assert.Equal(t, 1, strings.Count(body, "event: message_delta"))
+				assert.Equal(t, 1, strings.Count(body, "event: message_stop"))
+				assert.Contains(t, body, `"stop_reason":"refusal"`)
+				assert.Contains(t, body, `"input_tokens":3`)
+				assert.Contains(t, body, `"cache_read_input_tokens":2`)
+				assert.NotContains(t, body, "[DONE]")
+			} else {
+				assert.Equal(t, 1, strings.Count(body, `"finish_reason":"content_filter"`))
+				assert.NotContains(t, body, `"finish_reason":"stop"`)
+				assert.Equal(t, 1, strings.Count(body, "data: [DONE]"))
+				assert.Contains(t, body, `"prompt_tokens":5`)
+				assert.Contains(t, body, `"completion_tokens":0`)
+				assert.Less(t, strings.Index(body, "content_filter"), strings.Index(body, "prompt_tokens"))
+			}
+		})
+	}
+}
+
+func TestGeminiBlockedPromptFollowedByErrorDoesNotCommitARefusal(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = previous })
+	const wire = `data: {"promptFeedback":{"blockReason":"SAFETY"}}
+
+data: {"error":{"code":503,"message":"private-error"}}
+
+data: [DONE]
+
+`
+	for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatClaude} {
+		t.Run(string(format), func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			info := &relaycommon.RelayInfo{IsStream: true, RelayFormat: format, DisablePing: true,
+				ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "gemini-4-neon"}}
+			_, apiErr := GeminiChatStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(wire))})
+			require.NotNil(t, apiErr)
+			assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+			assert.False(t, c.Writer.Written())
+			assert.Empty(t, recorder.Body.String())
+		})
+	}
+}
