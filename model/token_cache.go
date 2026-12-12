@@ -51,6 +51,16 @@ const tokenCacheSnapshotExpired = -1
 const tokenCacheEditRecoveryNeeded = -2
 const tokenCacheEditInProgress = -3
 
+// A group rename accepts a fresh snapshot immediately, but a reader
+// holding the old group list must not initialize it. Ordinary mutation fences
+// (value "1") still reject every snapshot. ARGV[1] is always the token ID.
+const tokenGroupFenceLua = `
+local function groupFence(group, auto)
+  return 'rename:' .. redis.sha1hex(ARGV[1] .. ':' .. #group .. ':' .. group .. auto)
+end
+local fence = redis.call('GET', KEYS[2])
+`
+
 // invalidateTokenCacheForMutation is called before a token metadata mutation
 // writes to the database: it raises the fence and drops the cached hash so no
 // reader can act on (or re-publish) the pre-mutation state.
@@ -201,8 +211,8 @@ redis.replicate_commands()
 local now = redis.call('TIME')
 local snapshot_age = tonumber(now[1]) * 1000000 + tonumber(now[2]) - tonumber(ARGV[24])
 if snapshot_age < 0 or snapshot_age >= tonumber(ARGV[25]) then return -1 end
-local fence = redis.call('GET', KEYS[2])
-if fence then
+` + tokenGroupFenceLua + `
+if fence and fence ~= groupFence(ARGV[12], ARGV[14]) then
   local since = tonumber(string.match(fence, '^edit:(%d+):') or '')
   if since then
     local age = (tonumber(now[1]) - since) * 1000000
@@ -271,8 +281,8 @@ func populateTokenCacheWithTaskBillingFences(token Token, fenceValues []string, 
 	if err != nil {
 		return false, err
 	}
-	const script = `
-if redis.call('EXISTS', KEYS[2]) == 1 then
+	const script = tokenGroupFenceLua + `
+if fence and fence ~= groupFence(ARGV[12], ARGV[14]) then
   return -1
 end
 if redis.call('SCARD', KEYS[3]) ~= tonumber(ARGV[18]) then

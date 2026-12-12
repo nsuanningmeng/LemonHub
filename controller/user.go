@@ -461,6 +461,8 @@ func GetAffCode(c *gin.Context) {
 	}
 	if user.AffCode == "" {
 		user.AffCode = common.GetRandomString(4)
+		// Omit the group from this update in case it was renamed after the read.
+		user.Group = ""
 		if err := user.Update(false); err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
@@ -1403,6 +1405,8 @@ func ManageUser(c *gin.Context) {
 		return
 	}
 
+	// Role and status changes must not restore a stale group from the initial read.
+	user.Group = ""
 	if req.Action == "demote" {
 		if err := model.DB.Transaction(func(tx *gorm.DB) error {
 			if err := user.UpdateWithTx(tx, false); err != nil {

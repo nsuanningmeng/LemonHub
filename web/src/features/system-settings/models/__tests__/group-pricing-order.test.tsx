@@ -27,6 +27,9 @@ test('adding consecutive groups prepends them without changing existing prices o
   const onChange = vi.fn()
   render(
     <GroupRatioVisualEditor
+      savedGroupNames={['default', 'vip']}
+      renameBlocked={false}
+      onRename={vi.fn()}
       groupRatio='{"default":1,"vip":0.8}'
       topupGroupRatio='{"vip":1.2}'
       userUsableGroups='{"default":"Standard","vip":"Premium"}'

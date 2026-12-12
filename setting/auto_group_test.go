@@ -8,6 +8,21 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestAutoGroupsPublishOnlyCompleteIndependentSnapshots(t *testing.T) {
+	original := AutoGroups2JsonString()
+	t.Cleanup(func() { require.NoError(t, UpdateAutoGroupsByJsonString(original)) })
+	require.NoError(t, UpdateAutoGroupsByJsonString(`["vip","default"]`))
+
+	snapshot := GetAutoGroups()
+	require.Len(t, snapshot, 2)
+	snapshot[0] = "other"
+	assert.True(t, ContainsAutoGroup("vip"))
+
+	require.Error(t, UpdateAutoGroupsByJsonString(`["new",3]`))
+	assert.Equal(t, []string{"vip", "default"}, GetAutoGroups())
+	assert.JSONEq(t, `["vip","default"]`, AutoGroups2JsonString())
+}
+
 func TestUpdateMaxTokenAutoGroupsAcceptsAnyPositiveInteger(t *testing.T) {
 	original := GetMaxTokenAutoGroups()
 	t.Cleanup(func() {

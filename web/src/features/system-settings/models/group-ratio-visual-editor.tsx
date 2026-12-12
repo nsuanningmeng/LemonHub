@@ -21,6 +21,7 @@ import {
   ChevronDown,
   GripVertical,
   Info,
+  Pencil,
   Plus,
   Trash2,
 } from 'lucide-react'
@@ -77,7 +78,13 @@ import {
 
 import { safeJsonParse } from '../utils/json-parser'
 
-type GroupRatioVisualEditorProps = {
+type GroupRenameProps = {
+  savedGroupNames: string[]
+  renameBlocked: boolean
+  onRename: (name: string) => void
+}
+
+type GroupRatioVisualEditorProps = GroupRenameProps & {
   groupRatio: string
   topupGroupRatio: string
   userUsableGroups: string
@@ -90,6 +97,7 @@ type GroupRatioVisualEditorProps = {
 
 type GroupPricingRow = {
   _id: string
+  persisted: boolean
   name: string
   ratio: string
   topupRatio: string
@@ -143,7 +151,8 @@ function parseNestedRatioMap(
 function buildGroupPricingRows(
   groupRatio: string,
   userUsableGroups: string,
-  topupGroupRatio: string
+  topupGroupRatio: string,
+  savedGroupNames: string[]
 ): GroupPricingRow[] {
   const ratioMap = parseRatioMap(groupRatio)
   const usableMap = parseUsableMap(userUsableGroups)
@@ -156,6 +165,7 @@ function buildGroupPricingRows(
 
   return [...names].map((name) => ({
     _id: createGroupPricingId(),
+    persisted: savedGroupNames.includes(name),
     name,
     ratio: String(normalizeRatio(ratioMap[name])),
     topupRatio: Object.hasOwn(topupMap, name) ? String(topupMap[name]) : '',
@@ -267,6 +277,9 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   autoGroups,
   maxTokenAutoGroupsField,
   groupSpecialUsableGroup,
+  savedGroupNames,
+  renameBlocked,
+  onRename,
   onChange,
 }: GroupRatioVisualEditorProps) {
   const { t } = useTranslation()
@@ -335,6 +348,10 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   return (
     <div className='space-y-4'>
       <GroupPricingTable
+        key={JSON.stringify(savedGroupNames)}
+        savedGroupNames={savedGroupNames}
+        renameBlocked={renameBlocked}
+        onRename={onRename}
         groupRatio={groupRatio}
         userUsableGroups={userUsableGroups}
         topupGroupRatio={topupGroupRatio}
@@ -426,7 +443,7 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
   )
 })
 
-type GroupPricingTableProps = {
+type GroupPricingTableProps = GroupRenameProps & {
   groupRatio: string
   userUsableGroups: string
   topupGroupRatio: string
@@ -440,10 +457,18 @@ function GroupPricingTable({
   topupGroupRatio,
   onChange,
   onShowDetail,
+  savedGroupNames,
+  renameBlocked,
+  onRename,
 }: GroupPricingTableProps) {
   const { t } = useTranslation()
   const [rows, setRows] = useState<GroupPricingRow[]>(() =>
-    buildGroupPricingRows(groupRatio, userUsableGroups, topupGroupRatio)
+    buildGroupPricingRows(
+      groupRatio,
+      userUsableGroups,
+      topupGroupRatio,
+      savedGroupNames
+    )
   )
 
   useEffect(() => {
@@ -459,10 +484,11 @@ function GroupPricingTable({
       return buildGroupPricingRows(
         groupRatio,
         userUsableGroups,
-        topupGroupRatio
+        topupGroupRatio,
+        savedGroupNames
       )
     })
-  }, [groupRatio, userUsableGroups, topupGroupRatio])
+  }, [groupRatio, userUsableGroups, topupGroupRatio, savedGroupNames])
 
   const emitRows = useCallback(
     (nextRows: GroupPricingRow[]) => {
@@ -478,7 +504,7 @@ function GroupPricingTable({
   const updateRow = useCallback(
     (
       id: string,
-      field: Exclude<keyof GroupPricingRow, '_id'>,
+      field: Exclude<keyof GroupPricingRow, '_id' | 'persisted'>,
       value: string | number | boolean
     ) => {
       emitRows(
@@ -499,6 +525,7 @@ function GroupPricingTable({
     emitRows([
       {
         _id: createGroupPricingId(),
+        persisted: false,
         name,
         ratio: '1',
         topupRatio: '',
@@ -514,6 +541,23 @@ function GroupPricingTable({
       emitRows(rows.filter((row) => row._id !== id))
     },
     [emitRows, rows]
+  )
+
+  // The rename endpoint requires an exact entry in GroupRatio. Secondary maps
+  // can independently contain a description or a top-up ratio for another name.
+  const renamableGroups = useMemo(
+    () =>
+      new Set(
+        Object.keys(parseRatioMap(groupRatio)).filter(
+          (name) =>
+            name &&
+            name === name.trim() &&
+            name !== 'default' &&
+            name !== 'auto' &&
+            !/^[+-]:|,/.test(name)
+        )
+      ),
+    [groupRatio]
   )
 
   const duplicateNames = useMemo(() => {
@@ -548,6 +592,11 @@ function GroupPricingTable({
       </CardHeader>
       <CardContent>
         <div className='space-y-3'>
+          {renameBlocked && renamableGroups.size > 0 && (
+            <p className='text-muted-foreground text-sm'>
+              {t('Save your group changes before renaming a group.')}
+            </p>
+          )}
           <StaticDataTable
             data={rows}
             getRowKey={(row) => row._id}
@@ -561,9 +610,12 @@ function GroupPricingTable({
                 cell: (row) => (
                   <Input
                     value={row.name}
-                    onChange={(event) =>
+                    aria-label={t('Group name')}
+                    readOnly={row.persisted}
+                    onChange={(event) => {
+                      if (row.persisted) return
                       updateRow(row._id, 'name', event.target.value)
-                    }
+                    }}
                     aria-invalid={duplicateNames.includes(row.name.trim())}
                   />
                 ),
@@ -643,6 +695,21 @@ function GroupPricingTable({
                 cellClassName: 'text-right',
                 cell: (row) => (
                   <div className='flex justify-end gap-1'>
+                    {row.persisted && renamableGroups.has(row.name) && (
+                      <Button
+                        type='button'
+                        variant='ghost'
+                        size='sm'
+                        onClick={() => onRename(row.name)}
+                        disabled={renameBlocked}
+                        aria-label={t('Rename group {{name}}', {
+                          name: row.name,
+                        })}
+                      >
+                        <Pencil />
+                        {t('Rename')}
+                      </Button>
+                    )}
                     <Button
                       variant='ghost'
                       size='sm'

@@ -388,12 +388,17 @@ export function RatioSettingsCard({
 
       for (const key of updates) {
         const apiKey = apiKeyMap[key] || key
-        await updateOption.mutateAsync({ key: apiKey, value: normalized[key] })
+        const result = await updateOption.mutateAsync({
+          key: apiKey,
+          value: normalized[key],
+        })
+        if (!result.success) return
       }
 
       groupNormalizedDefaults.current = normalized
+      groupForm.reset(values)
     },
-    [updateOption]
+    [groupForm, updateOption]
   )
 
   const handleResetRatios = useCallback(() => {

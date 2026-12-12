@@ -24,6 +24,10 @@ var channelsIDM map[int]*Channel                     // all channels include dis
 var channel2advancedCustomConfig map[int]*dto.AdvancedCustomConfig
 var channelSyncLock sync.RWMutex
 
+// Serialize full snapshots from the initial read through publication. A periodic
+// refresh started before a rename must not republish the old routing table.
+var channelRefreshMu sync.Mutex
+
 type channelCacheSnapshot struct {
 	groupModels map[string]map[string][]int
 	channels    map[int]*Channel
@@ -36,6 +40,8 @@ func InitChannelCache() error {
 }
 
 func InitChannelCacheWithContext(ctx context.Context) error {
+	channelRefreshMu.Lock()
+	defer channelRefreshMu.Unlock()
 	if !common.MemoryCacheEnabled {
 		InvalidatePricingCache()
 		return nil

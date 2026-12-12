@@ -397,6 +397,8 @@ func AddToken(c *gin.Context) {
 	if !validateTokenQuota(c, &token) {
 		return
 	}
+	tokenGroupWriteMu.RLock()
+	defer tokenGroupWriteMu.RUnlock()
 	if !validateTokenGroups(c, &token) {
 		return
 	}
@@ -477,6 +479,8 @@ func UpdateToken(c *gin.Context) {
 	if !validateTokenQuota(c, &token) {
 		return
 	}
+	tokenGroupWriteMu.RLock()
+	defer tokenGroupWriteMu.RUnlock()
 	var enablingGroup string
 	if statusOnly != "" {
 		if token.Status < common.TokenStatusEnabled || token.Status > common.TokenStatusExhausted {

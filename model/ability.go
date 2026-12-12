@@ -196,11 +196,11 @@ func filterAbilitiesByRequestPathAndModel(abilities []Ability, requestPath strin
 func (channel *Channel) AddAbilities(tx *gorm.DB) error {
 	models_ := strings.Split(channel.Models, ",")
 	groups_ := strings.Split(channel.Group, ",")
-	abilitySet := make(map[string]struct{})
+	abilitySet := make(map[[2]string]struct{})
 	abilities := make([]Ability, 0, len(models_))
 	for _, model := range models_ {
 		for _, group := range groups_ {
-			key := group + "|" + model
+			key := [2]string{group, model}
 			if _, exists := abilitySet[key]; exists {
 				continue
 			}
@@ -268,11 +268,11 @@ func (channel *Channel) UpdateAbilities(tx *gorm.DB) error {
 	// Then add new abilities
 	models_ := strings.Split(channel.Models, ",")
 	groups_ := strings.Split(channel.Group, ",")
-	abilitySet := make(map[string]struct{})
+	abilitySet := make(map[[2]string]struct{})
 	abilities := make([]Ability, 0, len(models_))
 	for _, model := range models_ {
 		for _, group := range groups_ {
-			key := group + "|" + model
+			key := [2]string{group, model}
 			if _, exists := abilitySet[key]; exists {
 				continue
 			}
@@ -342,6 +342,8 @@ func FixAbility() (int, int, error) {
 		return 0, 0, errors.New("已经有一个修复任务在运行中，请稍后再试")
 	}
 	defer fixLock.Unlock()
+	channelRefreshMu.Lock()
+	defer channelRefreshMu.Unlock()
 	var prepared *channelCacheSnapshot
 	var count int
 	err := DB.Transaction(func(tx *gorm.DB) error {

@@ -18,7 +18,7 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { Code2, Eye, HelpCircle } from 'lucide-react'
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
-import type { UseFormReturn } from 'react-hook-form'
+import { useFormState, useWatch, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -63,6 +63,7 @@ import { runSettingsAction } from '../lib/settings-action'
 import { safeJsonParse } from '../utils/json-parser'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import { GroupRatioVisualEditor } from './group-ratio-visual-editor'
+import { GroupRenameDialog } from './group-rename-dialog'
 import { GroupSpecialUsableRulesEditor } from './group-special-usable-editor'
 
 type GroupFormValues = {
@@ -74,6 +75,29 @@ type GroupFormValues = {
   MaxTokenAutoGroups: number
   DefaultUseAutoGroup: boolean
   GroupSpecialUsableGroup: string
+}
+
+function groupNamesFromMap(value?: string) {
+  const map = safeJsonParse<Record<string, unknown>>(value, {
+    fallback: {},
+    silent: true,
+  })
+  return Object.keys(map ?? {})
+}
+
+function pricingGroupNames(fields: Partial<GroupFormValues>) {
+  const primary = groupNamesFromMap(fields.GroupRatio)
+  const all = new Set([
+    ...primary,
+    ...groupNamesFromMap(fields.UserUsableGroups),
+    ...groupNamesFromMap(fields.TopupGroupRatio),
+  ])
+  return { primary, all: [...all] }
+}
+
+function replacesGroupNames(saved: string[], next: string[]) {
+  const combinedSize = new Set([...saved, ...next]).size
+  return combinedSize > saved.length && combinedSize > next.length
 }
 
 type GroupRatioFormProps = {
@@ -90,6 +114,10 @@ export const GroupRatioForm = memo(function GroupRatioForm({
   const { t } = useTranslation()
   const [editMode, setEditMode] = useState<'visual' | 'json'>('visual')
   const [guideOpen, setGuideOpen] = useState(false)
+  const [renameGroup, setRenameGroup] = useState<string | null>(null)
+  const { defaultValues, isDirty, isSubmitting } = useFormState({
+    control: form.control,
+  })
 
   const handleFieldChange = useCallback(
     (field: keyof GroupFormValues, value: string) => {
@@ -105,30 +133,44 @@ export const GroupRatioForm = memo(function GroupRatioForm({
     setEditMode((prev) => (prev === 'visual' ? 'json' : 'visual'))
   }, [])
 
-  const watchedGroupRatio = form.watch('GroupRatio')
-  const watchedUserUsableGroups = form.watch('UserUsableGroups')
-  const watchedTopupGroupRatio = form.watch('TopupGroupRatio')
-  const groupNames = useMemo(() => {
-    const ratioMap = safeJsonParse<Record<string, number>>(watchedGroupRatio, {
-      fallback: {},
-      silent: true,
-    })
-    const usableMap = safeJsonParse<Record<string, string>>(
-      watchedUserUsableGroups,
-      { fallback: {}, silent: true }
-    )
-    const topupMap = safeJsonParse<Record<string, number>>(
-      watchedTopupGroupRatio,
-      { fallback: {}, silent: true }
-    )
-    return [
-      ...new Set([
-        ...Object.keys(ratioMap),
-        ...Object.keys(usableMap),
-        ...Object.keys(topupMap),
-      ]),
-    ]
-  }, [watchedGroupRatio, watchedUserUsableGroups, watchedTopupGroupRatio])
+  const [
+    groupRatio,
+    topupGroupRatio,
+    userUsableGroups,
+    groupGroupRatio,
+    autoGroups,
+    specialGroups,
+  ] = useWatch({
+    control: form.control,
+    name: [
+      'GroupRatio',
+      'TopupGroupRatio',
+      'UserUsableGroups',
+      'GroupGroupRatio',
+      'AutoGroups',
+      'GroupSpecialUsableGroup',
+    ],
+  })
+  const savedNames = useMemo(
+    () => pricingGroupNames(defaultValues ?? {}),
+    [defaultValues]
+  )
+  const names = useMemo(
+    () =>
+      pricingGroupNames({
+        GroupRatio: groupRatio,
+        TopupGroupRatio: topupGroupRatio,
+        UserUsableGroups: userUsableGroups,
+      }),
+    [groupRatio, topupGroupRatio, userUsableGroups]
+  )
+  // A JSON key change may leave the old name in a secondary map.
+  const replacingNames =
+    replacesGroupNames(savedNames.all, names.all) ||
+    replacesGroupNames(savedNames.primary, names.primary)
+  const handleSave = form.handleSubmit(async (values) => {
+    if (!replacingNames) await onSave(values)
+  })
 
   return (
     <div className='space-y-6'>
@@ -154,13 +196,37 @@ export const GroupRatioForm = memo(function GroupRatioForm({
 
       <GroupPricingGuide open={guideOpen} onOpenChange={setGuideOpen} />
 
+      {renameGroup !== null && (
+        <GroupRenameDialog
+          currentName={renameGroup}
+          groupNames={savedNames.all}
+          onClose={() => setRenameGroup(null)}
+        />
+      )}
+      {(editMode === 'json' || replacingNames) && (
+        <p
+          role={replacingNames ? 'alert' : undefined}
+          className={
+            replacingNames
+              ? 'text-destructive text-sm'
+              : 'text-muted-foreground text-sm'
+          }
+        >
+          {t(
+            'To rename a group, switch to the visual editor and choose Rename. Save additions and deletions separately.'
+          )}
+        </p>
+      )}
+
       <Form {...form}>
         <SettingsPageActionsPortal>
           <Button
             type='button'
             size='sm'
-            onClick={() => runSettingsAction(form.handleSubmit(onSave))}
-            disabled={isSaving}
+            onClick={() => runSettingsAction(handleSave)}
+            disabled={
+              isSaving || isSubmitting || replacingNames || renameGroup !== null
+            }
           >
             {isSaving ? t('Saving...') : t('Save group ratios')}
           </Button>
@@ -168,11 +234,14 @@ export const GroupRatioForm = memo(function GroupRatioForm({
         {editMode === 'visual' ? (
           <div className='space-y-6'>
             <GroupRatioVisualEditor
-              groupRatio={form.watch('GroupRatio')}
-              topupGroupRatio={form.watch('TopupGroupRatio')}
-              userUsableGroups={form.watch('UserUsableGroups')}
-              groupGroupRatio={form.watch('GroupGroupRatio')}
-              autoGroups={form.watch('AutoGroups')}
+              savedGroupNames={savedNames.all}
+              renameBlocked={isSaving || isSubmitting || isDirty}
+              onRename={setRenameGroup}
+              groupRatio={groupRatio}
+              topupGroupRatio={topupGroupRatio}
+              userUsableGroups={userUsableGroups}
+              groupGroupRatio={groupGroupRatio}
+              autoGroups={autoGroups}
               maxTokenAutoGroupsField={
                 <FormField
                   control={form.control}
@@ -201,15 +270,15 @@ export const GroupRatioForm = memo(function GroupRatioForm({
                   )}
                 />
               }
-              groupSpecialUsableGroup={form.watch('GroupSpecialUsableGroup')}
+              groupSpecialUsableGroup={specialGroups}
               onChange={(field, value) =>
                 handleFieldChange(field as keyof GroupFormValues, value)
               }
             />
 
             <GroupSpecialUsableRulesEditor
-              value={form.watch('GroupSpecialUsableGroup')}
-              groupOptions={groupNames}
+              value={specialGroups}
+              groupOptions={names.all}
               onChange={(value) =>
                 handleFieldChange('GroupSpecialUsableGroup', value)
               }
@@ -239,7 +308,7 @@ export const GroupRatioForm = memo(function GroupRatioForm({
             />
           </div>
         ) : (
-          <SettingsForm onSubmit={form.handleSubmit(onSave)}>
+          <SettingsForm onSubmit={handleSave}>
             <FormField
               control={form.control}
               name='GroupRatio'

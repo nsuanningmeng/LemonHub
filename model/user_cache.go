@@ -8,6 +8,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
 	"github.com/gin-gonic/gin"
 )
@@ -208,6 +209,20 @@ func cacheGetUserBase(userId int) (*UserBase, error) {
 	}
 	if floor > userCache.AuthVersion {
 		return nil, ErrUserAuthCachePending
+	}
+	// A delayed metadata write may still carry a pre-rename group at the
+	// same auth version. Repair just that field, preserving live Redis quota.
+	if userCache.Group != "" && !ratio_setting.ContainsGroupRatio(userCache.Group) {
+		var current User
+		if err := DB.Select("id", commonGroupCol).First(&current, userId).Error; err != nil {
+			return nil, err
+		}
+		if current.Group != userCache.Group {
+			userCache.Group = current.Group
+			if err := RefreshUserGroupCache(userId); err != nil {
+				common.SysError("failed to refresh stale user group")
+			}
+		}
 	}
 	return &userCache, nil
 }

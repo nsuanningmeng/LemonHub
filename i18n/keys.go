@@ -234,9 +234,17 @@ const (
 
 // Group related messages
 const (
-	MsgGroupNameTypeEmpty = "group.name_type_empty"
-	MsgGroupNameExists    = "group.name_exists"
-	MsgGroupIdMissing     = "group.id_missing"
+	MsgGroupNameTypeEmpty  = "group.name_type_empty"
+	MsgGroupNameExists     = "group.name_exists"
+	MsgGroupIdMissing      = "group.id_missing"
+	MsgGroupRenameInvalid  = "group.rename_invalid"
+	MsgGroupRenameMissing  = "group.rename_missing"
+	MsgGroupRenameConflict = "group.rename_conflict"
+	MsgGroupRenameTooLong  = "group.rename_too_long"
+	MsgGroupRenameInUse    = "group.rename_in_use"
+	MsgGroupRenamePending  = "group.rename_pending"
+	MsgGroupRenameCache    = "group.rename_cache"
+	MsgGroupRenameFailed   = "group.rename_failed"
 )
 
 // Checkin related messages

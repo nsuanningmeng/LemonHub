@@ -52,6 +52,17 @@ export async function updateSystemOption(request: UpdateOptionRequest) {
   return res.data
 }
 
+export async function renameGroup(request: {
+  old_name: string
+  new_name: string
+}) {
+  const res = await api.post<UpdateOptionResponse>(
+    '/api/option/rename_group',
+    request
+  )
+  return res.data
+}
+
 export async function confirmPaymentCompliance() {
   const res = await api.post<ConfirmPaymentComplianceResponse>(
     '/api/option/payment_compliance',

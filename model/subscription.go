@@ -1271,13 +1271,16 @@ func AdminBindSubscription(userId int, planId int, sourceNote string) (string, e
 	if userId <= 0 || planId <= 0 {
 		return "", errors.New("invalid userId or planId")
 	}
-	plan, err := GetSubscriptionPlanById(planId)
-	if err != nil {
-		return "", err
-	}
+	var plan SubscriptionPlan
 	groupChanged := false
-	err = DB.Transaction(func(tx *gorm.DB) error {
-		subscription, err := adminBindSubscriptionTx(tx, userId, plan)
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		// Lock the plan before the user, as in checkout. A cached plan can
+		// still grant the previous group during a concurrent rename.
+		if err := lockForUpdate(tx).Where("id = ?", planId).First(&plan).Error; err != nil {
+			return err
+		}
+		plan.NormalizeDefaults()
+		subscription, err := adminBindSubscriptionTx(tx, userId, &plan)
 		if err == nil {
 			groupChanged = subscription.PrevUserGroup != ""
 		}

@@ -1,9 +1,12 @@
 package controller
 
 import (
-	"github.com/QuantumNous/new-api/common"
+	"errors"
 	"net/http"
+	"sync"
 
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
@@ -65,4 +68,45 @@ func GetUserGroups(c *gin.Context) {
 		"message": "",
 		"data":    usableGroups,
 	})
+}
+
+// Token edits validate groups before saving them. A concurrent rename must
+// either see the saved key or let it validate against the new group settings.
+var tokenGroupWriteMu sync.RWMutex
+
+func RenameGroup(c *gin.Context) {
+	var request struct {
+		OldName string `json:"old_name"`
+		NewName string `json:"new_name"`
+	}
+	if err := common.DecodeJson(c.Request.Body, &request); err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	tokenGroupWriteMu.Lock()
+	defer tokenGroupWriteMu.Unlock()
+	err := model.RenameGroup(request.OldName, request.NewName)
+	switch {
+	case err == nil:
+		common.ApiSuccess(c, nil)
+	case errors.Is(err, model.ErrInvalidGroupName):
+		common.ApiErrorI18n(c, i18n.MsgGroupRenameInvalid)
+	case errors.Is(err, model.ErrGroupNotFound):
+		common.ApiErrorI18n(c, i18n.MsgGroupRenameMissing)
+	case errors.Is(err, model.ErrGroupNameConflict):
+		common.ApiErrorI18n(c, i18n.MsgGroupRenameConflict)
+	case errors.Is(err, model.ErrGroupListTooLong):
+		common.ApiErrorI18n(c, i18n.MsgGroupRenameTooLong)
+	case errors.Is(err, model.ErrGroupInUse):
+		common.ApiErrorI18n(c, i18n.MsgGroupRenameInUse)
+	case errors.Is(err, model.ErrGroupPendingOrder):
+		common.ApiErrorI18n(c, i18n.MsgGroupRenamePending)
+	case errors.Is(err, model.ErrGroupCacheRefresh):
+		common.SysError("group rename committed with cache refresh errors")
+		common.ApiSuccessI18n(c, i18n.MsgGroupRenameCache, nil)
+	default:
+		// Driver errors may include sensitive option values and token data.
+		common.SysError("group rename transaction failed")
+		common.ApiErrorI18n(c, i18n.MsgGroupRenameFailed)
+	}
 }
