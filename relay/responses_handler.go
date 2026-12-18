@@ -21,7 +21,11 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
+func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	return responsesHelper(c, info, nil)
+}
+
+func responsesHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapabilityRequest) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.SupportsResponsesCompact(info.ChannelType, info.ApiType) {
@@ -123,8 +127,10 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 			}
 		}
 
-		logger.LogDebug(c, "requestBody: %s", jsonData)
-		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
+		if probe == nil {
+			logger.LogDebug(c, "requestBody: %s", jsonData)
+		}
+		body, closer, err := info.NewObservedJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
@@ -134,6 +140,9 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *
 	}
 
 	var httpResp *http.Response
+	if probe != nil {
+		return probe.capture(adaptor, requestBody)
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {

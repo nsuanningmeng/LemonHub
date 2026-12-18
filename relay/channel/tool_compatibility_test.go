@@ -203,6 +203,11 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 			relaycommon.AppendRequestConversionFromRequest(info, &chat)
 			wire, err := relaycommon.ApplyParamOverrideWithRelayInfo([]byte(request), info)
 			require.NoError(t, err)
+			// A prompt rewrite supersedes the native request captured before
+			// dispatch. Unchanged traffic retains its original observation.
+			discarded := false
+			info.CapabilityInput = new(int)
+			info.CapabilityWire = func(data []byte) { discarded = data == nil }
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -228,6 +233,8 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 			assert.EqualValues(t, 1, calls.Load())
+			assert.Equal(t, tc.disabled, discarded)
+			assert.Equal(t, tc.disabled, info.CapabilityInput == nil)
 			if tc.disabled {
 				require.NotNil(t, info.ToolCompatibility)
 				assert.NotNil(t, info.ToolCompatibility.Allowed)

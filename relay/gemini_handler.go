@@ -53,7 +53,11 @@ func trimModelThinking(modelName string) string {
 	return modelName
 }
 
-func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *types.NewAPIError) {
+func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
+	return geminiHelper(c, info, nil)
+}
+
+func geminiHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapabilityRequest) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
 	geminiReq, ok := info.Request.(*dto.GeminiChatRequest)
@@ -170,9 +174,11 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 			}
 		}
 
-		logger.LogDebug(c, "Gemini request body: %s", jsonData)
+		if probe == nil {
+			logger.LogDebug(c, "Gemini request body: %s", jsonData)
+		}
 
-		body, closer, err := relaycommon.NewOutboundJSONBody(jsonData)
+		body, closer, err := info.NewObservedJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
@@ -181,6 +187,9 @@ func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) (newAPIError *typ
 		requestBody = body
 	}
 
+	if probe != nil {
+		return probe.capture(adaptor, requestBody)
+	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		logger.LogError(c, "Do gemini request failed: "+err.Error())

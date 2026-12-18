@@ -412,6 +412,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 			CompletionTokens: completionTokens,
 			TotalTokens:      info.GetEstimatePromptTokens() + completionTokens,
 		}
+		if info.CapabilityInput != nil {
+			*info.CapabilityInput = -1
+		}
 		usageModified = true
 	}
 

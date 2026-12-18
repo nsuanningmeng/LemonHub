@@ -248,6 +248,16 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			}
 			break
 		}
+		channel, profile, policyErr := checkCapabilityAttempt(c, relayInfo, channel)
+		if policyErr != nil {
+			newAPIError = policyErr
+			if relayInfo.LastError != nil {
+				// An ineligible fallback must not mask the previous upstream
+				// failure or discard that channel's user-facing error override.
+				newAPIError = relayInfo.LastError
+			}
+			break
+		}
 		addUsedChannel(c, channel.Id)
 		if relayInfo.RetryIndex > 0 {
 			riskgate.Retry(c)
@@ -284,17 +294,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.StreamStatus = nil
 		relayInfo.ResetStreamOutcome()
 		relayInfo.ResetConversionDiagnostics()
-		switch relayFormat {
-		case types.RelayFormatOpenAIRealtime:
-			newAPIError = relay.WssHelper(c, relayInfo)
-		case types.RelayFormatClaude:
-			newAPIError = relay.ClaudeHelper(c, relayInfo)
-		case types.RelayFormatGemini:
-			newAPIError = geminiRelayHandler(c, relayInfo)
-		default:
-			newAPIError = relayHandler(c, relayInfo)
-		}
-
+		newAPIError = relayAttempt(c, relayInfo, relayFormat, profile)
 		if riskgate.Rejected(c) {
 			newAPIError = nil
 			if relayInfo.Billing != nil {
@@ -374,6 +374,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
 			break
 		}
+		if profile != nil {
+			// Re-evaluate the original conversation on the next channel, even
+			// when this attempt trimmed history or added a reminder.
+			relayInfo.Request, relayInfo.CapabilityInput = request, nil
+			relayInfo.SetEstimatePromptTokens(tokens)
+		}
 	}
 
 	useChannel := c.GetStringSlice("use_channel")
@@ -391,6 +397,31 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			perfmetrics.Record(sample)
 		})
 	}
+}
+
+func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.RelayFormat, profile *model.ChannelCapability) *types.NewAPIError {
+	var capture *capabilityResponse
+	if profile != nil && profile.BehaviorMode != "off" && info.CapabilityInput != nil {
+		capture = startCapabilityCapture(c, info, profile)
+		if capture != nil {
+			defer capture.release(c, info)
+		}
+	}
+	var err *types.NewAPIError
+	switch format {
+	case types.RelayFormatOpenAIRealtime:
+		err = relay.WssHelper(c, info)
+	case types.RelayFormatClaude:
+		err = relay.ClaudeHelper(c, info)
+	case types.RelayFormatGemini:
+		err = geminiRelayHandler(c, info)
+	default:
+		err = relayHandler(c, info)
+	}
+	if profile != nil && !riskgate.Rejected(c) {
+		observeCapabilityAttempt(c, info, profile, err, capture)
+	}
+	return err
 }
 
 var upgrader = websocket.Upgrader{

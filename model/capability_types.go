@@ -1,0 +1,87 @@
+package model
+
+// CapabilitySettings governs only registered profiles. Zero budgets prohibit probes.
+type CapabilitySettings struct {
+	ID                 int   `json:"-" gorm:"primaryKey;autoIncrement:false"`
+	Enabled            bool  `json:"enabled"`
+	ProbesEnabled      bool  `json:"probes_enabled"`
+	DailyTokens        int64 `json:"daily_tokens"`
+	ChannelDailyTokens int64 `json:"channel_daily_tokens"`
+	CooldownHours      int   `json:"cooldown_hours"`
+	AnomalyThreshold   int   `json:"anomaly_threshold"`
+}
+
+type ChannelCapability struct {
+	ID               int    `json:"id" gorm:"primaryKey"`
+	Identity         string `json:"-" gorm:"column:identity_hash;size:64;uniqueIndex"`
+	ChannelID        int    `json:"channel_id" gorm:"index"`
+	ChannelName      string `json:"channel_name" gorm:"-"`
+	Model            string `json:"model" gorm:"size:255"`
+	UpstreamModel    string `json:"upstream_model" gorm:"size:255"`
+	Protocol         string `json:"protocol" gorm:"size:16"`
+	KeyFingerprint   string `json:"key_fingerprint" gorm:"size:32"`
+	RouteHash        string `json:"-" gorm:"size:64"`
+	ConfigVersion    int64  `json:"config_version"`
+	Strategy         string `json:"strategy" gorm:"size:16"`
+	ContextLimit     int    `json:"context_limit"`
+	ReserveTokens    int    `json:"reserve_tokens"`
+	ReinforceAt      int    `json:"reinforce_at"`
+	Reminder         string `json:"reminder" gorm:"type:text"`
+	ProbeTarget      int    `json:"probe_target"`
+	AutoProbe        bool   `json:"auto_probe"`
+	InitialProbeMode string `json:"initial_probe_mode" gorm:"size:16"`
+	Locked           bool   `json:"locked"`
+
+	// Empty mode on migrated profiles is equivalent to automatic local checks.
+	BehaviorMode      string `json:"behavior_mode" gorm:"size:12"`
+	RequireJSON       bool   `json:"require_json"`
+	RequiredText      string `json:"required_text" gorm:"size:128"`
+	ForbiddenText     string `json:"forbidden_text" gorm:"size:128"`
+	ReplyLanguage     string `json:"reply_language" gorm:"size:8"`
+	RequiredTool      string `json:"required_tool" gorm:"size:64"`
+	BehaviorRetest    bool   `json:"behavior_retest"`
+	BehaviorData      string `json:"-" gorm:"type:text"`
+	BehaviorTarget    int    `json:"-"`
+	BehaviorKey       string `json:"-" gorm:"size:24"`
+	BehaviorPendingAt int64  `json:"-"`
+
+	State             string `json:"state" gorm:"size:32"`
+	VerifiedTokens    int    `json:"verified_tokens"`
+	FailedTokens      int    `json:"failed_tokens"`
+	InstructionTokens int    `json:"instruction_tokens"`
+	ObservedTokens    int    `json:"observed_tokens"`
+	Samples           int64  `json:"samples"`
+	Anomalies         int64  `json:"anomalies"`
+	UnknownSamples    int64  `json:"unknown_samples"`
+	Consecutive       int    `json:"consecutive"`
+	LastObservedAt    int64  `json:"last_observed_at"`
+	LastProbeAt       int64  `json:"last_probe_at"`
+	RunningUntil      int64  `json:"running_until"`
+	RunningProbeID    int    `json:"-"`
+	ProbeCount        int64  `json:"probe_count"`
+	ProbeTokens       int64  `json:"probe_tokens"`
+	LastResult        string `json:"last_result" gorm:"size:32"`
+	LastActor         string `json:"-" gorm:"size:32"`
+	LastAnomalyAt     int64  `json:"-"`
+	SuspectTokens     int    `json:"-"`
+}
+
+// CapabilityProbe stores only test metadata. It never contains user input or credentials.
+type CapabilityProbe struct {
+	ID             int    `json:"id" gorm:"primaryKey"`
+	ProfileID      int    `json:"profile_id" gorm:"index"`
+	Identity       string `json:"-" gorm:"column:identity_hash;size:64;index"`
+	ChannelID      int    `json:"channel_id"`
+	ConfigVersion  int64  `json:"-"`
+	Reason         string `json:"reason" gorm:"size:24"`
+	Result         string `json:"result" gorm:"size:32"`
+	Target         int    `json:"target"`
+	ReservedTokens int    `json:"reserved_tokens"`
+	Tokens         int    `json:"tokens"`
+	StartedAt      int64  `json:"started_at" gorm:"index"`
+	FinishedAt     int64  `json:"finished_at"`
+	Instruction    bool   `json:"instruction"`
+	Head           bool   `json:"head"`
+	Middle         bool   `json:"middle"`
+	Tail           bool   `json:"tail"`
+}

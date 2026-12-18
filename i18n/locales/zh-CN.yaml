@@ -339,3 +339,10 @@ channel.notify_enabled_subject: "通道「{{.Name}}」（#{{.Id}}）已被启用
 channel.notify_enabled_content: "通道「{{.Name}}」（#{{.Id}}）已被启用"
 channel.test_completed_subject: "通道测试完成"
 channel.test_completed_content: "所有通道测试已完成"
+
+capability.budget: "全站或渠道今日剩余的 Token 预算不足以完成本次探测。"
+capability.busy: "已有能力探测在运行，请稍后再试。"
+capability.cooldown: "探测仍在冷却期，请稍后再试。"
+capability.locked: "请先解除档案锁定，再发起探测。"
+capability.changed: "渠道或档案已变更，请刷新并核对配置。"
+capability.unsupported: "无法安全探测该渠道，请检查渠道状态、接口协议、参数覆盖和输出上限。"

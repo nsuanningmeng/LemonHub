@@ -46,14 +46,17 @@ func (channelTestHandler) Interval() time.Duration {
 
 func (channelTestHandler) NewPayload() any { return nil }
 
+type capabilityHealthPermission struct{}
+
 // channelTestTaskPayload controls one channel_test run. A nil/empty payload is a
 // scheduled run, which uses the configured monitor ChannelTestMode and does not
 // notify. A manual "test all channels" trigger sets Mode=scheduled_all and
 // Notify=true to reproduce the legacy manual behavior (test every channel and
 // notify root on completion).
 type channelTestTaskPayload struct {
-	Mode   string `json:"mode,omitempty"`
-	Notify bool   `json:"notify,omitempty"`
+	AllowCapabilityProbe bool   `json:"allow_capability_probe,omitempty"`
+	Mode                 string `json:"mode,omitempty"`
+	Notify               bool   `json:"notify,omitempty"`
 }
 
 func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
@@ -61,6 +64,11 @@ func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runne
 	if err := task.DecodePayload(&payload); err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)
 		return
+	}
+	// Empty payloads are scheduled checks. Manual batches carry the initiator's
+	// explicit authorization and older manual jobs default to no paid work.
+	if payload.Mode == "" && !payload.Notify || payload.AllowCapabilityProbe {
+		ctx = context.WithValue(ctx, capabilityHealthPermission{}, true)
 	}
 	summary, err := runChannelTestTask(ctx, payload.Mode, payload.Notify, service.NewSystemTaskProgressReporter(task, runnerID))
 	if err != nil {

@@ -29,3 +29,14 @@ func NewOutboundJSONBody(data []byte) (body common.ReplayableBody, closer io.Clo
 	}
 	return common.NewReplayableBodyReader(storage), storage, nil
 }
+
+// NewObservedJSONBody lets an enabled capability policy examine the same
+// bytes sent to the adapter, after mapping, conversion and parameter overrides.
+// Pass an immutable, unpooled buffer. Analysis can retain it after Close,
+// including when outbound storage has already copied the payload to disk.
+func (info *RelayInfo) NewObservedJSONBody(data []byte) (common.ReplayableBody, io.Closer, error) {
+	if info.CapabilityWire != nil {
+		info.CapabilityWire(data)
+	}
+	return NewOutboundJSONBody(data)
+}

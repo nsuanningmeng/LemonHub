@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQueryClient } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { getRouteApi, Link } from '@tanstack/react-router'
 import {
   Plus,
   MoreHorizontal,
@@ -29,6 +29,7 @@ import {
   ListChecks,
   RefreshCw,
   ArrowUpFromLine,
+  ShieldCheck,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -156,6 +157,20 @@ export function ChannelsPrimaryButtons() {
             })
           }}
         />
+
+        {canEditSensitive && (
+          <Button
+            variant='outline'
+            render={<Link to='/channels/capabilities' />}
+            aria-label={t('Channel capabilities')}
+            title={t('Channel capabilities')}
+          >
+            <ShieldCheck aria-hidden />
+            <span className='hidden xl:inline'>
+              {t('Channel capabilities')}
+            </span>
+          </Button>
+        )}
 
         {/* Create Channel */}
         <Tooltip>

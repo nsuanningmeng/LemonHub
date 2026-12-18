@@ -186,6 +186,12 @@ type RelayInfo struct {
 	BillingRequestInput   *billingexpr.RequestInput
 
 	Request dto.Request
+	// Non-nil only for an observed channel attempt. Negative means locally estimated.
+	CapabilityInput *int
+	// Attempt-local observer of the final immutable payload. The observer may
+	// read it after the attempt ends. Callers must never mutate or pool it.
+	// Passing nil discards a sample superseded by a later prompt rewrite.
+	CapabilityWire func([]byte) `json:"-"`
 
 	// RequestConversionChain records request format conversions in order, e.g.
 	// ["openai", "openai_responses"] or ["openai", "claude"].

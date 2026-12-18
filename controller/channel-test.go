@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/service/authz"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
@@ -944,12 +945,14 @@ func TestChannel(c *gin.Context) {
 		requestCtx = c.Request.Context()
 	}
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
+	var eligibleForProbe bool
 	milliseconds := (time.Since(tik) - result.toolCheckOverhead).Milliseconds()
 	if channel.Status == common.ChannelStatusEnabled && requestCtx.Err() == nil && (result.localErr == nil || result.newAPIError != nil) {
 		currentChannel, err := model.GetChannelById(channel.Id, false)
 		if err != nil {
 			common.SysError(fmt.Sprintf("failed to refresh channel #%d for test metrics: %v", channel.Id, err))
 		} else {
+			eligibleForProbe = currentChannel.Status == common.ChannelStatusEnabled
 			for _, sample := range buildChannelTestPerfSamples(currentChannel, result, milliseconds, result.newAPIError) {
 				perfmetrics.Record(sample)
 			}
@@ -983,6 +986,9 @@ func TestChannel(c *gin.Context) {
 		"message": "",
 		"time":    consumedTime,
 	})
+	if policies := capabilityRuntime.snapshot.Load(); eligibleForProbe && policies != nil && policies.health[channel.Id] != nil && authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		offerCapabilityHealthCheck(requestCtx, channel.Id)
+	}
 }
 
 // channelTestSummary records the outcome of one channel test cycle so the
@@ -1131,6 +1137,9 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	}
 
 	channel.UpdateResponseTime(milliseconds)
+	if isChannelEnabled && currentChannel.Status == common.ChannelStatusEnabled && result.localErr == nil && newAPIError == nil && ctx.Value(capabilityHealthPermission{}) == true {
+		offerCapabilityHealthCheck(ctx, channel.Id)
+	}
 	return summary
 }
 
@@ -1345,8 +1354,9 @@ func selectChannelsForAutomaticTest(channels []*model.Channel, mode string) []*m
 // rejected so the caller does not mistake a scheduled run for this manual one.
 func TestAllChannels(c *gin.Context) {
 	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeChannelTest, channelTestTaskPayload{
-		Mode:   operation_setting.ChannelTestModeScheduledAll,
-		Notify: true,
+		Mode:                 operation_setting.ChannelTestModeScheduledAll,
+		Notify:               true,
+		AllowCapabilityProbe: authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite),
 	})
 	if err != nil {
 		common.ApiError(c, err)

@@ -53,3 +53,12 @@ func TestChannelPriorityRoutePermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodGet, "/priority/order", authz.ChannelRead, controller.GetChannelPriorityOrder)
 	assertChannelRoutePermission(t, http.MethodPost, "/priority/reorder", authz.ChannelWrite, controller.ReorderChannelPriority)
 }
+
+func TestChannelCapabilityRoutePermissions(t *testing.T) {
+	assertChannelRoutePermission(t, http.MethodGet, "/capabilities", authz.ChannelSensitiveWrite, controller.ListChannelCapabilities)
+	assertChannelRoutePermission(t, http.MethodPut, "/capabilities/settings", authz.ChannelSensitiveWrite, controller.SaveCapabilitySettings)
+	assertChannelRoutePermission(t, http.MethodPost, "/capabilities", authz.ChannelSensitiveWrite, controller.CreateChannelCapability)
+	assertChannelRoutePermission(t, http.MethodPut, "/capabilities/:id", authz.ChannelSensitiveWrite, controller.UpdateChannelCapability)
+	assertChannelRoutePermission(t, http.MethodPost, "/capabilities/:id/probe", authz.ChannelSensitiveWrite, controller.ProbeChannelCapability)
+	assertChannelRoutePermission(t, http.MethodDelete, "/capabilities/:id", authz.ChannelSensitiveWrite, controller.DeleteChannelCapability)
+}

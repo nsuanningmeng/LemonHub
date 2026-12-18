@@ -1,0 +1,425 @@
+package model
+
+import (
+	"context"
+	"errors"
+
+	"github.com/QuantumNous/new-api/common"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+var (
+	ErrCapabilityDisabled  = errors.New("capability probes disabled")
+	ErrCapabilityLocked    = errors.New("capability profile locked")
+	ErrCapabilityChanged   = errors.New("capability profile changed")
+	ErrCapabilityRunning   = errors.New("capability probe already running")
+	ErrCapabilityCooldown  = errors.New("capability probe cooling down")
+	ErrCapabilityBudget    = errors.New("capability probe budget exhausted")
+	ErrCapabilityDuplicate = errors.New("capability profile already exists")
+)
+
+func DefaultCapabilitySettings() CapabilitySettings {
+	return CapabilitySettings{ID: 1, Enabled: true, CooldownHours: 24, AnomalyThreshold: 3}
+}
+
+func GetCapabilitySettings() (CapabilitySettings, error) {
+	return GetCapabilitySettingsContext(context.Background())
+}
+
+func GetCapabilitySettingsContext(ctx context.Context) (CapabilitySettings, error) {
+	if err := ctx.Err(); err != nil {
+		return CapabilitySettings{}, err
+	}
+	var settings CapabilitySettings
+	res := DB.WithContext(ctx).Limit(1).Find(&settings, 1)
+	if res.Error != nil {
+		return CapabilitySettings{}, res.Error
+	}
+	if res.RowsAffected == 0 {
+		return DefaultCapabilitySettings(), nil
+	}
+	return settings, nil
+}
+
+func SaveCapabilitySettings(settings CapabilitySettings) error {
+	settings.ID = 1
+	return DB.Clauses(clause.OnConflict{UpdateAll: true}).Create(&settings).Error
+}
+
+// CapabilityHistories reads only the current page of private learner data.
+// The version protects against applying old evidence to a newly edited rule.
+func CapabilityHistories(ctx context.Context, ids []int) (map[int]ChannelCapability, error) {
+	var rows []ChannelCapability
+	err := DB.WithContext(ctx).Select("id", "config_version", "behavior_data").Where("id IN ?", ids).Find(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[int]ChannelCapability, len(rows))
+	for _, row := range rows {
+		out[row.ID] = row
+	}
+	return out, nil
+}
+
+// ListCapabilityPolicies deliberately excludes the private history at the SQL
+// boundary. Refreshing relay policies must not materialize every learner blob.
+func ListCapabilityPolicies(ctx context.Context) ([]ChannelCapability, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	var profiles []ChannelCapability
+	err := DB.WithContext(ctx).Omit("behavior_data").Order("id DESC").Find(&profiles).Error
+	return profiles, err
+}
+
+// CapabilityPolicyChannels fetches a batch of complete upstream configurations.
+// Keys and overrides are required for route checks and must stay server-side.
+func CapabilityPolicyChannels(ctx context.Context, ids []int) ([]*Channel, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return nil, nil
+	}
+	var channels []*Channel
+	err := DB.WithContext(ctx).Where("id IN ?", ids).Find(&channels).Error
+	return channels, err
+}
+
+func GetCapability(id int) (ChannelCapability, error) {
+	return GetCapabilityContext(context.Background(), id)
+}
+
+func GetCapabilityContext(ctx context.Context, id int) (ChannelCapability, error) {
+	if err := ctx.Err(); err != nil {
+		return ChannelCapability{}, err
+	}
+	var profile ChannelCapability
+	err := DB.WithContext(ctx).First(&profile, id).Error
+	return profile, err
+}
+
+func CreateCapability(profile *ChannelCapability) error {
+	res := DB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "identity_hash"}},
+		DoNothing: true,
+	}).Create(profile)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 || profile.ID == 0 {
+		return ErrCapabilityDuplicate
+	}
+	return nil
+}
+
+// SQLite deferred transactions can fail immediately on a read-to-write lock
+// upgrade. Acquire the write lock before the first read so competing connections
+// wait under the driver's busy timeout. Other engines use row locks below.
+func capabilityWrite(ctx context.Context, id int, write func(*gorm.DB) error) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			if err := tx.Model(&ChannelCapability{}).Where("id = ?", id).
+				UpdateColumn("config_version", gorm.Expr("config_version")).Error; err != nil {
+				return err
+			}
+		}
+		return write(tx)
+	})
+}
+
+// Avoid retransmitting large unchanged TEXT fields on token observations and
+// probe completion. Deliberately clearing either value must still persist.
+func persistCapabilityChanges(tx *gorm.DB, before, profile *ChannelCapability) error {
+	if *before == *profile {
+		return nil
+	}
+	omit := []string{"id", "identity_hash", "last_probe_at"}
+	if before.BehaviorData == profile.BehaviorData {
+		omit = append(omit, "behavior_data")
+	}
+	if before.Reminder == profile.Reminder {
+		omit = append(omit, "reminder")
+	}
+	return tx.Model(&ChannelCapability{}).Where("id = ?", before.ID).Select("*").Omit(omit...).Updates(profile).Error
+}
+
+// UpdateCapability serializes passive observations, configuration edits and
+// probe completion. Only Reserve/Finish manage the lease and its timestamp.
+func UpdateCapability(id int, edit func(*ChannelCapability) error) error {
+	return UpdateCapabilityContext(context.Background(), id, edit)
+}
+
+func UpdateCapabilityContext(ctx context.Context, id int, edit func(*ChannelCapability) error) error {
+	return capabilityWrite(ctx, id, func(tx *gorm.DB) error {
+		var profile ChannelCapability
+		if err := lockForUpdate(tx).First(&profile, id).Error; err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		before := profile
+		if err := edit(&profile); err != nil {
+			return err
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		profile.RunningUntil, profile.RunningProbeID = before.RunningUntil, before.RunningProbeID
+		return persistCapabilityChanges(tx, &before, &profile)
+	})
+}
+
+func DeleteCapability(id int) error {
+	return capabilityWrite(context.Background(), id, func(tx *gorm.DB) error {
+		var profile ChannelCapability
+		if err := lockForUpdate(tx).Select("id", "running_until").First(&profile, id).Error; err != nil {
+			return err
+		}
+		if profile.RunningUntil > GetDBTimestampTx(tx) {
+			return ErrCapabilityRunning
+		}
+		// Probe rows are independent of profile lifetime. Deleting a profile must
+		// never reset today's spend or authorize another run during cooldown.
+		return tx.Delete(&profile).Error
+	})
+}
+
+// A crash, timeout or missing usage leaves the full reservation in the ledger.
+// A completed probe with known usage is charged for the actual tokens instead.
+const capabilityCharge = "CASE WHEN tokens > 0 THEN tokens ELSE reserved_tokens END"
+
+func capabilityUsageToday(tx *gorm.DB, now int64) (int64, map[int]int64, error) {
+	var rows []struct {
+		ChannelID  int
+		UsedTokens int64
+	}
+	utcMidnight := now - now%86400
+	err := tx.Model(&CapabilityProbe{}).Where("started_at >= ?", utcMidnight).
+		Select("channel_id, SUM(" + capabilityCharge + ") AS used_tokens").
+		Group("channel_id").Scan(&rows).Error
+	if err != nil {
+		return 0, nil, err
+	}
+	byChannel := make(map[int]int64, len(rows))
+	var total int64
+	for _, row := range rows {
+		byChannel[row.ChannelID] = row.UsedTokens
+		total = common.SumTokenCountsForStatistics(total, row.UsedTokens)
+	}
+	return total, byChannel, nil
+}
+
+func CapabilityUsageToday() (int64, map[int]int64, error) {
+	return capabilityUsageToday(DB, GetDBTimestamp())
+}
+
+// Probe admission needs two numbers, not a map of all participating channels.
+// Use one snapshot for the global and channel totals, including active leases.
+func capabilityProbeUsage(tx *gorm.DB, now int64, channelID int) (int64, int64, error) {
+	var usage struct {
+		Total         int64
+		ChannelTokens int64
+	}
+	err := tx.Model(&CapabilityProbe{}).Where("started_at >= ?", now-now%86400).
+		Select("COALESCE(SUM("+capabilityCharge+"), 0) AS total, "+
+			"COALESCE(SUM(CASE WHEN channel_id = ? THEN "+capabilityCharge+" ELSE 0 END), 0) AS channel_tokens", channelID).
+		Scan(&usage).Error
+	return usage.Total, usage.ChannelTokens, err
+}
+
+func CapabilityProbeUsage(ctx context.Context, channelID int) (int64, int64, error) {
+	if err := ctx.Err(); err != nil {
+		return 0, 0, err
+	}
+	db := DB.WithContext(ctx)
+	return capabilityProbeUsage(db, GetDBTimestampTx(db), channelID)
+}
+
+const capabilityProbeLeaseSeconds = 300
+
+func RecentCapabilityProbes() ([]CapabilityProbe, error) {
+	var probes []CapabilityProbe
+	if err := DB.Order("id DESC").Limit(50).Find(&probes).Error; err != nil {
+		return nil, err
+	}
+	now := GetDBTimestamp()
+	for i := range probes {
+		if probes[i].FinishedAt == 0 && probes[i].StartedAt+capabilityProbeLeaseSeconds <= now {
+			probes[i].Result = "expired"
+		}
+	}
+	return probes, nil
+}
+
+// CanRetestBehavior requires separate consent, a recent alert and a target
+// within the administrator's chosen ceiling. Never spend on a shorter sample
+// that cannot reach the disputed range.
+func (p *ChannelCapability) CanRetestBehavior(now int64) bool {
+	return p.BehaviorMode != "off" && p.BehaviorRetest && !p.Locked &&
+		p.BehaviorTarget >= 8192 && p.BehaviorTarget <= p.ProbeTarget &&
+		p.BehaviorPendingAt > 0 && p.BehaviorPendingAt >= p.LastProbeAt &&
+		now >= p.BehaviorPendingAt && now-p.BehaviorPendingAt <= 48*3600
+}
+
+// A route rebind preserves spend and cooldown, but explicitly clears prior
+// measurements. The lifetime count alone cannot identify a tested route.
+func (p *ChannelCapability) NeedsInitialProbe() bool {
+	return p.LastResult == "" && p.VerifiedTokens == 0 && p.InstructionTokens == 0 && p.FailedTokens == 0
+}
+
+func ReserveCapabilityProbe(id int, reason string, tokens int, version int64, target int) (CapabilityProbe, error) {
+	return ReserveCapabilityProbeForKey(context.Background(), id, reason, tokens, version, target, "")
+}
+
+// ReserveCapabilityProbeForKey takes the singleton settings row lock before
+// aggregate reads, so all workers share one global and channel budget. Check
+// the current alert and consent again under the profile lock: other replicas
+// can update measurements without changing ConfigVersion during preflight.
+func ReserveCapabilityProbeForKey(ctx context.Context, id int, reason string, tokens int, version int64, target int, behaviorKey string) (CapabilityProbe, error) {
+	if target <= 0 || tokens < target {
+		return CapabilityProbe{}, ErrCapabilityBudget
+	}
+	var probe CapabilityProbe
+	err := capabilityWrite(ctx, id, func(tx *gorm.DB) error {
+		var settings CapabilitySettings
+		if err := lockForUpdate(tx).Limit(1).Find(&settings, 1).Error; err != nil {
+			return err
+		}
+		if !settings.Enabled || !settings.ProbesEnabled {
+			return ErrCapabilityDisabled
+		}
+
+		var profile ChannelCapability
+		if err := lockForUpdate(tx).Omit("behavior_data", "reminder").First(&profile, id).Error; err != nil {
+			return err
+		}
+		if profile.ConfigVersion != version {
+			return ErrCapabilityChanged
+		}
+		if profile.Locked {
+			return ErrCapabilityLocked
+		}
+		now := GetDBTimestampTx(tx)
+		switch reason {
+		case "manual":
+			// Explicit administrator action still honors lock, cooldown and budget.
+		case "behavior":
+			if !profile.CanRetestBehavior(now) || target != profile.BehaviorTarget {
+				return ErrCapabilityDisabled
+			}
+			if profile.BehaviorKey != behaviorKey || profile.KeyFingerprint != "" && profile.KeyFingerprint != behaviorKey {
+				return ErrCapabilityChanged
+			}
+		case "initial", "health_check":
+			if !profile.AutoProbe || (reason == "health_check") != (profile.InitialProbeMode == "health_check") {
+				return ErrCapabilityDisabled
+			}
+			if !profile.NeedsInitialProbe() {
+				return ErrCapabilityChanged
+			}
+		case "anomaly", "recovery":
+			if !profile.AutoProbe {
+				return ErrCapabilityDisabled
+			}
+		default:
+			return ErrCapabilityDisabled
+		}
+		if profile.ProbeTarget > 0 && target > profile.ProbeTarget {
+			return ErrCapabilityChanged
+		}
+		if profile.RunningUntil > now {
+			return ErrCapabilityRunning
+		}
+		last := profile.LastProbeAt
+		if last == 0 {
+			if err := tx.Model(&CapabilityProbe{}).Where("identity_hash = ?", profile.Identity).
+				Order("id DESC").Limit(1).Select("started_at").Scan(&last).Error; err != nil {
+				return err
+			}
+		}
+		if last > 0 && (now-last)/3600 < int64(settings.CooldownHours) {
+			return ErrCapabilityCooldown
+		}
+		total, channelTokens, err := capabilityProbeUsage(tx, now, profile.ChannelID)
+		if err != nil {
+			return err
+		}
+		amount := int64(tokens)
+		if settings.DailyTokens < amount || settings.ChannelDailyTokens < amount ||
+			total > settings.DailyTokens-amount || channelTokens > settings.ChannelDailyTokens-amount {
+			return ErrCapabilityBudget
+		}
+
+		probe = CapabilityProbe{
+			ProfileID: id, ChannelID: profile.ChannelID, Identity: profile.Identity,
+			ConfigVersion: version, Reason: reason, Result: "running",
+			Target: target, ReservedTokens: tokens, StartedAt: now,
+		}
+		if err := tx.Create(&probe).Error; err != nil {
+			return err
+		}
+		return tx.Model(&profile).Updates(map[string]any{
+			"running_probe_id": probe.ID, "running_until": now + capabilityProbeLeaseSeconds, "last_probe_at": now,
+			"behavior_target": 0, "behavior_pending_at": 0, "behavior_key": "",
+		}).Error
+	})
+	if err != nil {
+		return CapabilityProbe{}, err
+	}
+	return probe, nil
+}
+
+// FinishCapabilityProbe fences late workers with the durable probe ID. A config
+// change invalidates the measurement but never erases the cost of the attempt.
+func FinishCapabilityProbe(probe CapabilityProbe, edit func(*ChannelCapability)) error {
+	return FinishCapabilityProbeContext(context.Background(), probe, edit)
+}
+
+func FinishCapabilityProbeContext(ctx context.Context, probe CapabilityProbe, edit func(*ChannelCapability)) error {
+	return capabilityWrite(ctx, probe.ProfileID, func(tx *gorm.DB) error {
+		var profile ChannelCapability
+		if err := lockForUpdate(tx).First(&profile, probe.ProfileID).Error; err != nil {
+			return err
+		}
+		if probe.ID == 0 || profile.RunningProbeID != probe.ID {
+			return ErrCapabilityChanged
+		}
+		var reserved CapabilityProbe
+		if err := tx.Where("profile_id = ? AND finished_at = 0", profile.ID).First(&reserved, probe.ID).Error; err != nil {
+			return err
+		}
+		before := profile
+		probe.FinishedAt = GetDBTimestampTx(tx)
+		if probe.Tokens < 0 {
+			probe.Tokens = 0
+		}
+		if profile.RunningUntil <= probe.FinishedAt {
+			probe.Result = "expired"
+		} else if reserved.ConfigVersion != profile.ConfigVersion || profile.Locked {
+			probe.Result = "changed"
+		} else if edit != nil {
+			edit(&profile)
+		}
+		if err := tx.Model(&reserved).
+			Select("result", "tokens", "finished_at", "instruction", "head", "middle", "tail").
+			Updates(&probe).Error; err != nil {
+			return err
+		}
+		charge := probe.Tokens
+		if charge == 0 {
+			charge = reserved.ReservedTokens
+		}
+		profile.ProbeCount++
+		profile.ProbeTokens = common.SumTokenCountsForStatistics(profile.ProbeTokens, int64(charge))
+		profile.LastResult = probe.Result
+		profile.RunningProbeID = 0
+		profile.RunningUntil = 0
+		return persistCapabilityChanges(tx, &before, &profile)
+	})
+}

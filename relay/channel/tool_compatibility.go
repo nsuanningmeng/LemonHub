@@ -387,6 +387,12 @@ func doPromptChatRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.
 	forward := req.Clone(req.Context())
 	forward.Body, forward.GetBody = io.NopCloser(outbound), nil
 	ApplyUpstreamBodyMetadata(forward, outbound)
+	// The tool prompt replaced the observed request and its token estimate.
+	// Neither can serve as evidence for an automatic context recheck.
+	info.CapabilityInput = nil
+	if info.CapabilityWire != nil {
+		info.CapabilityWire(nil)
+	}
 	return doRequest(c, forward, info)
 }
 

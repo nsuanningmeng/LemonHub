@@ -38,6 +38,7 @@ import { Route as RankingsIndexRouteImport } from './routes/rankings/index'
 import { Route as SetupIndexRouteImport } from './routes/setup/index'
 import { Route as authUserResetRouteImport } from './routes/(auth)/user/reset'
 import { Route as AuthenticatedChannelsIndexRouteImport } from './routes/_authenticated/channels/index'
+import { Route as AuthenticatedChannelsCapabilitiesRouteImport } from './routes/_authenticated/channels/capabilities'
 import { Route as AuthenticatedChatChatIdRouteImport } from './routes/_authenticated/chat/$chatId'
 import { Route as AuthenticatedConsoleTicketsRouteImport } from './routes/_authenticated/console/tickets'
 import { Route as AuthenticatedConsoleTicketsAdminRouteImport } from './routes/_authenticated/console/tickets-admin'
@@ -222,6 +223,12 @@ const AuthenticatedChannelsIndexRoute =
   AuthenticatedChannelsIndexRouteImport.update({
     id: '/channels/',
     path: '/channels/',
+    getParentRoute: () => AuthenticatedRouteRoute,
+  } as any)
+const AuthenticatedChannelsCapabilitiesRoute =
+  AuthenticatedChannelsCapabilitiesRouteImport.update({
+    id: '/channels/capabilities',
+    path: '/channels/capabilities',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedChatChatIdRoute = AuthenticatedChatChatIdRouteImport.update({
@@ -488,6 +495,7 @@ export interface FileRoutesByFullPath {
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
   '/user/reset': typeof authUserResetRoute
+  '/channels/capabilities': typeof AuthenticatedChannelsCapabilitiesRoute
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/console/tickets': typeof AuthenticatedConsoleTicketsRoute
   '/console/tickets-admin': typeof AuthenticatedConsoleTicketsAdminRoute
@@ -556,6 +564,7 @@ export interface FileRoutesByTo {
   '/rankings': typeof RankingsIndexRoute
   '/setup': typeof SetupIndexRoute
   '/user/reset': typeof authUserResetRoute
+  '/channels/capabilities': typeof AuthenticatedChannelsCapabilitiesRoute
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/console/tickets': typeof AuthenticatedConsoleTicketsRoute
   '/console/tickets-admin': typeof AuthenticatedConsoleTicketsAdminRoute
@@ -628,6 +637,7 @@ export interface FileRoutesById {
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
   '/(auth)/user/reset': typeof authUserResetRoute
+  '/_authenticated/channels/capabilities': typeof AuthenticatedChannelsCapabilitiesRoute
   '/_authenticated/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/_authenticated/console/tickets': typeof AuthenticatedConsoleTicketsRoute
   '/_authenticated/console/tickets-admin': typeof AuthenticatedConsoleTicketsAdminRoute
@@ -699,6 +709,7 @@ export interface FileRouteTypes {
     | '/rankings/'
     | '/setup/'
     | '/user/reset'
+    | '/channels/capabilities'
     | '/chat/$chatId'
     | '/console/tickets'
     | '/console/tickets-admin'
@@ -767,6 +778,7 @@ export interface FileRouteTypes {
     | '/rankings'
     | '/setup'
     | '/user/reset'
+    | '/channels/capabilities'
     | '/chat/$chatId'
     | '/console/tickets'
     | '/console/tickets-admin'
@@ -838,6 +850,7 @@ export interface FileRouteTypes {
     | '/rankings/'
     | '/setup/'
     | '/(auth)/user/reset'
+    | '/_authenticated/channels/capabilities'
     | '/_authenticated/chat/$chatId'
     | '/_authenticated/console/tickets'
     | '/_authenticated/console/tickets-admin'
@@ -1106,6 +1119,13 @@ declare module '@tanstack/react-router' {
       path: '/channels'
       fullPath: '/channels/'
       preLoaderRoute: typeof AuthenticatedChannelsIndexRouteImport
+      parentRoute: typeof AuthenticatedRouteRoute
+    }
+    '/_authenticated/channels/capabilities': {
+      id: '/_authenticated/channels/capabilities'
+      path: '/channels/capabilities'
+      fullPath: '/channels/capabilities'
+      preLoaderRoute: typeof AuthenticatedChannelsCapabilitiesRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/chat/$chatId': {
@@ -1477,6 +1497,7 @@ const AuthenticatedSystemSettingsRouteRouteWithChildren =
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
+  AuthenticatedChannelsCapabilitiesRoute: typeof AuthenticatedChannelsCapabilitiesRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
   AuthenticatedConsoleTicketsRoute: typeof AuthenticatedConsoleTicketsRoute
   AuthenticatedConsoleTicketsAdminRoute: typeof AuthenticatedConsoleTicketsAdminRoute
@@ -1508,6 +1529,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSystemSettingsRouteRoute:
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,
+  AuthenticatedChannelsCapabilitiesRoute:
+    AuthenticatedChannelsCapabilitiesRoute,
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,
   AuthenticatedConsoleTicketsRoute: AuthenticatedConsoleTicketsRoute,
   AuthenticatedConsoleTicketsAdminRoute: AuthenticatedConsoleTicketsAdminRoute,

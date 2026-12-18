@@ -339,3 +339,10 @@ channel.notify_enabled_subject: "管道「{{.Name}}」（#{{.Id}}）已被啟用
 channel.notify_enabled_content: "管道「{{.Name}}」（#{{.Id}}）已被啟用"
 channel.test_completed_subject: "管道測試完成"
 channel.test_completed_content: "所有管道測試已完成"
+
+capability.budget: "全站或渠道今日剩餘的 Token 預算不足以完成本次探測。"
+capability.busy: "已有能力探測正在執行，請稍後再試。"
+capability.cooldown: "探測仍在冷卻期，請稍後再試。"
+capability.locked: "請先解除檔案鎖定，再發起探測。"
+capability.changed: "渠道或檔案已變更，請重新整理並核對設定。"
+capability.unsupported: "無法安全探測該渠道，請檢查渠道狀態、介面協定、參數覆寫及輸出上限。"
