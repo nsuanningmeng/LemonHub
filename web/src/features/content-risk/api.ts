@@ -80,7 +80,19 @@ export function useRiskStatus(refresh = false) {
     ],
     enabled: allowed,
     gcTime: 0,
-    queryFn: ({ signal }) => riskGet<RiskStatus>('/status', undefined, signal),
+    queryFn: async ({ signal }) => {
+      const status = await riskGet<RiskStatus>('/status', undefined, signal)
+      // A successful envelope alone does not authorize any controls.
+      if (
+        !Array.isArray(status?.permissions) ||
+        !status.permissions.every(
+          (permission) => typeof permission === 'string'
+        )
+      ) {
+        throw new Error(t('Request failed'))
+      }
+      return status
+    },
     staleTime: 10_000,
     refetchInterval: refresh ? 30_000 : false,
     retry: false,

@@ -152,6 +152,20 @@ test('revoking uses the current version and retains the form on a conflict', asy
   expect(screen.getByLabelText('Reason')).toHaveValue('contract ended')
 })
 
+test('a malformed status response cannot grant access or break a user row', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue(response({ items: [], total: 0 }))
+  const { client } = renderWithAdmin(
+    <WhitelistButton username='sam' userId={4} siteId={0} startOpen />
+  )
+  await waitFor(() =>
+    expect(client.getQueryCache().getAll()[0]?.state.status).toBe('error')
+  )
+  expect(get).toHaveBeenCalledTimes(1)
+  expect(screen.queryByRole('dialog')).toBeNull()
+})
+
 test('ordinary users cannot view or query whitelist details', () => {
   const get = vi.spyOn(api, 'get')
   renderWithAdmin(<WhitelistButton username='sam' userId={4} siteId={3} />, 1)

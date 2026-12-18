@@ -158,14 +158,17 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         <TooltipContent>{t('Edit')}</TooltipContent>
       </Tooltip>
 
-      <WhitelistButton
-        key={user.id}
-        targetRole={user.role}
-        siteId={user.site_id}
-        userId={user.id}
-        username={user.username}
-        compact
-      />
+      {/* Older user lists can omit site_id. Never assume a main-site target. */}
+      {user.site_id !== undefined && user.site_id >= 0 && (
+        <WhitelistButton
+          key={`${user.site_id}:${user.id}`}
+          targetRole={user.role}
+          siteId={user.site_id}
+          userId={user.id}
+          username={user.username}
+          compact
+        />
+      )}
       <DataTableRowActionMenu
         ariaLabel={t('Open menu')}
         contentClassName='w-48'
