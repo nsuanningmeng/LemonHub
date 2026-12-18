@@ -3,12 +3,12 @@ package openai
 import (
 	"errors"
 	"fmt"
-	"github.com/QuantumNous/new-api/constant"
 	"io"
 	"net/http"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -24,17 +24,38 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
+	tools := newChatTools(info, resp, false)
 	body, err := io.ReadAll(resp.Body)
+	if errors.Is(err, errToolResponseTooLarge) {
+		return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
+	}
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
 
+	if tools != nil {
+		if err := tools.frame(string(body), "message"); err != nil {
+			return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
+		}
+	}
 	var chatResp dto.OpenAITextResponse
 	if err := common.Unmarshal(body, &chatResp); err != nil {
+		if tools != nil {
+			return nil, types.NewOpenAIError(errToolResponseInvalid, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	}
+	if tools != nil {
+		if embedded := ClassifyOpenAIEmbeddedError(chatResp.Error); embedded != nil {
+			tools.embeddedError(embedded.StatusCode, body)
+			return nil, embedded
+		}
 	}
 	if oaiError := chatResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	}
+	if _, err := tools.response(&chatResp, body); err != nil {
+		return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
 	}
 	chatResp.Model = info.PublicResponseModelName(chatResp.Model)
 
@@ -51,9 +72,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	usage := convertResult.Usage
 	usageHasTokenFields := false
-	var envelope map[string]any
+	var envelope chatResponseEnvelope
 	if common.Unmarshal(body, &envelope) == nil {
-		if rawUsage, ok := envelope["usage"].(map[string]any); ok {
+		if rawUsage, ok := envelope.Usage.(map[string]any); ok {
 			for _, key := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
 				if value, present := rawUsage[key]; present && value != nil {
 					usageHasTokenFields = true
@@ -64,6 +85,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	if !usageHasTokenFields && (usage == nil || usage.TotalTokens == 0) {
 		text := service.ExtractOutputTextFromResponses(responsesResp)
+		if tools != nil && tools.sourceText != "" {
+			text = tools.sourceText
+		}
 		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 		responsesResp.Usage = relayconvert.UsageFromChatUsage(usage)
 	}
@@ -73,6 +97,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
 	}
 
+	tools.countEmulatedCalls(info)
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 	return usage, nil
 }
@@ -120,16 +145,48 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return true
 	}
 
-	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, hasOpenAIStreamOutput, func(data string, sr *helper.StreamResult) {
-		var envelope map[string]any
+	tools := newChatTools(info, resp, true)
+	sendChunk := func(chunk *dto.ChatCompletionsStreamResponse) bool {
+		chunk.Model = info.PublicResponseModelName(chunk.Model)
+		results, err := relayconvert.ConvertStreamResponseChunk(c, info, state, chunk)
+		if err != nil {
+			streamErr = types.NewOpenAIError(fmt.Errorf("invalid upstream chat stream event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
+			return false
+		}
+		for _, result := range results {
+			event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent)
+			if !ok {
+				streamErr = types.NewOpenAIError(fmt.Errorf("invalid converted Responses event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
+				info.MarkUpstreamFailureStatus(http.StatusBadGateway)
+				return false
+			}
+			if !sendEvent(event) {
+				return false
+			}
+		}
+		return true
+	}
+	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, tools.hasStreamOutput, func(data string, sr *helper.StreamResult) {
+		fail := func(err error) {
+			streamErr = toolResponseError(err, types.ErrorCodeBadResponse)
+			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
+			sr.Stop(streamErr)
+		}
+		if err := tools.frame(data, "delta"); err != nil {
+			fail(err)
+			return
+		}
+		var envelope chatResponseEnvelope
 		if err := common.UnmarshalJsonStr(data, &envelope); err == nil {
-			if apiErr := ClassifyOpenAIEmbeddedError(envelope["error"]); apiErr != nil {
+			if apiErr := ClassifyOpenAIEmbeddedError(envelope.Error); apiErr != nil {
+				tools.embeddedError(apiErr.StatusCode, common.StringToByteSlice(data))
 				streamErr = apiErr
 				info.MarkUpstreamFailureStatus(apiErr.StatusCode)
 				sr.Stop(apiErr)
 				return
 			}
-			if rawUsage, ok := envelope["usage"].(map[string]any); ok {
+			if rawUsage, ok := envelope.Usage.(map[string]any); ok {
 				for _, key := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
 					if value, present := rawUsage[key]; present && value != nil {
 						usageObserved = true
@@ -144,9 +201,17 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		var chunk dto.ChatCompletionsStreamResponse
 		if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
+			if tools != nil {
+				fail(errToolResponseInvalid)
+				return
+			}
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 			sr.Error(fmt.Errorf("invalid upstream chat stream event"))
 			sr.Stop(nil)
+			return
+		}
+		if err := tools.observe(&chunk); err != nil {
+			fail(err)
 			return
 		}
 		for _, choice := range chunk.Choices {
@@ -167,28 +232,26 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			info.MarkDownstreamCancelled()
 			return
 		}
-		chunk.Model = info.PublicResponseModelName(chunk.Model)
-		results, err := relayconvert.ConvertStreamResponseChunk(c, info, state, &chunk)
-		if err != nil {
-			streamErr = types.NewOpenAIError(fmt.Errorf("invalid upstream chat stream event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
-			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
-			sr.Stop(streamErr)
+		if _, err := tools.chunk(&chunk, data); err != nil {
+			fail(err)
 			return
 		}
-		for _, result := range results {
-			event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent)
-			if !ok {
-				streamErr = types.NewOpenAIError(fmt.Errorf("invalid converted Responses event"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
-				info.MarkUpstreamFailureStatus(http.StatusBadGateway)
-				sr.Stop(streamErr)
-				return
-			}
-			if !sendEvent(event) {
-				sr.Stop(streamErr)
+		// A buffered fragment has no Responses event yet. In particular
+		// don't commit response.created for an unsatisfied required call.
+		if tools != nil && !forwardedSemantic && len(chunk.Choices) == 1 {
+			choice := chunk.Choices[0]
+			if tools.choices[choice.Index].text.Len() > 0 && choice.Delta.GetReasoningContent() == "" && len(choice.Delta.ToolCalls) == 0 {
 				return
 			}
 		}
+		if !sendChunk(&chunk) {
+			sr.Stop(streamErr)
+		}
 	})
+	if tools != nil && tools.body.overflow.Load() {
+		streamErr = toolResponseError(errToolResponseTooLarge, types.ErrorCodeBadResponse)
+		info.MarkUpstreamFailureStatus(http.StatusBadGateway)
+	}
 	allChoicesFinished := len(choiceFinished) != 0
 	for _, finished := range choiceFinished {
 		if !finished {
@@ -203,12 +266,21 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		observeResponsesStreamEnd(c, info)
 	}
 	if validChatTerminal && streamErr == nil && !info.StreamOutcome().UpstreamFailed {
-		info.MarkUpstreamCompleted()
+		if tail, err := tools.tail(true); err != nil {
+			streamErr = toolResponseError(err, types.ErrorCodeBadResponse)
+			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
+		} else if tail == nil || sendChunk(tail) {
+			info.MarkUpstreamCompleted()
+		}
 	}
 
 	usage := state.Usage()
 	if !usageObserved || usage == nil {
-		usage = service.ResponseText2Usage(c, state.UsageText(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+		text := state.UsageText()
+		if tools != nil && tools.sourceText != "" {
+			text = tools.sourceText
+		}
+		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 		state.SetUsage(usage)
 	}
 	if c.Request.Context().Err() != nil && !info.StreamOutcome().UpstreamFailed && streamErr == nil {
@@ -261,5 +333,6 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return usage, streamErr
 		}
 	}
+	tools.countEmulatedCalls(info)
 	return usage, nil
 }

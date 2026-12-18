@@ -2,7 +2,6 @@ package middleware
 
 import (
 	"context"
-	"github.com/QuantumNous/new-api/setting"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -139,7 +139,8 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 
 	ctx := context.Background()
 	recordKey := "rateLimit:model-utc-record"
-	recordRedisRequest(ctx, redisClient, recordKey, 2)
+	recordRedisRequest(ctx, redisClient, recordKey, 2, 180)
+	assert.Equal(t, 3*time.Minute, redisServer.TTL(recordKey))
 	recorded, err := redisClient.LIndex(ctx, recordKey, 0).Result()
 	require.NoError(t, err)
 	recordedAt, err := time.Parse(modelRateLimitTimeFormat, recorded)
@@ -150,19 +151,21 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 	withinWindow := time.Now().UTC().Add(-30 * time.Second).Format(modelRateLimitTimeFormat)
 	_, err = redisServer.Push(checkKey, withinWindow, withinWindow)
 	require.NoError(t, err)
-	allowed, err := checkRedisRateLimit(ctx, redisClient, checkKey, 2, 60)
+	allowed, err := checkRedisRateLimit(ctx, redisClient, checkKey, 2, 120)
 	require.NoError(t, err)
 	assert.False(t, allowed, "an existing UTC timestamp inside the window must remain limited on a non-UTC host")
+	assert.Equal(t, 2*time.Minute, redisServer.TTL(checkKey))
 }
 
 func TestModelRateLimitConfiguredGroupsHaveIndependentBudgets(t *testing.T) {
 	previousEnabled, previousMinutes := setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitDurationMinutes
 	previousTotal, previousSuccess := setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount
-	previousGroups, previousRedis := setting.ModelRequestRateLimitGroup, common.RedisEnabled
+	previousGroups, previousRedis := setting.ModelRequestRateLimitGroup2JSONString(), common.RedisEnabled
 	t.Cleanup(func() {
 		setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitDurationMinutes = previousEnabled, previousMinutes
 		setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount = previousTotal, previousSuccess
-		setting.ModelRequestRateLimitGroup, common.RedisEnabled = previousGroups, previousRedis
+		common.RedisEnabled = previousRedis
+		require.NoError(t, setting.UpdateModelRequestRateLimitGroupByJSONString(previousGroups))
 	})
 	setting.ModelRequestRateLimitEnabled, setting.ModelRequestRateLimitDurationMinutes = true, 1
 	for _, backend := range []string{"memory", "redis"} {
@@ -175,10 +178,10 @@ func TestModelRateLimitConfiguredGroupsHaveIndependentBudgets(t *testing.T) {
 				t.Run(limit, func(t *testing.T) {
 					if limit == "total" {
 						setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount = 1, 0
-						setting.ModelRequestRateLimitGroup = map[string][2]int{"a": {3, 0}, "b": {1, 0}}
+						require.NoError(t, setting.UpdateModelRequestRateLimitGroupByJSONString(`{"a":[3,0],"b":[1,0]}`))
 					} else {
 						setting.ModelRequestRateLimitCount, setting.ModelRequestRateLimitSuccessCount = 0, 1
-						setting.ModelRequestRateLimitGroup = map[string][2]int{"a": {0, 3}, "b": {0, 1}}
+						require.NoError(t, setting.UpdateModelRequestRateLimitGroupByJSONString(`{"a":[0,3],"b":[0,1]}`))
 					}
 					userID := int(modelRateLimitTestUserID.Add(1)) + 950000
 					router := gin.New()

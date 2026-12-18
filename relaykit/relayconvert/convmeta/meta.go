@@ -61,6 +61,8 @@ type ClaudeConvertInfo struct {
 
 	ToolCallBaseIndex      int
 	ToolCallMaxIndexOffset int
+	// Map sparse provider tool indices to consecutive, actually opened Claude blocks.
+	ToolCallBlocks map[int]int `json:"-"`
 }
 
 const (

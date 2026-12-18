@@ -223,3 +223,120 @@ func TestNormalizeCacheCreationSplit(t *testing.T) {
 func ptr[T any](value T) *T {
 	return &value
 }
+
+func TestClaudeToolStreamClosesOnlyOpenedBlocks(t *testing.T) {
+	info := &convmeta.Values{SendResponseCount: 1}
+	first := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{
+				{Index: ptr(18), ID: "read", Function: dto.FunctionResponse{Name: "lookup", Arguments: "{"}},
+				{Index: ptr(3), ID: "write", Function: dto.FunctionResponse{Name: "save", Arguments: "{}"}},
+			}},
+		}},
+	}, info)
+	require.Len(t, first, 5)
+	assert.Equal(t, "message_start", first[0].Type)
+	assert.Equal(t, "read", first[1].ContentBlock.Id)
+	assert.Equal(t, 0, first[1].GetIndex())
+	assert.Equal(t, "write", first[3].ContentBlock.Id)
+	assert.Equal(t, 1, first[3].GetIndex())
+
+	info.IncrSendResponseCount()
+	finalDelta := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{
+			Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{
+				{Index: ptr(18), Function: dto.FunctionResponse{Arguments: "}"}},
+				{Index: ptr(1024), ID: "third", Function: dto.FunctionResponse{Name: "confirm", Arguments: "{}"}},
+			}},
+			FinishReason: ptr("tool_calls"),
+		}},
+	}, info)
+	require.Len(t, finalDelta, 3)
+	assert.Equal(t, 0, finalDelta[0].GetIndex())
+	assert.Equal(t, "}", *finalDelta[0].Delta.PartialJson)
+	assert.Equal(t, 2, finalDelta[1].GetIndex())
+	assert.Equal(t, 2, finalDelta[2].GetIndex())
+
+	info.IncrSendResponseCount()
+	end := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{Usage: &dto.Usage{TotalTokens: 10}}, info)
+	require.Len(t, end, 5)
+	for i := range 3 {
+		assert.Equal(t, "content_block_stop", end[i].Type)
+		assert.Equal(t, i, end[i].GetIndex())
+	}
+	assert.Equal(t, "tool_use", *end[3].Delta.StopReason)
+	assert.Equal(t, "message_stop", end[4].Type)
+	assert.Empty(t, FinalizeStreamResponseOpenAI2Claude(info))
+}
+
+func TestClaudeMixedChunkKeepsToolOpenForArguments(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		roleOnlyFirst bool
+	}{{"first", false}, {"after role", true}} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &convmeta.Values{SendResponseCount: 1}
+			if tc.roleOnlyFirst {
+				StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+					Choices: []dto.ChatCompletionsStreamResponseChoice{{Delta: dto.ChatCompletionsStreamResponseChoiceDelta{Role: "assistant"}}},
+				}, info)
+				info.IncrSendResponseCount()
+			}
+			events := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+				Choices: []dto.ChatCompletionsStreamResponseChoice{{
+					Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
+						ReasoningContent: ptr("consider"),
+						Content:          ptr("checking"),
+						ToolCalls: []dto.ToolCallResponse{
+							{Index: ptr(7), ID: "read", Function: dto.FunctionResponse{Name: "lookup", Arguments: `{"id":`}},
+						},
+					},
+				}},
+			}, info)
+			if !tc.roleOnlyFirst {
+				require.NotEmpty(t, events)
+				require.Equal(t, "message_start", events[0].Type)
+				events = events[1:]
+			}
+			require.Len(t, events, 8)
+			for i, kind := range []string{"thinking", "text", "tool_use"} {
+				start, delta := events[i*3], events[i*3+1]
+				require.Equal(t, "content_block_start", start.Type)
+				require.Equal(t, kind, start.ContentBlock.Type)
+				assert.Equal(t, i, start.GetIndex())
+				require.Equal(t, "content_block_delta", delta.Type)
+				assert.Equal(t, i, delta.GetIndex())
+				if i < 2 {
+					assert.Equal(t, "content_block_stop", events[i*3+2].Type)
+					assert.Equal(t, i, events[i*3+2].GetIndex())
+				}
+			}
+			assert.Equal(t, ptr("consider"), events[1].Delta.Thinking)
+			assert.Equal(t, ptr("checking"), events[4].Delta.Text)
+			assert.Equal(t, ptr(`{"id":`), events[7].Delta.PartialJson)
+
+			info.IncrSendResponseCount()
+			end := StreamResponseOpenAI2Claude(&dto.ChatCompletionsStreamResponse{
+				Choices: []dto.ChatCompletionsStreamResponseChoice{{
+					Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ToolCalls: []dto.ToolCallResponse{
+						{Index: ptr(7), Function: dto.FunctionResponse{Arguments: `9007199254740993}`}},
+					}},
+					FinishReason: ptr("tool_calls"),
+				}},
+				Usage: &dto.Usage{PromptTokens: 17, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 6}},
+			}, info)
+			require.Len(t, end, 4)
+			require.Equal(t, "content_block_delta", end[0].Type)
+			assert.Equal(t, 2, end[0].GetIndex())
+			assert.Equal(t, ptr(`9007199254740993}`), end[0].Delta.PartialJson)
+			assert.Equal(t, "content_block_stop", end[1].Type)
+			assert.Equal(t, 2, end[1].GetIndex())
+			require.Equal(t, "message_delta", end[2].Type)
+			assert.Equal(t, ptr("tool_use"), end[2].Delta.StopReason)
+			require.NotNil(t, end[2].Usage)
+			assert.Equal(t, 11, end[2].Usage.InputTokens)
+			assert.Equal(t, 6, end[2].Usage.CacheReadInputTokens)
+			assert.Equal(t, "message_stop", end[3].Type)
+		})
+	}
+}

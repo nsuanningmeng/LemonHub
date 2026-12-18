@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -74,7 +75,14 @@ type ChannelMeta struct {
 	ChannelOtherSettings dto.ChannelOtherSettings
 	UpstreamModelName    string
 	IsModelMapped        bool
-	SupportStreamOptions bool // 是否支持流式选项
+	SupportStreamOptions bool                      // 是否支持流式选项
+	ToolChatRequest      *dto.GeneralOpenAIRequest `json:"-"`
+	ToolCompatibility    *toolcompat.Policy        `json:"-"`
+	// Channel tests can use a verified probe reply as their health sample.
+	// Exclude bookkeeping and unsuccessful attempts from channel latency.
+	NextToolCheckAt   int64         `json:"-"`
+	ToolCheckOverhead time.Duration `json:"-"`
+	ToolCheckUsed     bool          `json:"-"`
 }
 
 type TokenCountMeta struct {

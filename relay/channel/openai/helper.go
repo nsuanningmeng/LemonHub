@@ -343,14 +343,15 @@ func writeOpenAIStreamObject(c *gin.Context, value any, event string) error {
 	return writeOpenAIStreamData(c, prefix+"data: "+string(data)+"\n\n")
 }
 
-// Usage is observed before this OpenAI-only presentation policy is applied.
-// Keep raw extension fields rather than round-tripping through the narrow DTO.
-func openAIStreamDataWithoutUsage(data string) (string, bool, error) {
+// Usage is observed before presentation filtering. Drop empty chunks left
+// by buffered tool prefixes but retain roles, usage and provider extensions.
+func filterChatStreamData(data string, hideUsage, suppressEmpty bool) (string, bool, error) {
 	var frame map[string]json.RawMessage
 	if err := common.UnmarshalJsonStr(data, &frame); err != nil {
 		return "", false, err
 	}
-	if _, ok := frame["usage"]; !ok {
+	usage, hasUsage := frame["usage"]
+	if (!hideUsage && hasUsage && string(usage) != "null") || (!hasUsage && !suppressEmpty) {
 		return data, true, nil
 	}
 	delete(frame, "usage")
@@ -398,6 +399,9 @@ func openAIStreamDataWithoutUsage(data string) (string, bool, error) {
 	}
 	if !semantic {
 		return "", false, nil
+	}
+	if !hideUsage || !hasUsage {
+		return data, true, nil
 	}
 	encoded, err := common.Marshal(frame)
 	return string(encoded), true, err

@@ -8,12 +8,38 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"testing/synctest"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestRelayErrorHandlerBoundsUpstreamErrors(t *testing.T) {
+	t.Run("oversized chunked envelope", func(t *testing.T) {
+		source := strings.NewReader(`{"error":{"message":"` + strings.Repeat("x", 2<<20) + `"}}`)
+		resp := &http.Response{StatusCode: http.StatusTooManyRequests, ContentLength: -1, Body: io.NopCloser(source)}
+		apiErr := RelayErrorHandler(t.Context(), resp, true)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusTooManyRequests, apiErr.StatusCode)
+		assert.Equal(t, "bad response status code 429", apiErr.Error())
+		assert.Positive(t, source.Len(), "the excess body must not be drained into memory")
+	})
+	t.Run("stalled after headers", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			reader, writer := io.Pipe()
+			defer writer.Close()
+			resp := &http.Response{StatusCode: http.StatusBadRequest, Body: reader}
+			body, err := ReadUpstreamErrorBody(resp)
+			require.ErrorIs(t, err, context.DeadlineExceeded)
+			assert.Empty(t, body)
+			_, err = writer.Write([]byte("late"))
+			assert.ErrorIs(t, err, io.ErrClosedPipe)
+		})
+	})
+}
 
 func TestResetStatusCode(t *testing.T) {
 	t.Parallel()

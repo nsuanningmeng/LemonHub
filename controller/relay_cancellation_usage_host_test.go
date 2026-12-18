@@ -148,6 +148,9 @@ func cancellationHostFixture(t *testing.T, pathKind string) (*gorm.DB, model.Use
 	t.Cleanup(func() { operation_setting.GetGeneralSetting().PingIntervalEnabled = oldPing })
 	t.Cleanup(func() { constant.ErrorLogEnabled, constant.StreamingTimeout = oldError, oldTimeout })
 	model_setting.GetGlobalSettings().ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{Enabled: pathKind == "chat", AllChannels: true, ModelPatterns: []string{"^gpt-4o$"}}
+	// Relay returns before its performance sample is recorded. Drain the
+	// workers before restoring the shared settings and database fixtures.
+	t.Cleanup(func() { waitCancellationHostWork(t) })
 	return db, user, token, sub
 }
 
@@ -554,8 +557,9 @@ func TestRelayUpstreamFailureThenClientCancellationRetainsFailureAndRefund(t *te
 					assert.Equal(t, int64(1), calls.Load())
 					assert.NotContains(t, writer.Body.String(), "[DONE]")
 					assert.NotContains(t, writer.Body.String(), "response.completed")
+					// Refund completion does not imply the async metric is visible.
+					waitCancellationHostWork(t)
 					if path == "responses" {
-						waitCancellationHostWork(t)
 						reserved(preference)
 						var logs []model.Log
 						require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)

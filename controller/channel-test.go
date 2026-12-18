@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/QuantumNous/new-api/setting/perf_metrics_setting"
 	hosttypes "github.com/QuantumNous/new-api/types"
@@ -48,7 +49,9 @@ type testResult struct {
 	perfModel string
 	perfGroup string
 	// Only the probed model has measured throughput and first-response timing.
-	perfSample perfmetrics.Sample
+	perfSample        perfmetrics.Sample
+	toolCheckOverhead time.Duration
+	toolCheckUsed     bool
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -96,6 +99,10 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 		if perfInfo != nil {
 			tr.perfModel = perfInfo.OriginModelName
 			tr.perfGroup = perfInfo.UsingGroup
+			if perfInfo.ChannelMeta != nil {
+				tr.toolCheckOverhead = perfInfo.ToolCheckOverhead
+				tr.toolCheckUsed = perfInfo.ToolCheckUsed
+			}
 		}
 	}()
 	var unsupportedTestChannelTypes = []int{
@@ -453,6 +460,17 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 		}
 	}
 
+	// The channel snapshot already contains the next opportunity. Ordinary
+	// checks bypass body inspection, strategy lookups and probe admission.
+	if chat, ok := convertedRequest.(*dto.GeneralOpenAIRequest); ok && chat != nil &&
+		info.ChannelSetting.ToolCallCompatibilityEnabled && probeIdentity == nil &&
+		channel.Status == common.ChannelStatusEnabled && channel.NextToolCheckAt <= time.Now().Unix() &&
+		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+		!info.ChannelSetting.PassThroughBodyEnabled &&
+		!service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
+		info.ToolChatRequest = chat
+		info.NextToolCheckAt = channel.NextToolCheckAt
+	}
 	requestBody := bytes.NewBuffer(jsonData)
 	c.Request.Body = io.NopCloser(bytes.NewBuffer(jsonData))
 	resp, err := adaptor.DoRequest(c, info, requestBody)
@@ -522,7 +540,7 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 
 	quota, tieredResult := settleTestQuota(info, priceData, usage)
 	tok := time.Now()
-	milliseconds := tok.Sub(tik).Milliseconds()
+	milliseconds := (tok.Sub(tik) - info.ToolCheckOverhead).Milliseconds()
 	consumedTime := float64(milliseconds) / 1000.0
 	other := buildTestLogOther(c, info, priceData, usage, tieredResult)
 	model.RecordConsumeLog(c, testUserID, model.RecordConsumeLogParams{
@@ -926,7 +944,7 @@ func TestChannel(c *gin.Context) {
 		requestCtx = c.Request.Context()
 	}
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
-	milliseconds := time.Since(tik).Milliseconds()
+	milliseconds := (time.Since(tik) - result.toolCheckOverhead).Milliseconds()
 	if channel.Status == common.ChannelStatusEnabled && requestCtx.Err() == nil && (result.localErr == nil || result.newAPIError != nil) {
 		currentChannel, err := model.GetChannelById(channel.Id, false)
 		if err != nil {
@@ -1051,7 +1069,7 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	isChannelEnabled := channel.Status == common.ChannelStatusEnabled
 	tik := time.Now()
 	result := testChannel(ctx, channel, testUserID, "", "", shouldUseStreamForAutomaticChannelTest(channel))
-	milliseconds := time.Since(tik).Milliseconds()
+	milliseconds := (time.Since(tik) - result.toolCheckOverhead).Milliseconds()
 	if ctx.Err() != nil {
 		return summary
 	}
@@ -1071,7 +1089,9 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 		shouldBanChannel = service.ShouldDisableChannel(result.newAPIError)
 	}
 
-	if common.AutomaticDisableChannelEnabled && !shouldBanChannel {
+	// Generating a tool call can take longer than the short text health
+	// check. Use the next ordinary sample for latency-based auto-disable.
+	if common.AutomaticDisableChannelEnabled && !shouldBanChannel && !result.toolCheckUsed {
 		if milliseconds > disableThreshold {
 			err := fmt.Errorf("响应时间 %.2fs 超过阈值 %.2fs", float64(milliseconds)/1000.0, float64(disableThreshold)/1000.0)
 			newAPIError = types.NewOpenAIError(err, types.ErrorCodeChannelResponseTimeExceeded, http.StatusRequestTimeout)

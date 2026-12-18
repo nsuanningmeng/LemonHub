@@ -9,7 +9,21 @@ import (
 	oaichat "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_chat"
 	oairesponses "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/oai_responses"
 	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/toolpolicy"
 )
+
+// ResolveChatToolChoice validates named choices against the declared tools.
+// An empty list of names leaves the choice unrestricted within the selected mode.
+func ResolveChatToolChoice(req *dto.GeneralOpenAIRequest) (mode string, names []string, err error) {
+	choice, err := toolpolicy.OpenAIChoice(req.ToolChoice)
+	if err != nil {
+		return "", nil, err
+	}
+	if err := toolpolicy.ValidateChoiceTools(choice, req.Tools); err != nil {
+		return "", nil, err
+	}
+	return choice.Mode, choice.Names, nil
+}
 
 func ClaudeMessagesRequestToOpenAIChat(claudeRequest dto.ClaudeRequest, info convmeta.Meta) (*dto.GeneralOpenAIRequest, error) {
 	return claudemessages.ClaudeMessagesRequestToOpenAIChatWithContext(context.Background(), claudeRequest, info)

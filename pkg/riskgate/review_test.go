@@ -9,12 +9,33 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/riskcfg"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
+
+func TestToolProbeWaitPreservesRemainingReviewBudget(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		r := &request{active: true, deadline: time.Now().Add(3 * time.Second)}
+		c.Set(requestKey, r)
+		time.Sleep(time.Second) // Pre-billing review consumed one second.
+		start := time.Now()
+		time.Sleep(5 * time.Second)
+		ExcludeToolProbeWait(c, start)
+		require.Equal(t, 2*time.Second, time.Until(r.deadline))
+
+		time.Sleep(2 * time.Second)
+		start = time.Now()
+		time.Sleep(time.Second)
+		ExcludeToolProbeWait(c, start)
+		require.Equal(t, -time.Second, time.Until(r.deadline), "retry cannot reopen an exhausted review")
+	})
+}
 
 func TestReplayLengthBounds(t *testing.T) {
 	body := strings.Repeat(" test", 1_000_000)

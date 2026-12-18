@@ -1,0 +1,405 @@
+package channel
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/riskgate"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
+	"golang.org/x/sync/semaphore"
+)
+
+// Keep cold waiters separate from requests already using emulation. A
+// validated native or repair request needs neither reservation.
+const (
+	toolWorkBytes   = 64 << 20
+	toolDecodeBytes = 16 << 20
+)
+
+var toolWork = semaphore.NewWeighted(toolWorkBytes)
+var toolWaiting = semaphore.NewWeighted(toolWorkBytes)
+var toolDecoding = semaphore.NewWeighted(toolDecodeBytes)
+
+func (p toolProbe) resolve(c *gin.Context, ctx context.Context, key string, weight int64, promptOnly bool) (service.ToolStrategy, error) {
+	// When a client supplies a short deadline leave most of it available
+	// for the real completion. Do not apply this limit to the forwarded call.
+	if deadline, ok := ctx.Deadline(); ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/3)
+		defer cancel()
+	}
+	detect := p.detect
+	if promptOnly {
+		detect = p.detectPrompt
+	} else {
+		strategy, hit, err := service.CachedToolStrategy(ctx, key, weight, p.backgroundDetector)
+		if err != nil || hit {
+			return strategy, err
+		}
+	}
+	if !toolWaiting.TryAcquire(weight) {
+		return service.ToolUnknown, service.ErrToolProbeBusy
+	}
+	defer toolWaiting.Release(weight)
+	defer riskgate.ExcludeToolProbeWait(c, time.Now())
+	return service.ResolveToolStrategy(ctx, key, detect)
+}
+
+func toolCapacityError() *types.NewAPIError {
+	return types.NewErrorWithStatusCode(errors.New("tool compatibility is busy, please retry later"), types.ErrorCodeDoRequestFailed,
+		http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
+}
+
+// Some providers use the Chat request DTO with a proprietary response format.
+// Only adapt channels that also use the OpenAI Chat response handlers.
+func supportsChatToolCompatibility(info *relaycommon.RelayInfo, defaults http.Header, resolved map[string]string) bool {
+	if !info.ChannelSetting.ToolCallCompatibilityEnabled || info.ChannelSetting.PassThroughBodyEnabled ||
+		info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode != relayconstant.RelayModeChatCompletions {
+		return false
+	}
+	// DashScope selects provider tools through a header outside the Chat body.
+	if info.ApiType == constant.APITypeAli && (defaults.Get("X-DashScope-Plugin") != "" || resolved["x-dashscope-plugin"] != "") {
+		return false
+	}
+	// Probes can reproduce only static channel credentials and routing.
+	// Never send client-derived overrides to a synthetic request or learn
+	// a strategy under the static channel identity for a different route.
+	if len(info.HeadersOverride) > 0 || info.UseRuntimeHeadersOverride {
+		static := relaycommon.GetEffectiveHeaderOverride(&relaycommon.RelayInfo{ChannelMeta: info.ChannelMeta})
+		if info.UseRuntimeHeadersOverride && !maps.Equal(static, relaycommon.GetEffectiveHeaderOverride(info)) {
+			return false
+		}
+		for _, value := range static {
+			if s, ok := value.(string); ok && strings.HasPrefix(s, clientHeaderPlaceholderPrefix) {
+				return false
+			}
+		}
+		// A wildcard/regex can also replace an adaptor's custom auth
+		// header or select a client-specific Azure or OpenAI account.
+		for name, value := range resolved {
+			if _, configured := static[name]; configured {
+				continue
+			}
+			if name == "api-key" || name == "openai-organization" || name == "openai-project" {
+				return false
+			}
+			if original := defaults.Get(name); original != "" && original != value {
+				return false
+			}
+		}
+	}
+	switch info.ApiType {
+	case constant.APITypeOpenAI, constant.APITypeOpenRouter, constant.APITypeXinference,
+		constant.APITypeAdvancedCustom, constant.APITypeNewAPI, constant.APITypeSub2API,
+		constant.APITypeAli, constant.APITypeBaiduV2, constant.APITypeDeepSeek,
+		constant.APITypeMiniMax, constant.APITypeMoonshot, constant.APITypeMistral,
+		constant.APITypeSiliconFlow, constant.APITypeSubmodel, constant.APITypeVertexAi,
+		constant.APITypeVolcEngine, constant.APITypeZhipuV4:
+		return true
+	}
+	return false
+}
+
+// Channel checks and user traffic must agree on the final upstream identity.
+// Only the current model, selected key and stream mode can share evidence.
+func chatToolProbe(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request, chat *dto.GeneralOpenAIRequest) (toolProbe, string, error) {
+	probeURL := *req.URL
+	var routeAuth *dto.AdvancedCustomRouteAuth
+	// A client's arbitrary query must neither leak into synthetic traffic
+	// nor create unbounded new probe keys. These routes build their own URL.
+	switch info.ChannelType {
+	case constant.ChannelTypeAzure:
+		if version := c.Query("api-version"); version != "" && version != c.GetString("api_version") && version != constant.AzureDefaultAPIVersion {
+			// A caller-selected deployment version is outside this channel's
+			// stable configuration and must not create a new billable probe.
+			return toolProbe{}, "", nil
+		}
+	case constant.ChannelTypeAdvancedCustom:
+		if config := info.ChannelOtherSettings.AdvancedCustom; config != nil {
+			route, _ := config.MatchPathForModel(c.Request.URL.Path, info.OriginModelName)
+			routeAuth = route.Auth
+		}
+	case constant.ChannelTypeCustom:
+	default:
+		probeURL.RawQuery, probeURL.ForceQuery = "", false
+	}
+	model := chat.Model
+	if model == "" {
+		model = info.UpstreamModelName
+	}
+	probe := toolProbe{adaptor: a, info: info, url: probeURL.String(), model: model, stream: chat.Stream != nil && *chat.Stream}
+	identity, err := common.Marshal([]any{info.ChannelId, info.ChannelType, info.ChannelCreateTime, probe.url, model, probe.stream, info.ApiKey, routeAuth,
+		info.HeadersOverride, info.ParamOverride, info.ChannelSetting.SystemPrompt, info.Organization})
+	if err != nil {
+		return toolProbe{}, "", err
+	}
+	return probe, fmt.Sprintf("%x", sha256.Sum256(identity)), nil
+}
+
+func doChatToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request) (*http.Response, error) {
+	// The converted Chat DTO is already available. Avoid reading a large,
+	// potentially disk-backed body again on native channels. If parameter
+	// overrides ran, base the decision on the final wire request instead.
+	chat := *info.ToolChatRequest
+	info.ToolChatRequest = nil
+	if req.GetBody == nil || req.ContentLength <= 0 {
+		return doRequest(c, req, info)
+	}
+	if info.IsChannelTest {
+		return doChannelToolCheck(a, c, info, req, &chat)
+	}
+	weight := min(max(req.ContentLength, 64<<10), toolWorkBytes)
+	if len(info.ParamOverride) != 0 {
+		reader, err := req.GetBody()
+		if err != nil {
+			return nil, err
+		}
+		// Limit simultaneous full decodes independently of slow probes and
+		// prompt generations, and release before any network I/O.
+		decodeWeight := min(weight, toolDecodeBytes)
+		if !toolDecoding.TryAcquire(decodeWeight) {
+			reader.Close()
+			return nil, toolCapacityError()
+		}
+		chat = dto.GeneralOpenAIRequest{}
+		err = common.DecodeJson(reader, &chat)
+		toolDecoding.Release(decodeWeight)
+		reader.Close()
+		if err != nil {
+			return doRequest(c, req, info)
+		}
+	}
+	if len(chat.Messages) == 0 || !relaycommon.ChatAllowsToolCompatibility(&chat) {
+		return doRequest(c, req, info)
+	}
+	if info.ApiType == constant.APITypeMistral || info.ApiType == constant.APITypeZhipuV4 {
+		// Both converters omit parallel_tool_calls. Restore the constraint
+		// only on the compatibility copy. Mistral's "any" forces a call.
+		if info.ApiType == constant.APITypeMistral && chat.ToolChoice == "any" {
+			chat.ToolChoice = "required"
+		}
+		if original, ok := info.Request.(*dto.GeneralOpenAIRequest); ok && chat.ParallelTooCalls == nil {
+			chat.ParallelTooCalls = original.ParallelTooCalls
+		}
+	}
+	policy, err := toolcompat.NewPolicy(&chat)
+	if err != nil {
+		return nil, err
+	}
+	// Keep response limits even on inconclusive probes and history-only
+	// turns. An unverified provider must still honor mandatory calls, but
+	// never interpret ordinary text as a call without a validated strategy.
+	info.ToolCompatibility = &toolcompat.Policy{Required: policy.Required}
+	if len(policy.Allowed) == 0 && (len(chat.Tools) > 0 || slices.ContainsFunc(chat.Messages, func(message dto.Message) bool {
+		return message.Role == "tool" && strings.HasPrefix(message.ToolCallId, toolcompat.EmulatedCallIDPrefix)
+	})) {
+		// Explicitly disabled calls must also work on a cold text-only
+		// channel. Remove declarations and translate any previous results.
+		info.ToolCompatibility = policy
+		return doPromptChatRequest(c, info, req, &chat, policy, nil)
+	}
+
+	probe, key, err := chatToolProbe(a, c, info, req, &chat)
+	if err != nil {
+		return nil, err
+	}
+	if key == "" {
+		return doRequest(c, req, info)
+	}
+	ctx := req.Context()
+	var strategy service.ToolStrategy
+	if len(policy.Allowed) == 0 {
+		// A history-only turn can follow an emulated call. Never initiate a
+		// probe when there is no callable function on the current turn.
+		strategy, err = service.LookupToolStrategy(ctx, key, weight)
+	} else {
+		strategy, err = probe.resolve(c, ctx, key, weight, false)
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if errors.Is(err, service.ErrToolProbeBusy) {
+			if len(policy.Allowed) == 0 {
+				return doRequest(c, req, info)
+			}
+			return nil, toolCapacityError()
+		}
+		logger.LogWarn(c, "tool compatibility storage unavailable")
+	}
+	if strategy == service.ToolUnknown {
+		return doRequest(c, req, info)
+	}
+
+	// A model can support functions while rejecting just a particular
+	// tool_choice or parallel_tool_calls option. Reuse the main native
+	// capability unless that exact combination has failed before. Never
+	// key by client-provided function names or definitions.
+	var optionKey string
+	if strategy != service.ToolPrompt && len(policy.Allowed) > 0 && (chat.ToolChoice != nil || chat.ParallelTooCalls != nil) {
+		choice, _ := chat.ToolChoice.(string)
+		if object, ok := chat.ToolChoice.(map[string]any); ok && object["type"] == "function" {
+			choice = "function"
+		} else if chat.ToolChoice != nil && choice == "" {
+			choice = "restricted"
+		}
+		options, err := common.Marshal([]any{key, choice, policy.Required, chat.ParallelTooCalls})
+		if err != nil {
+			return nil, err
+		}
+		optionKey = fmt.Sprintf("%x", sha256.Sum256(options))
+		if cached, _, _ := service.CachedToolStrategy(ctx, optionKey, weight, nil); cached == service.ToolPrompt {
+			strategy, key = cached, optionKey
+		}
+	}
+
+	invalidate := func(expected service.ToolStrategy) {
+		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+		defer cancel()
+		if err := service.InvalidateToolStrategy(writeCtx, key, expected); err != nil {
+			logger.LogWarn(c, "could not invalidate tool compatibility strategy")
+		}
+	}
+	if strategy == service.ToolRepair {
+		if err := policy.ValidateTextTools(chat.Tools); err != nil {
+			return nil, err
+		}
+	}
+	var rejected *http.Response
+	if strategy != service.ToolPrompt {
+		resp, err := doRequest(c, req, info)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			policy.Repair = strategy == service.ToolRepair
+			if !policy.Repair {
+				// Never interpret examples in ordinary native model output as
+				// tool calls. Keep only the mandatory-choice failure signal.
+				policy.Allowed = nil
+			}
+			policy.OnFailure = sync.OnceFunc(func() { invalidate(strategy) })
+			info.ToolCompatibility = policy
+			return resp, nil
+		}
+		if len(policy.Allowed) == 0 {
+			return resp, nil
+		}
+		// The provider explicitly rejected the tool request before any
+		// generation. Verify a different strategy before one safe replay.
+		rejection := chatToolRejection(resp)
+		if rejection == toolcompat.NoRejection {
+			return resp, nil
+		}
+		switch rejection {
+		case toolcompat.RejectFunctions:
+			invalidate(strategy)
+		case toolcompat.RejectOptions:
+			if optionKey == "" {
+				return resp, nil
+			}
+			key = optionKey
+		}
+		strategy, err = probe.resolve(c, ctx, key, weight, true)
+		if err != nil || strategy != service.ToolPrompt {
+			return resp, nil
+		}
+		rejected = resp
+	}
+
+	if len(policy.Allowed) > 0 {
+		policy.OnFailure = sync.OnceFunc(func() { invalidate(service.ToolPrompt) })
+		info.ToolCompatibility = policy
+	}
+	return doPromptChatRequest(c, info, req, &chat, policy, rejected)
+}
+
+func doPromptChatRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.Request, chat *dto.GeneralOpenAIRequest, policy *toolcompat.Policy, rejected *http.Response) (*http.Response, error) {
+	weight := min(max(req.ContentLength, 64<<10), toolWorkBytes)
+	if !toolWork.TryAcquire(weight) {
+		if rejected != nil {
+			return rejected, nil
+		}
+		return nil, toolCapacityError()
+	}
+	defer toolWork.Release(weight)
+	if rejected != nil {
+		rejected.Body.Close()
+	}
+	if err := policy.ApplyPrompt(chat); err != nil {
+		return nil, err
+	}
+	// Keep extension fields and exact numeric values added by channel
+	// operations. Only replace messages and the incompatible tool options.
+	reader, err := req.GetBody()
+	if err != nil {
+		return nil, err
+	}
+	// Read one copy of the original wire JSON. Decoding the whole body
+	// into RawMessages and marshaling the message list separately would
+	// create several extra full copies of embedded media.
+	var wire strings.Builder
+	wire.Grow(int(min(req.ContentLength, 128<<20)))
+	_, err = io.CopyN(&wire, reader, req.ContentLength)
+	reader.Close()
+	if err != nil {
+		return nil, err
+	}
+	fields := map[string]any{"messages": chat.Messages}
+	gjson.Parse(wire.String()).ForEach(func(key, value gjson.Result) bool {
+		switch key.Str {
+		case "messages", "tools", "tool_choice", "parallel_tool_calls":
+		default:
+			fields[key.Str] = json.RawMessage(common.StringToByteSlice(value.Raw))
+		}
+		return true
+	})
+	data, err := common.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	outbound, closer, err := relaycommon.NewOutboundJSONBody(data)
+	if err != nil {
+		return nil, err
+	}
+	defer closer.Close()
+	forward := req.Clone(req.Context())
+	forward.Body, forward.GetBody = io.NopCloser(outbound), nil
+	ApplyUpstreamBodyMetadata(forward, outbound)
+	return doRequest(c, forward, info)
+}
+
+// Release the upstream connection before probing again. Keep the provider
+// error available for the ordinary mapper if the strategy cannot be changed.
+func chatToolRejection(resp *http.Response) toolcompat.Rejection {
+	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
+		return toolcompat.NoRejection
+	}
+	body, err := service.ReadUpstreamErrorBody(resp)
+	resp.Body = io.NopCloser(bytes.NewReader(body))
+	if err != nil {
+		return toolcompat.NoRejection
+	}
+	return toolcompat.ClassifyRejection(resp.StatusCode, body)
+}

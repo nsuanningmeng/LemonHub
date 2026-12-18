@@ -24,6 +24,18 @@ import (
 // is immutable for the life of this request and has its own independent cap.
 var extracting atomic.Int64
 
+// ExcludeToolProbeWait preserves the remainder of the shared review budget
+// while the relay waits for synthetic tool detection. That wait can outlast
+// the entire review timeout before the rewritten body reaches BeforeSend.
+// Neither a spent review budget nor the client deadline can be renewed.
+func ExcludeToolProbeWait(c *gin.Context, started time.Time) {
+	r := current(c)
+	if r == nil || !r.active || r.rejected || !started.Before(r.deadline) {
+		return
+	}
+	r.deadline = r.deadline.Add(time.Since(started))
+}
+
 func (r *request) evaluate(c *gin.Context, outbound *http.Request) {
 	start := time.Now()
 	if r.reviewStarted.IsZero() {

@@ -70,6 +70,7 @@ import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Combobox } from '@/components/ui/combobox'
+import { FieldContent } from '@/components/ui/field'
 import {
   Form,
   FormControl,
@@ -294,6 +295,7 @@ const SENSITIVE_FORM_FIELDS = [
   'azure_responses_version',
   'force_format',
   'thinking_to_content',
+  'tool_call_compatibility_enabled',
   'proxy',
   'http_protocol',
   'http2_connection_shards',
@@ -353,6 +355,7 @@ function hasAdvancedSettingsValues(values: ChannelFormValues): boolean {
     values.system_prompt?.trim() ||
     values.force_format ||
     values.thinking_to_content ||
+    values.tool_call_compatibility_enabled ||
     values.pass_through_body_enabled ||
     values.system_prompt_override ||
     values.error_override_enabled ||
@@ -809,6 +812,9 @@ export function ChannelMutateDrawer({
   const currentHeaderOverride = form.watch('header_override')
   const currentForceFormat = form.watch('force_format')
   const currentThinkingToContent = form.watch('thinking_to_content')
+  const currentToolCallCompatibility = form.watch(
+    'tool_call_compatibility_enabled'
+  )
   const currentPassThroughBodyEnabled = form.watch('pass_through_body_enabled')
   const currentDisableTaskPollingSleep = form.watch(
     'disable_task_polling_sleep'
@@ -1098,6 +1104,7 @@ export function ChannelMutateDrawer({
   const extraSettingsConfigured = Boolean(
     currentForceFormat ||
     currentThinkingToContent ||
+    currentToolCallCompatibility ||
     currentPassThroughBodyEnabled ||
     currentDisableTaskPollingSleep ||
     currentProxy?.trim() ||
@@ -4550,6 +4557,35 @@ export function ChannelMutateDrawer({
                                     <FormControl>
                                       <Switch
                                         checked={field.value}
+                                        onCheckedChange={field.onChange}
+                                      />
+                                    </FormControl>
+                                  </FormItem>
+                                )}
+                              />
+
+                              <FormField
+                                control={form.control}
+                                name='tool_call_compatibility_enabled'
+                                render={({ field }) => (
+                                  <FormItem className='flex items-center justify-between gap-4 px-4 py-3'>
+                                    <FieldContent className='min-w-0 wrap-anywhere'>
+                                      <FormLabel>
+                                        {t('Adaptive tool calling')}
+                                      </FormLabel>
+                                      <FormDescription>
+                                        {t(
+                                          'Requires a supported OpenAI Chat Completions upstream. Excludes native Responses, Claude and Gemini routes and global or channel body passthrough. When needed, LemonHub checks tool support during at most one eligible test per channel per hour. The first tool request for an unverified model triggers a probe and may take longer. LemonHub remembers what works and adapts after failures. Probes and background rechecks near expiry may use extra upstream tokens.'
+                                        )}
+                                      </FormDescription>
+                                    </FieldContent>
+                                    <FormControl>
+                                      <Switch
+                                        checked={field.value}
+                                        disabled={
+                                          sensitiveLocked ||
+                                          currentPassThroughBodyEnabled
+                                        }
                                         onCheckedChange={field.onChange}
                                       />
                                     </FormControl>

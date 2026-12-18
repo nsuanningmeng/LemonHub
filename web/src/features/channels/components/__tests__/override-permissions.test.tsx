@@ -175,6 +175,64 @@ async function openOverrides() {
 }
 
 describe('restricted channel override editing', { timeout: 20000 }, () => {
+  test('enabling adaptive tool calling preserves hidden overrides and the hidden proxy', async () => {
+    channel = Object.assign(channel, { proxy_configured: true, setting: '{}' })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<EditingHarness />)
+    await openOverrides()
+    const toggle = screen.getByRole('switch', { name: 'Adaptive tool calling' })
+    expect(toggle).not.toBeChecked()
+    expect(toggle).toHaveAccessibleDescription(
+      /at most one eligible test per channel per hour/i
+    )
+    expect(toggle).toHaveAccessibleDescription(
+      /first tool request.*unverified model.*may take longer/i
+    )
+    expect(toggle).toHaveAccessibleDescription(
+      /background rechecks near expiry.*extra upstream tokens/i
+    )
+    toggle.focus()
+    await user.keyboard(' ')
+    expect(toggle).toBeChecked()
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledOnce())
+    const payload = put.mock.calls[0]?.[1] as Channel
+    const settings = JSON.parse(payload.setting ?? '{}')
+    expect(settings).toHaveProperty('tool_call_compatibility_enabled', true)
+    expect(settings).not.toHaveProperty('proxy')
+    expect(payload).not.toHaveProperty('param_override')
+    expect(payload).not.toHaveProperty('header_override')
+  })
+
+  test('body passthrough locks the saved tool setting until passthrough is disabled', async () => {
+    channel.setting = JSON.stringify({
+      pass_through_body_enabled: true,
+      tool_call_compatibility_enabled: true,
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockResolvedValue({ data: { success: true } })
+    const user = userEvent.setup()
+    render(<EditingHarness />)
+    await openOverrides()
+    const toggle = screen.getByRole('switch', { name: 'Adaptive tool calling' })
+    expect(toggle).toBeChecked()
+    expect(toggle).toHaveAttribute('aria-disabled', 'true')
+    await user.click(screen.getByRole('switch', { name: 'Pass Through Body' }))
+    expect(toggle).not.toHaveAttribute('aria-disabled', 'true')
+    await user.click(toggle)
+    await user.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledOnce())
+    const payload = put.mock.calls[0]?.[1] as Channel
+    expect(JSON.parse(payload.setting ?? '{}')).toMatchObject({
+      pass_through_body_enabled: false,
+      tool_call_compatibility_enabled: false,
+    })
+  })
+
   test('a routing edit preserves hidden proxy, custom routes and credential-bearing base URL', async () => {
     channel = Object.assign(channel, {
       type: CHANNEL_TYPE_ADVANCED_CUSTOM,
@@ -446,6 +504,9 @@ test.each([true, false])(
     render(<EditingHarness />)
     const input = await openOverrides()
     expect(input).toBeDisabled()
+    expect(
+      screen.getByRole('switch', { name: 'Adaptive tool calling' })
+    ).toHaveAttribute('aria-disabled', 'true')
     expect(input).toHaveValue(secretView ? channel.header_override : '')
     expect(
       screen.getByRole('textbox', { name: 'Parameter Override' })

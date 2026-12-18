@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -141,14 +143,39 @@ func ClaudeErrorWrapperLocal(err error, code string, statusCode int) *dto.Claude
 	return claudeErr
 }
 
+// ReadUpstreamErrorBody bounds the error envelope separately from generated
+// content. A broken upstream can keep an HTTP error open indefinitely even
+// after sending its headers. Never classify a partial envelope as a retry.
+func ReadUpstreamErrorBody(resp *http.Response) ([]byte, error) {
+	const maxErrorBytes = 1 << 20
+	body := resp.Body
+	closeBody := sync.OnceFunc(func() { _ = body.Close() })
+	defer closeBody()
+	if resp.ContentLength > maxErrorBytes {
+		return nil, errors.New("upstream error body too large")
+	}
+	timer := time.AfterFunc(15*time.Second, closeBody)
+	data, err := io.ReadAll(io.LimitReader(body, maxErrorBytes+1))
+	if !timer.Stop() {
+		return nil, context.DeadlineExceeded
+	}
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxErrorBytes {
+		return nil, errors.New("upstream error body too large")
+	}
+	return data, nil
+}
+
 func RelayErrorHandler(ctx context.Context, resp *http.Response, showBodyWhenFail bool) (newApiErr *types.NewAPIError) {
 	newApiErr = types.InitOpenAIError(types.ErrorCodeBadResponseStatusCode, resp.StatusCode)
 
-	responseBody, err := io.ReadAll(resp.Body)
+	responseBody, err := ReadUpstreamErrorBody(resp)
 	if err != nil {
+		newApiErr.Err = fmt.Errorf("bad response status code %d", resp.StatusCode)
 		return
 	}
-	CloseResponseBodyGracefully(resp)
 	var errResponse dto.GeneralErrorResponse
 	responseBodyText := string(responseBody)
 	responseBodyPreview := common.LocalLogPreview(responseBodyText)

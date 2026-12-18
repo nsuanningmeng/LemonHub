@@ -409,7 +409,11 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, err
 	}
+	adaptTools := info.ToolChatRequest != nil && supportsChatToolCompatibility(info, req.Header, headerOverride)
 	applyHeaderOverrideToRequest(req, headerOverride)
+	if adaptTools {
+		return doChatToolRequest(a, c, info, req)
+	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {
 		return nil, fmt.Errorf("do request failed: %w", err)

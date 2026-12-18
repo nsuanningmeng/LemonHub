@@ -62,12 +62,12 @@ func TestStatus(c *gin.Context) {
 func GetStatus(c *gin.Context) {
 
 	cs := console_setting.GetConsoleSetting()
+	perfSetting := perf_metrics_setting.GetSetting()
 	common.OptionMapRWMutex.RLock()
 	defer common.OptionMapRWMutex.RUnlock()
 
 	passkeySetting := system_setting.GetPasskeySettings()
 	legalSetting := system_setting.GetLegalSettings()
-	perfSetting := perf_metrics_setting.GetSetting()
 
 	data := gin.H{
 		"version":                     common.Version,

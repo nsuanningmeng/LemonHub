@@ -3,6 +3,7 @@ package perf_metrics_setting
 import (
 	"strings"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/config"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 )
@@ -45,6 +46,9 @@ func init() {
 }
 
 func GetSetting() PerfMetricsSetting {
+	// The option refresh writes registered settings under this same lock.
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
 	return perfMetricsSetting
 }
 
@@ -57,7 +61,7 @@ func GetSetting() PerfMetricsSetting {
 // every error so a typo never
 // silently hides outages.
 func ShouldCountErrorAsFailure(statusCode int) bool {
-	raw := strings.TrimSpace(perfMetricsSetting.ErrorCodeWhitelist)
+	raw := strings.TrimSpace(GetSetting().ErrorCodeWhitelist)
 	if raw == "" {
 		return true
 	}
@@ -74,7 +78,7 @@ func ShouldCountErrorAsFailure(statusCode int) bool {
 }
 
 func GetBucketSeconds() int64 {
-	switch perfMetricsSetting.BucketTime {
+	switch GetSetting().BucketTime {
 	case "minute":
 		return 60
 	case "5min":
@@ -87,8 +91,9 @@ func GetBucketSeconds() int64 {
 }
 
 func GetFlushIntervalMinutes() int {
-	if perfMetricsSetting.FlushInterval < 1 {
+	interval := GetSetting().FlushInterval
+	if interval < 1 {
 		return 1
 	}
-	return perfMetricsSetting.FlushInterval
+	return interval
 }
