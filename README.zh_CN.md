@@ -126,8 +126,8 @@ LemonHub 的邀请返佣系统包括：
 
 ### 10. 打包与文档
 
-- Docker 镜像发布到 GitHub Container Registry（`ghcr.io/nsuanningmeng/lemonhub`），多架构（amd64 + arm64）；`docker-compose` 默认指向分支镜像。
-- GitHub Releases 提供 Linux、macOS、Windows 服务端程序、Windows Electron 应用及校验文件。
+- `v0.5.29` 之后的新版本仅通过 GitHub Container Registry（`ghcr.io/nsuanningmeng/lemonhub`）发布 Docker 镜像，支持 `linux/amd64` 和 `linux/arm64`。`docker-compose` 默认使用该镜像。
+- GitHub Releases 提供各新版本的更新说明和 `docker pull` 命令。历史版本的附件仍可下载。
 - 提供英文、简体中文、繁体中文、法文与日文 README，以及分步的子站 / 代理教程。
 
 > 第一次接触代理模式？请看分步指南：**[子站 / 代理加盟保姆级指南（中文）](./docs/subsite-guide.md)** · [English](./docs/subsite-guide.en.md)
@@ -283,7 +283,7 @@ LemonHub 会定期与上游 new-api 同步。
 ## 帮助与贡献
 
 - 问题与需求：[LemonHub Issues](https://github.com/nsuanningmeng/LemonHub/issues)
-- 版本与下载：[GitHub Releases](https://github.com/nsuanningmeng/LemonHub/releases)
+- [版本说明与镜像拉取命令](https://github.com/nsuanningmeng/LemonHub/releases)
 - 子站指南：[中文](./docs/subsite-guide.md) · [English](./docs/subsite-guide.en.md)
 - 网关 / API 参考：[new-api 文档](https://docs.newapi.pro)
 

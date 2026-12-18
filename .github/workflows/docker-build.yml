@@ -81,8 +81,8 @@ jobs:
             echo "::error::Docker publishing requires a tag push or workflow_dispatch tag input"
             exit 1
           fi
-          if ! [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
-            echo "::error::Tag '$TAG' is not a valid container tag"
+          if [[ "$TAG" == latest ]] || ! [[ "$TAG" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+            echo "::error::Tag '$TAG' is not a valid version tag"
             exit 1
           fi
           git fetch --no-tags --force origin "refs/tags/${TAG}:refs/tags/${TAG}"
@@ -215,6 +215,8 @@ jobs:
   create_version_manifest:
     name: Create versioned multi-arch manifest
     needs: [resolve_source, build_single_arch]
+    outputs:
+      digest: ${{ steps.sign.outputs.digest }}
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
 
@@ -287,10 +289,22 @@ jobs:
       - name: Install cosign
         uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
-      - name: Sign versioned manifest with cosign
+      - name: Verify both platforms and sign the versioned manifest
+        id: sign
+        env:
+          SOURCE_COMMIT: ${{ needs.resolve_source.outputs.commit }}
         run: |
-          VERSION_DIGEST=$(docker buildx imagetools inspect ghcr.io/nsuanningmeng/lemonhub:${TAG} --format '{{.Manifest.Digest}}')
-          cosign sign --yes ghcr.io/nsuanningmeng/lemonhub@${VERSION_DIGEST}
+          set -euo pipefail
+          IMAGE=ghcr.io/nsuanningmeng/lemonhub
+          VERSION_DIGEST=$(docker buildx imagetools inspect "$IMAGE:$TAG" --format '{{.Manifest.Digest}}')
+          [[ "$VERSION_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker buildx imagetools inspect "$IMAGE@$VERSION_DIGEST" --raw |
+            jq -e --arg sha "$SOURCE_COMMIT" --arg tag "$TAG" '
+              .annotations["org.opencontainers.image.revision"] == $sha and
+              .annotations["org.opencontainers.image.version"] == $tag and
+              ([.manifests[].platform | select(.os == "linux") | .architecture] | sort == ["amd64","arm64"])'
+          cosign sign --yes "$IMAGE@$VERSION_DIGEST"
+          echo "digest=$VERSION_DIGEST" >> "$GITHUB_OUTPUT"
 
       - name: Manifest summary
         run: |
@@ -303,6 +317,8 @@ jobs:
     name: Promote newest stable image to latest
     needs: [classify_latest, resolve_source, build_single_arch, create_version_manifest]
     if: needs.classify_latest.outputs.promote == 'true'
+    outputs:
+      promoted: ${{ steps.latest.outputs.promote }}
     runs-on: ubuntu-latest
     concurrency:
       group: docker-latest-promotion
@@ -365,12 +381,13 @@ jobs:
 
       - name: Promote immutable version manifest
         if: steps.latest.outputs.promote == 'true'
+        env:
+          VERSION_DIGEST: ${{ needs.create_version_manifest.outputs.digest }}
         run: |
-          VERSION_DIGEST=$(docker buildx imagetools inspect ghcr.io/nsuanningmeng/lemonhub:${TAG} --format '{{.Manifest.Digest}}')
           for attempt in {1..5}; do
             if docker buildx imagetools create \
                  -t ghcr.io/nsuanningmeng/lemonhub:latest \
-                 ghcr.io/nsuanningmeng/lemonhub:${TAG}; then
+                 "ghcr.io/nsuanningmeng/lemonhub@${VERSION_DIGEST}"; then
               LATEST_DIGEST=$(docker buildx imagetools inspect ghcr.io/nsuanningmeng/lemonhub:latest --format '{{.Manifest.Digest}}')
               if [ "$VERSION_DIGEST" = "$LATEST_DIGEST" ]; then
                 exit 0
@@ -391,3 +408,21 @@ jobs:
         run: |
           LATEST_DIGEST=$(docker buildx imagetools inspect ghcr.io/nsuanningmeng/lemonhub:latest --format '{{.Manifest.Digest}}')
           cosign sign --yes ghcr.io/nsuanningmeng/lemonhub@${LATEST_DIGEST}
+
+  publish_release:
+    name: Release notes
+    needs: [resolve_source, classify_latest, create_version_manifest, promote_latest]
+    # Non-stable and older tags skip promotion. Manual image rebuilds never publish a release.
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      !github.event.deleted && !contains(github.ref_name, '-alpha') &&
+      needs.resolve_source.result == 'success' && needs.classify_latest.result == 'success' &&
+      needs.create_version_manifest.result == 'success' &&
+      (needs.promote_latest.result == 'success' || needs.promote_latest.result == 'skipped')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml
+    with:
+      source_commit: ${{ needs.resolve_source.outputs.commit }}
+      digest: ${{ needs.create_version_manifest.outputs.digest }}
+      promoted: ${{ needs.promote_latest.outputs.promoted == 'true' }}

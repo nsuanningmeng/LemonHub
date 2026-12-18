@@ -31,7 +31,7 @@ LemonHub is a Go-based fork of new-api. It aggregates 40+ upstream AI providers 
 ### 数据升级与发布
 
 - 涉及启动迁移或持久化兼容性时，用含代表性旧数据的数据库验证升级和重复启动。用 MySQL 8.2 验收应用镜像升级时，在隔离环境中用原数据库镜像和卷重建容器，再将备份恢复到新卷。逐阶段比对主库及独立日志库的旧行、字段值、索引和预期 DDL，并实际使用旧凭据登录或调用 API。生产停机预算需在真实规模的克隆库上单独测量。参见 [MySQL 升级验收记录](docs/mysql82-release-v0.5.6-2026-10-24.md) 和 [生产升级手册](docs/mysql82-production-upgrade.md)。
-- 执行发布任务时，从上一正式标签复核完整差异，在 `.github/release-notes/<tag>.md` 写明用户可见变化和升级影响。完整 CI 由 PR 事件或手动触发。核对通过 CI 的提交 SHA，将主分支快进到该提交，再创建并推送新的附注标签。等待 Release 和镜像工作流结束，核对发布附件及 `linux/amd64`、`linux/arm64` 镜像清单。生产部署按单独的部署任务执行。参见 [发布审查记录](docs/release-review-v0.5.6.md)。
+- 执行发布任务时，从上一正式标签复核完整差异，在 `.github/release-notes/<tag>.md` 写明用户可见变化和升级影响。完整 CI 由 PR 事件或手动触发。核对通过 CI 的提交 SHA，将主分支快进到该提交，再创建并推送新的附注标签。v0.5.29 之后的版本仅发布 Docker 镜像。等待 `docker-build.yml` 完成，核对签名、镜像摘要、来源提交及 `linux/amd64`、`linux/arm64` 清单。核对 GitHub Release 的版本说明和镜像拉取命令，确认没有上传程序附件。生产部署按单独的部署任务执行。早期多平台发布流程见 [历史审查记录](docs/release-review-v0.5.6.md)。
 
 ## Tech Stack
 

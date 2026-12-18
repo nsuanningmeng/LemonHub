@@ -126,8 +126,8 @@ LemonHub の紹介報酬システムには、以下の機能があります:
 
 ### 10. パッケージングとドキュメント
 
-- Docker イメージは GitHub Container Registry（`ghcr.io/nsuanningmeng/lemonhub`）に公開され、マルチアーキテクチャ（amd64 + arm64）に対応します。`docker-compose` はデフォルトでフォークのイメージを指します。
-- GitHub Releases では、Linux・macOS・Windows 向けのサーバーバイナリ、Windows 向け Electron アプリ、チェックサムファイルを提供します。
+- `v0.5.29` より後のバージョンは、GitHub Container Registry（`ghcr.io/nsuanningmeng/lemonhub`）で `linux/amd64` と `linux/arm64` に対応した Docker イメージのみを配布します。`docker-compose` はデフォルトでこのイメージを使用します。
+- GitHub Releases には、新しいバージョンごとにリリースノートと `docker pull` コマンドを掲載します。過去のリリースの添付ファイルは引き続きダウンロードできます。
 - 英語・簡体字中国語・繁体字中国語・フランス語・日本語の README と、サブサイト／代理店向けの手順ガイドを提供します。
 
 > エージェントモデルが初めての方は、ステップバイステップのガイドをご覧ください: **[サブサイト／エージェントフランチャイズ・ガイド（中文）](./docs/subsite-guide.md)** · [English](./docs/subsite-guide.en.md)
@@ -282,7 +282,7 @@ AGPLv3 第 7 条の追加条項に従い、改変版は適切な法的／About�
 ## ヘルプとコントリビュート
 
 - Issue と機能リクエスト: [LemonHub Issues](https://github.com/nsuanningmeng/LemonHub/issues)
-- リリースとダウンロード: [GitHub Releases](https://github.com/nsuanningmeng/LemonHub/releases)
+- [リリースノートと Docker イメージの取得コマンド](https://github.com/nsuanningmeng/LemonHub/releases)
 - サブサイトガイド: [中文](./docs/subsite-guide.md) · [English](./docs/subsite-guide.en.md)
 - ゲートウェイ／API リファレンス: [new-api docs](https://docs.newapi.pro)
 

@@ -126,8 +126,8 @@ LemonHub's referral system includes:
 
 ### 10. Packaging and documentation
 
-- Docker images are published to GitHub Container Registry (`ghcr.io/nsuanningmeng/lemonhub`), multi-arch (amd64 + arm64); `docker-compose` points at the fork image by default.
-- GitHub Releases provide server binaries for Linux, macOS and Windows, a Windows Electron app, and checksum files.
+- After `v0.5.29`, LemonHub ships only as a Docker image for `linux/amd64` and `linux/arm64` on GitHub Container Registry (`ghcr.io/nsuanningmeng/lemonhub`). `docker-compose` uses this image by default.
+- Each new GitHub Release includes release notes and a `docker pull` command. Existing release attachments remain available.
 - README editions in English, Simplified Chinese, Traditional Chinese, French and Japanese, plus step-by-step sub-site / agent guides.
 
 > New to the agent model? Read the step-by-step guide: **[Sub-site / Agent Franchise Guide (中文)](./docs/subsite-guide.md)** · [English](./docs/subsite-guide.en.md)
@@ -283,7 +283,7 @@ This is an open-source project developed based on [One API](https://github.com/s
 ## Help and Contributing
 
 - Issues and feature requests: [LemonHub Issues](https://github.com/nsuanningmeng/LemonHub/issues)
-- Releases and downloads: [GitHub Releases](https://github.com/nsuanningmeng/LemonHub/releases)
+- [Release notes and Docker pull commands](https://github.com/nsuanningmeng/LemonHub/releases)
 - Sub-site guide: [中文](./docs/subsite-guide.md) · [English](./docs/subsite-guide.en.md)
 - Gateway/API reference: [new-api docs](https://docs.newapi.pro)
 

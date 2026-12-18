@@ -126,8 +126,8 @@ Le système de parrainage de LemonHub comprend :
 
 ### 10. Empaquetage et documentation
 
-- Les images Docker sont publiées sur GitHub Container Registry (`ghcr.io/nsuanningmeng/lemonhub`), multi-arch (amd64 + arm64) ; `docker-compose` pointe par défaut vers l'image du fork.
-- Les GitHub Releases proposent des binaires serveur pour Linux, macOS et Windows, une application Electron pour Windows et des fichiers de sommes de contrôle.
+- Après la version `v0.5.29`, LemonHub est distribué uniquement sous forme d'image Docker pour `linux/amd64` et `linux/arm64` sur GitHub Container Registry (`ghcr.io/nsuanningmeng/lemonhub`). `docker-compose` utilise cette image par défaut.
+- GitHub Releases indique les notes de version et la commande `docker pull` pour chaque nouvelle version. Les fichiers joints aux versions précédentes restent disponibles.
 - Des éditions du README en anglais, chinois simplifié, chinois traditionnel, français et japonais, ainsi que des guides pas à pas pour les sous-sites et agents.
 
 > Nouveau dans le modèle d'agent ? Lisez le guide pas à pas : **[Guide des sous-sites / franchise d'agents (中文)](./docs/subsite-guide.md)** · [English](./docs/subsite-guide.en.md)
@@ -282,7 +282,7 @@ Il s'agit d'un projet open source développé à partir de [One API](https://git
 ## Aide et contributions
 
 - Problèmes et demandes de fonctionnalités : [LemonHub Issues](https://github.com/nsuanningmeng/LemonHub/issues)
-- Versions et téléchargements : [GitHub Releases](https://github.com/nsuanningmeng/LemonHub/releases)
+- [Notes de version et commandes de téléchargement de l'image Docker](https://github.com/nsuanningmeng/LemonHub/releases)
 - Guide des sous-sites : [中文](./docs/subsite-guide.md) · [English](./docs/subsite-guide.en.md)
 - Référence passerelle/API : [documentation new-api](https://docs.newapi.pro)
 
