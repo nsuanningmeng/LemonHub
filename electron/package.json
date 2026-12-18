@@ -155,6 +155,9 @@
     }
   },
   "overrides": {
+    "app-builder-lib@26.15.3": {
+      "semver@~7.7.3": "7.8.6"
+    },
     "undici@6": "6.29.1",
     "global-agent@3": "4.1.6",
     "@electron/asar": "4.3.1",
