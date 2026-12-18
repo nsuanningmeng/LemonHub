@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/pkg/riskgate"
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -146,7 +147,8 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		return
 	}
 
-	needSensitiveCheck := setting.ShouldCheckPromptSensitive()
+	sensitiveMode := setting.SensitivePromptMode()
+	needSensitiveCheck := sensitiveMode != "off"
 	needCountToken := constant.CountToken
 	// Avoid building huge CombineText (strings.Join) when token counting and sensitive check are both disabled.
 	var meta *types.TokenCountMeta
@@ -157,9 +159,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	if needSensitiveCheck && meta != nil {
-		contains, words := service.CheckSensitiveText(meta.CombineText)
-		if contains {
-			logger.LogWarn(c, fmt.Sprintf("user sensitive words detected: %s", strings.Join(words, ", ")))
+		contains, _ := service.CheckSensitiveText(meta.CombineText)
+		if contains && sensitiveMode == "warn" {
+			logger.LogWarn(c, "sensitive-word list matched (warning only)")
+		} else if contains {
+			logger.LogWarn(c, "sensitive-word list matched (enforced)")
 			newAPIError = types.NewErrorWithStatusCode(errors.New("request contains content blocked by the configured sensitive-word policy"), types.ErrorCodeSensitiveWordsDetected, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 			return
 		}
@@ -181,6 +185,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	// common.SetContextKey(c, constant.ContextKeyTokenCountMeta, meta)
 
+	if !riskgate.BeforeBilling(c, relayInfo.OriginModelName) {
+		return
+	}
 	if priceData.FreeModel {
 		logger.LogInfo(c, fmt.Sprintf("模型 %s 免费，跳过预扣费", relayInfo.OriginModelName))
 	} else {
@@ -242,6 +249,9 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			break
 		}
 		addUsedChannel(c, channel.Id)
+		if relayInfo.RetryIndex > 0 {
+			riskgate.Retry(c)
+		}
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
 			newAPIError = billingErr
 			break
@@ -285,6 +295,21 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 			newAPIError = relayHandler(c, relayInfo)
 		}
 
+		if riskgate.Rejected(c) {
+			newAPIError = nil
+			if relayInfo.Billing != nil {
+				relayInfo.Billing.Refund(c)
+			}
+			return
+		}
+		if newAPIError == nil {
+			riskgate.UpstreamOutcome(c, false, "")
+			if relayInfo.HasSendResponse() {
+				riskgate.FirstToken(c, relayInfo.FirstResponseTime)
+			}
+		} else {
+			riskgate.UpstreamOutcome(c, true, string(newAPIError.GetErrorCode()))
+		}
 		if newAPIError != nil {
 			// A context ending later cannot erase a previously classified upstream error.
 			requestErr := c.Request.Context().Err()

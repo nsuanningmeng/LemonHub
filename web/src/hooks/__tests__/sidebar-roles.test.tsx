@@ -49,12 +49,21 @@ function SidebarLinks() {
 
 let client: QueryClient
 
-function renderSidebar(role: number, adminConfig = '', userConfig = '') {
+function renderSidebar(
+  role: number,
+  adminConfig = '',
+  userConfig = '',
+  list?: boolean
+) {
   useAuthStore.getState().auth.setUser({
     id: 1,
     username: 'operator',
     role,
     sidebar_modules: userConfig,
+    permissions:
+      list === undefined
+        ? undefined
+        : { admin_permissions: { content_risk: { list } } },
   })
   client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
@@ -103,6 +112,9 @@ test.each([
     expect(screen.getByRole('link', { name: 'My Rewards' })).toHaveAttribute(
       'href',
       '/rewards'
+    )
+    expect(Boolean(screen.queryByRole('link', { name: 'Content risk' }))).toBe(
+      role >= ROLE.SITE_ADMIN
     )
     expect(Boolean(screen.queryByRole('link', { name: 'Reward Center' }))).toBe(
       role >= ROLE.ADMIN
@@ -169,3 +181,27 @@ test.each(['admin', 'user'])(
     expect(screen.getByRole('link', { name: 'Wallet' })).toBeVisible()
   }
 )
+
+test('legacy admin menus include content risk when the setting is absent', async () => {
+  const legacy = JSON.stringify({ admin: { enabled: true, channel: true } })
+  renderSidebar(ROLE.ADMIN, legacy, legacy)
+  expect(
+    await screen.findByRole('link', { name: 'Content risk' })
+  ).toHaveAttribute('href', '/content-risk')
+})
+
+test('administrative content risk menu restrictions override a personal preference', async () => {
+  renderSidebar(
+    ROLE.ADMIN,
+    JSON.stringify({ admin: { enabled: true, content_risk: false } }),
+    JSON.stringify({ admin: { enabled: true, content_risk: true } })
+  )
+  await screen.findByRole('link', { name: 'Channels' })
+  expect(screen.queryByRole('link', { name: 'Content risk' })).toBeNull()
+})
+
+test('revoked record access hides the risk console for administrators', async () => {
+  renderSidebar(ROLE.ADMIN, '', '', false)
+  await screen.findByRole('link', { name: 'Channels' })
+  expect(screen.queryByRole('link', { name: 'Content risk' })).toBeNull()
+})

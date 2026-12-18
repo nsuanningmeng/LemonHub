@@ -751,6 +751,7 @@ func generateDefaultSidebarConfig(userRole int) string {
 			"models":           true,
 			"redemption":       true,
 			"reward_campaigns": true,
+			"content_risk":     true,
 			"user":             true,
 			"setting":          false, // 管理员不能访问系统设置
 		}
@@ -762,6 +763,7 @@ func generateDefaultSidebarConfig(userRole int) string {
 			"models":           true,
 			"redemption":       true,
 			"reward_campaigns": true,
+			"content_risk":     true,
 			"user":             true,
 			"setting":          true,
 		}
@@ -1300,6 +1302,15 @@ func ManageUser(c *gin.Context) {
 	}
 	switch req.Action {
 	case "disable":
+		if user.Status == common.UserStatusDisabled && user.Role != common.RoleRootUser {
+			// A separate manual hold supersedes any earlier automatic ban.
+			version, err := model.BumpUserAuthVersion(user.Id)
+			if err != nil {
+				common.ApiError(c, err)
+				return
+			}
+			user.AuthVersion = version
+		}
 		user.Status = common.UserStatusDisabled
 		if user.Role == common.RoleRootUser {
 			common.ApiErrorI18n(c, i18n.MsgUserCannotDisableRootUser)

@@ -26,6 +26,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { NativeSelect } from '@/components/ui/native-select'
 
 import { handleCopyChannel } from '../../lib'
 import { useChannels } from '../channels-provider'
@@ -43,10 +44,18 @@ export function CopyChannelDialog({
   const { currentRow } = useChannels()
   const queryClient = useQueryClient()
   const [suffix, setSuffix] = useState('_copy')
+  const [review, setReview] = useState('enabled')
   const [resetBalance, setResetBalance] = useState(true)
   const [isCopying, setIsCopying] = useState(false)
 
   if (!currentRow) return null
+
+  const close = () => {
+    setSuffix('_copy')
+    setResetBalance(true)
+    setReview('enabled')
+    onOpenChange(false)
+  }
 
   const handleCopy = async () => {
     setIsCopying(true)
@@ -56,13 +65,12 @@ export function CopyChannelDialog({
       {
         suffix,
         reset_balance: resetBalance,
+        inherit_content_risk: review === 'inherit' || undefined,
+        content_risk_enabled:
+          review === 'inherit' ? undefined : review === 'enabled',
       },
       queryClient,
-      () => {
-        onOpenChange(false)
-        setSuffix('_copy')
-        setResetBalance(true)
-      }
+      close
     )
 
     setIsCopying(false)
@@ -71,7 +79,9 @@ export function CopyChannelDialog({
   return (
     <Dialog
       open={open}
-      onOpenChange={onOpenChange}
+      onOpenChange={(next) => {
+        if (!next && !isCopying) close()
+      }}
       title={t('Copy Channel')}
       description={
         <>
@@ -83,11 +93,7 @@ export function CopyChannelDialog({
       bodyClassName='space-y-4'
       footer={
         <>
-          <Button
-            variant='outline'
-            onClick={() => onOpenChange(false)}
-            disabled={isCopying}
-          >
+          <Button variant='outline' onClick={close} disabled={isCopying}>
             {t('Cancel')}
           </Button>
           <Button onClick={handleCopy} disabled={isCopying}>
@@ -113,6 +119,21 @@ export function CopyChannelDialog({
           </p>
         </div>
 
+        <label className='grid gap-1.5 text-sm'>
+          {t('Content review')}
+          <NativeSelect
+            value={review}
+            onChange={(e) => setReview(e.target.value)}
+            disabled={isCopying}
+            className='w-full'
+          >
+            <option value='enabled'>{t('Enabled with the site policy')}</option>
+            <option value='inherit'>
+              {t('Inherit the original channel settings')}
+            </option>
+            <option value='disabled'>{t('Disabled')}</option>
+          </NativeSelect>
+        </label>
         <div className='flex items-center space-x-2'>
           <Checkbox
             id='reset-balance'

@@ -32,6 +32,7 @@ const defaultSecuritySettings: SecuritySettings = {
   ModelRequestRateLimitGroup: '',
   CheckSensitiveEnabled: false,
   CheckSensitiveOnPromptEnabled: false,
+  SensitiveWordsWarnOnlyEnabled: false,
   SensitiveWordsWholeWordEnabled: false,
   SensitiveWords: '',
   'fetch_setting.enable_ssrf_protection': true,

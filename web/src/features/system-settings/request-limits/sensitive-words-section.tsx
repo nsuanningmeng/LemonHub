@@ -17,8 +17,8 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect } from 'react'
-import { useForm } from 'react-hook-form'
+import { useQueryClient } from '@tanstack/react-query'
+import { useForm, useWatch } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
 
@@ -46,6 +46,7 @@ import { useUpdateOption } from '../hooks/use-update-option'
 const sensitiveSchema = z.object({
   CheckSensitiveEnabled: z.boolean(),
   CheckSensitiveOnPromptEnabled: z.boolean(),
+  SensitiveWordsWarnOnlyEnabled: z.boolean(),
   SensitiveWordsWholeWordEnabled: z.boolean(),
   SensitiveWords: z.string().optional(),
 })
@@ -61,23 +62,66 @@ export function SensitiveWordsSection({
 }: SensitiveWordsSectionProps) {
   const { t } = useTranslation()
   const updateOption = useUpdateOption()
+  const queryClient = useQueryClient()
   const form = useForm<SensitiveFormValues>({
     resolver: zodResolver(sensitiveSchema),
-    defaultValues,
+    values: defaultValues,
+    resetOptions: { keepDirtyValues: true },
   })
 
-  useEffect(() => {
-    form.reset(defaultValues)
-  }, [defaultValues, form])
+  const [enabled, inspect, warn, words] = useWatch({
+    control: form.control,
+    name: [
+      'CheckSensitiveEnabled',
+      'CheckSensitiveOnPromptEnabled',
+      'SensitiveWordsWarnOnlyEnabled',
+      'SensitiveWords',
+    ],
+  })
+  let effect = t('Prompt keyword checks will be off.')
+  if (enabled && inspect && words?.trim()) {
+    effect = warn
+      ? t(
+          'Matches will generate a server warning and continue to the normal checks.'
+        )
+      : t(
+          'Matches will be blocked before AI review, including for accounts on the review whitelist.'
+        )
+  }
 
   const onSubmit = async (values: SensitiveFormValues) => {
-    const updates = Object.entries(values).filter(
-      ([key, value]) =>
-        value !== defaultValues[key as keyof SensitiveFormValues]
-    )
+    // Each option is committed separately. Apply opt-outs first and enable
+    // enforcement only after all requested matching rules have been stored.
+    const updates: (keyof SensitiveFormValues)[] = [
+      'SensitiveWordsWholeWordEnabled',
+      'SensitiveWords',
+    ]
+    if (values.SensitiveWordsWarnOnlyEnabled) {
+      updates.unshift('SensitiveWordsWarnOnlyEnabled')
+    } else {
+      updates.push('SensitiveWordsWarnOnlyEnabled')
+    }
+    for (const key of [
+      'CheckSensitiveEnabled',
+      'CheckSensitiveOnPromptEnabled',
+    ] as const) {
+      if (values[key]) updates.push(key)
+      else updates.unshift(key)
+    }
 
-    for (const [key, value] of updates) {
-      await updateOption.mutateAsync({ key, value: value ?? '' })
+    let saved = false
+    try {
+      for (const key of updates) {
+        if (values[key] === defaultValues[key]) continue
+        await updateOption.mutateAsync({ key, value: values[key] ?? '' })
+        saved = true
+      }
+    } finally {
+      if (saved) {
+        await queryClient.invalidateQueries({
+          queryKey: ['content-risk', 'status'],
+        })
+      }
     }
   }
 
@@ -87,7 +131,7 @@ export function SensitiveWordsSection({
         <SettingsForm onSubmit={form.handleSubmit(onSubmit)}>
           <SettingsPageFormActions
             onSave={form.handleSubmit(onSubmit)}
-            isSaving={updateOption.isPending}
+            isSaving={form.formState.isSubmitting || updateOption.isPending}
             saveLabel='Save sensitive words'
           />
           <div className='space-y-4'>
@@ -100,7 +144,7 @@ export function SensitiveWordsSection({
                     <FormLabel>{t('Enable filtering')}</FormLabel>
                     <FormDescription>
                       {t(
-                        'Blocks messages when sensitive keywords are detected.'
+                        'This list is independent of AI review and account limits.'
                       )}
                     </FormDescription>
                   </SettingsSwitchContent>
@@ -136,6 +180,29 @@ export function SensitiveWordsSection({
                 </SettingsSwitchItem>
               )}
             />
+            <FormField
+              control={form.control}
+              name='SensitiveWordsWarnOnlyEnabled'
+              render={({ field }) => (
+                <SettingsSwitchItem>
+                  <SettingsSwitchContent>
+                    <FormLabel>{t('Warn only on keyword matches')}</FormLabel>
+                    <FormDescription>
+                      {t('Keyword warnings never count as content violations.')}
+                    </FormDescription>
+                  </SettingsSwitchContent>
+                  <FormControl>
+                    <Switch
+                      checked={field.value}
+                      onCheckedChange={field.onChange}
+                    />
+                  </FormControl>
+                </SettingsSwitchItem>
+              )}
+            />
+            <p role='status' className='text-muted-foreground text-sm'>
+              {effect}
+            </p>
           </div>
 
           <FormField

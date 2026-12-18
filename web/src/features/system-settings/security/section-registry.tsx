@@ -49,6 +49,7 @@ const SECURITY_SECTIONS = [
         defaultValues={{
           CheckSensitiveEnabled: settings.CheckSensitiveEnabled,
           CheckSensitiveOnPromptEnabled: settings.CheckSensitiveOnPromptEnabled,
+          SensitiveWordsWarnOnlyEnabled: settings.SensitiveWordsWarnOnlyEnabled,
           SensitiveWordsWholeWordEnabled:
             settings.SensitiveWordsWholeWordEnabled,
           SensitiveWords: settings.SensitiveWords,

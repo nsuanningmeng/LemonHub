@@ -1,6 +1,7 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"log"
 	"net/url"
@@ -137,7 +138,10 @@ func normalizeClickHouseDSN(dsn string) string {
 }
 
 func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error) {
-	dsn := os.Getenv(envName)
+	return openDatabase(envName, os.Getenv(envName), isLog)
+}
+
+func openDatabase(envName, dsn string, isLog bool) (*gorm.DB, common.DatabaseType, error) {
 	if dsn != "" {
 		if isClickHouseDSN(dsn) {
 			if !isLog {
@@ -180,45 +184,52 @@ func chooseDB(envName string, isLog bool) (*gorm.DB, common.DatabaseType, error)
 	return db, common.DatabaseTypeSQLite, err
 }
 
-func InitDB() (err error) {
-	db, dbType, err := chooseDB("SQL_DSN", false)
-	if err == nil {
-		common.SetMainDatabaseType(dbType)
-		if os.Getenv("LOG_SQL_DSN") == "" {
-			common.SetLogDatabaseType(dbType)
-		}
-		initCol()
-		if common.DebugEnabled {
-			db = db.Debug()
-		}
-		DB = db
-		// MySQL charset/collation startup check: ensure Chinese-capable charset
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			if err := checkMySQLChineseSupport(DB); err != nil {
-				panic(err)
-			}
-		}
-		sqlDB, err := DB.DB()
-		if err != nil {
-			return err
-		}
-		sqlDB.SetMaxIdleConns(common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100))
-		sqlDB.SetMaxOpenConns(common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000))
-		sqlDB.SetConnMaxLifetime(time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)))
-
-		if !common.IsMasterNode {
-			return nil
-		}
-		if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
-			//_, _ = sqlDB.Exec("ALTER TABLE channels MODIFY model_mapping TEXT;") // TODO: delete this line when most users have upgraded
-		}
-		common.SysLog("database migration started")
-		err = migrateDB()
-		return err
-	} else {
-		common.FatalLog(err)
+func InitDB() error {
+	// Capture the primary once. Read pools must use its exact connection string.
+	dsn := os.Getenv("SQL_DSN")
+	db, dbType, err := openDatabase("SQL_DSN", dsn, false)
+	if err != nil {
+		return errors.Join(err, closeDB(db))
 	}
-	return err
+	common.SetMainDatabaseType(dbType)
+	if os.Getenv("LOG_SQL_DSN") == "" {
+		common.SetLogDatabaseType(dbType)
+	}
+	initCol()
+	if common.DebugEnabled {
+		db = db.Debug()
+	}
+	DB = db
+	sqlDB, err := db.DB()
+	if err != nil {
+		return err
+	}
+	budget := sqlPoolBudget{
+		open:     common.GetEnvOrDefault("SQL_MAX_OPEN_CONNS", 1000),
+		idle:     common.GetEnvOrDefault("SQL_MAX_IDLE_CONNS", 100),
+		lifetime: time.Second * time.Duration(common.GetEnvOrDefault("SQL_MAX_LIFETIME", 60)),
+	}
+	budget.apply(sqlDB)
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		if err := checkMySQLChineseSupport(db); err != nil {
+			return errors.Join(err, sqlDB.Close())
+		}
+	}
+	if common.IsMasterNode {
+		common.SysLog("database migration started")
+		if err := migrateDB(); err != nil {
+			return errors.Join(err, sqlDB.Close())
+		}
+	}
+	pools, err := openRiskReadPools(db, dbType, budget, func() (*gorm.DB, error) {
+		reader, _, err := openDatabase("SQL_DSN", dsn, false)
+		return reader, err
+	})
+	if err != nil {
+		common.SysError("could not reserve SQL read pools, using the shared primary for admission and review")
+	}
+	riskPools.Store(pools)
+	return nil
 }
 
 func InitLogDB() (err error) {
@@ -390,6 +401,9 @@ func migrateDB() error {
 	if err := backfillNullSiteIds(DB); err != nil {
 		return err
 	}
+	if err := DB.AutoMigrate(append(RiskConfigTables(), RiskEventTables()...)...); err != nil {
+		return err
+	}
 	if err := InitializeUserAuthVersions(); err != nil {
 		return err
 	}
@@ -553,6 +567,9 @@ func migrateDBFast() error {
 	// Mirror migrateDB(): guarantee no NULL site_id rows remain so main-site
 	// (`WHERE site_id = 0`) queries never hide legacy data.
 	if err := backfillNullSiteIds(DB); err != nil {
+		return err
+	}
+	if err := DB.AutoMigrate(append(RiskConfigTables(), RiskEventTables()...)...); err != nil {
 		return err
 	}
 	if err := InitializeUserAuthVersions(); err != nil {
@@ -919,6 +936,9 @@ func migrateSubscriptionPlanPriceAmount() error {
 }
 
 func closeDB(db *gorm.DB) error {
+	if db == nil {
+		return nil
+	}
 	sqlDB, err := db.DB()
 	if err != nil {
 		return err
@@ -928,13 +948,11 @@ func closeDB(db *gorm.DB) error {
 }
 
 func CloseDB() error {
+	var logErr error
 	if LOG_DB != DB {
-		err := closeDB(LOG_DB)
-		if err != nil {
-			return err
-		}
+		logErr = closeDB(LOG_DB)
 	}
-	return closeDB(DB)
+	return errors.Join(logErr, riskPools.Swap(nil).close(), closeDB(DB))
 }
 
 // checkMySQLChineseSupport ensures the MySQL connection and current schema

@@ -80,6 +80,7 @@ export const SIDEBAR_MODULES_DEFAULT: SidebarModulesAdminConfig = {
   admin: {
     enabled: true,
     channel: true,
+    content_risk: true,
     models: true,
     redemption: true,
     reward_campaigns: true,

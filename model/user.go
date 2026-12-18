@@ -380,6 +380,7 @@ func generateDefaultSidebarConfigForRole(userRole int) string {
 			"models":           true,
 			"redemption":       true,
 			"reward_campaigns": true,
+			"content_risk":     true,
 			"user":             true,
 			"setting":          false, // 管理员不能访问系统设置
 		}
@@ -391,6 +392,7 @@ func generateDefaultSidebarConfigForRole(userRole int) string {
 			"models":           true,
 			"redemption":       true,
 			"reward_campaigns": true,
+			"content_risk":     true,
 			"user":             true,
 			"setting":          true,
 		}
@@ -1675,6 +1677,7 @@ func UpdateUserUsedQuotaAndRequestCount(id int, quota int) {
 		addNewRecord(BatchUpdateTypeRequestCount, id, 1)
 		return
 	}
+	defer userQuotaWrites.lock(DB, id)()
 	updateUserUsedQuotaAndRequestCount(id, quota, 1)
 }
 
@@ -1684,6 +1687,7 @@ func UpdateUserUsedQuota(id int, quota int) {
 		addNewRecord(BatchUpdateTypeUsedQuota, id, quota)
 		return
 	}
+	defer userQuotaWrites.lock(DB, id)()
 	if err := DB.Model(&User{}).Where("id = ?", id).Update("used_quota", gorm.Expr("used_quota + ?", quota)).Error; err != nil {
 		common.SysLog("failed to update user used quota: " + err.Error())
 	}

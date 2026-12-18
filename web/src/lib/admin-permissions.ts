@@ -110,3 +110,16 @@ export function normalizeAdminPermissions(
   }
   return normalized
 }
+
+// Sub-site admins only see their own site's read-only records. Older sessions
+// can lack the content_risk resource, in which case /status is authoritative.
+export function canViewContentRisk(user: AuthUser | null | undefined): boolean {
+  if (!user) return false
+  if (user.role === ROLE.SITE_ADMIN || user.role === ROLE.SUPER_ADMIN) {
+    return true
+  }
+  return (
+    user.role >= ROLE.ADMIN &&
+    user.permissions?.admin_permissions?.content_risk?.list !== false
+  )
+}

@@ -158,6 +158,8 @@ func TestCopyChannelRejectsInvalidLegacyProxySettings(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	ctx, _ := gin.CreateTestContext(recorder)
 	ctx.Params = gin.Params{{Key: "id", Value: fmt.Sprintf("%d", origin.Id)}}
+	ctx.Set("id", 1)
+	ctx.Set("role", common.RoleRootUser)
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/channel/copy", nil)
 
 	CopyChannel(ctx)

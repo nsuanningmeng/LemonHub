@@ -379,6 +379,7 @@ func persistUserQuotaDeltaDirect(id int, delta int) error {
 	if delta > common.MaxWalletQuota || delta < -common.MaxWalletQuota {
 		return common.ErrWalletQuotaOutOfRange
 	}
+	defer userQuotaWrites.lock(DB, id)()
 	query := DB.Model(&User{}).Where("id = ?", id)
 	if delta > 0 {
 		query = query.Where("quota <= ?", common.MaxWalletQuota-delta)

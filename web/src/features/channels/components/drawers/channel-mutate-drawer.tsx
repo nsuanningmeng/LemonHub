@@ -111,6 +111,8 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { canEditChannelReview } from '@/features/channels/lib/content-risk'
+import { ChannelRiskFields } from '@/features/content-risk/policy/ChannelRisk'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
 import {
@@ -273,6 +275,8 @@ const SENSITIVE_FORM_FIELDS = [
   'type',
   'base_url',
   'key',
+  'content_risk_enabled',
+  'content_risk_policy',
   'openai_organization',
   'other',
   'key_mode',
@@ -1743,6 +1747,7 @@ export function ChannelMutateDrawer({
     isEditing,
     isMultiKeyChannel,
     onSuccess: handleSuccess,
+    dirtyFields: form.formState.dirtyFields,
     editedOverrides,
   })
 
@@ -2172,6 +2177,25 @@ export function ChannelMutateDrawer({
                           />
                         </div>
 
+                        <ChannelRiskFields
+                          enabled={form.watch('content_risk_enabled') === true}
+                          policy={form.watch('content_risk_policy') ?? ''}
+                          disabled={
+                            isEditing
+                              ? !canEditChannelReview(currentUser)
+                              : !canEditSensitive
+                          }
+                          onEnabledChange={(value) =>
+                            form.setValue('content_risk_enabled', value, {
+                              shouldDirty: true,
+                            })
+                          }
+                          onPolicyChange={(value) =>
+                            form.setValue('content_risk_policy', value, {
+                              shouldDirty: true,
+                            })
+                          }
+                        />
                         {!isEditing && (
                           <FormField
                             control={form.control}

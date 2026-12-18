@@ -46,6 +46,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { ChannelRiskStatus } from '@/features/content-risk/policy/ChannelRisk'
 import { toIntlLocale } from '@/i18n/languages'
 import {
   formatCurrencyFromUSD,
@@ -743,6 +744,7 @@ export function useChannelsColumns(
                   )}
                   <UpstreamUpdateTags channel={channel} />
                 </div>
+                <ChannelRiskStatus channel={channel} />
                 {channel.remark && (
                   <TooltipProvider delay={200}>
                     <Tooltip>

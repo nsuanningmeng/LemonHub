@@ -58,6 +58,10 @@ type Channel struct {
 
 	OtherSettings string `json:"settings" gorm:"column:settings"` // 其他设置，存储azure版本等不需要检索的信息，详见dto.ChannelOtherSettings
 
+	// NULL preserves the behavior of channels that predate content review.
+	ContentRiskEnabled *bool   `json:"content_risk_enabled"`
+	ContentRiskPolicy  *string `json:"content_risk_policy" gorm:"size:128"`
+
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
 }
@@ -1107,6 +1111,7 @@ func UpdateChannelUsedQuota(id int, quota int) {
 		addNewRecord(BatchUpdateTypeChannelUsedQuota, id, quota)
 		return
 	}
+	defer channelUsageWrites.lock(DB, id)()
 	_ = updateChannelUsedQuota(DB, id, quota)
 }
 

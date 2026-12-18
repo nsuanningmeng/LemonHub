@@ -530,6 +530,7 @@ func TokenAuth() func(c *gin.Context) {
 		// Billing markup and tenant-aware relay behavior are keyed from the
 		// authenticated owner, never from the request Host.
 		c.Set("operator_site_id", userCache.SiteId)
+		c.Set("auth_version", userCache.AuthVersion)
 
 		userGroup := userCache.Group
 		if !model.GroupPolicyReady(userGroup) {

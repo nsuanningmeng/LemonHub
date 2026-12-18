@@ -24,6 +24,8 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/oauth"
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
+	"github.com/QuantumNous/new-api/pkg/riskgate"
+	"github.com/QuantumNous/new-api/pkg/risklimit"
 	"github.com/QuantumNous/new-api/relay"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/QuantumNous/new-api/router"
@@ -75,6 +77,7 @@ func main() {
 	kitutil.Debug.Store(common.DebugEnabled)
 
 	defer func() {
+		risklimit.Close()
 		err := model.CloseDB()
 		if err != nil {
 			common.FatalLog("failed to close database: " + err.Error())
@@ -154,6 +157,13 @@ func main() {
 	// switch are enforced inside the runner and each handler's Enabled().
 	controller.RegisterScheduledSystemTasks()
 	service.StartSystemTaskRunner()
+	riskCtx, stopRisk := context.WithCancel(context.Background())
+	defer stopRisk()
+	riskJobsDone := make(chan struct{})
+	go func() {
+		defer close(riskJobsDone)
+		riskgate.RunJobs(riskCtx)
+	}()
 
 	if os.Getenv("BATCH_UPDATE_ENABLED") == "true" {
 		common.BatchUpdateEnabled = true
@@ -233,9 +243,18 @@ func main() {
 	shutdownTimeout := time.Duration(common.GetEnvOrDefault("SHUTDOWN_TIMEOUT_SECONDS", 120)) * time.Second
 	ctx, cancel := context.WithTimeout(context.Background(), shutdownTimeout)
 	defer cancel()
+	stopRisk()
 	if err := shutdownAccounting(ctx, srv, requests); err != nil {
 		common.FatalLog("shutdown incomplete; accounting may require reconciliation: " + err.Error())
 		return
+	}
+	select {
+	case <-riskJobsDone:
+	case <-ctx.Done():
+		common.SysError("content review jobs did not stop")
+	}
+	if err := riskgate.Drain(ctx); err != nil {
+		common.SysError("content review writes did not drain")
 	}
 	common.SysLog("server exited")
 }

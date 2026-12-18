@@ -41,6 +41,7 @@ type UseChannelMutateFormParams = {
   isEditing: boolean
   isMultiKeyChannel: boolean
   onSuccess: () => void
+  dirtyFields: Partial<Record<keyof ChannelFormValues, unknown>>
   editedOverrides: Partial<
     Record<'param_override' | 'header_override', boolean>
   >
@@ -50,6 +51,8 @@ const SENSITIVE_UPDATE_FIELDS = [
   'type',
   'key',
   'base_url',
+  'content_risk_enabled',
+  'content_risk_policy',
   'openai_organization',
   'param_override',
   'header_override',
@@ -106,6 +109,12 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
           if (!props.editedOverrides[field]) {
             delete payload[field]
           }
+        }
+        if (!props.dirtyFields.content_risk_enabled) {
+          delete payload.content_risk_enabled
+        }
+        if (!props.dirtyFields.content_risk_policy) {
+          delete payload.content_risk_policy
         }
         if (!canEditSensitive) {
           for (const field of SENSITIVE_UPDATE_FIELDS) {

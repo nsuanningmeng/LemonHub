@@ -216,6 +216,8 @@ export const channelFormSchema = z
     weight: z.number().optional(),
     test_model: z.string().optional(),
     auto_ban: z.number().optional(),
+    content_risk_enabled: z.boolean().optional(),
+    content_risk_policy: z.string().optional(),
     status: z.number(),
     status_code_mapping: z
       .string()
@@ -429,6 +431,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   weight: 0,
   test_model: '',
   auto_ban: 1,
+  content_risk_enabled: true,
+  content_risk_policy: '',
   status: CHANNEL_STATUS.ENABLED,
   status_code_mapping: '',
   tag: '',
@@ -604,6 +608,8 @@ export function transformChannelToFormDefaults(
     weight: channel.weight || 0,
     test_model: channel.test_model || '',
     auto_ban: channel.auto_ban ?? 1,
+    content_risk_enabled: channel.content_risk_enabled ?? undefined,
+    content_risk_policy: channel.content_risk_policy ?? undefined,
     status: channel.status,
     status_code_mapping: channel.status_code_mapping || '',
     tag: channel.tag || '',
@@ -857,6 +863,8 @@ export function transformFormDataToCreatePayload(formData: ChannelFormValues): {
     weight: formData.weight || null,
     test_model: formData.test_model || null,
     auto_ban: formData.auto_ban ?? 1,
+    content_risk_enabled: formData.content_risk_enabled ?? true,
+    content_risk_policy: formData.content_risk_policy,
     status: formData.status,
     status_code_mapping: formData.status_code_mapping || null,
     tag: formData.tag || null,
@@ -915,6 +923,10 @@ export function transformFormDataToUpdatePayload(
     other: formData.other || '',
   }
 
+  if (formData.content_risk_enabled !== undefined) {
+    payload.content_risk_enabled = formData.content_risk_enabled
+  }
+
   // Only include key if it was changed (not empty)
   if (formData.key && formData.key.trim()) {
     payload.key = formData.key
@@ -937,6 +949,9 @@ export function transformFormDataToUpdatePayload(
   payload.status_code_mapping = formData.status_code_mapping || ''
   payload.param_override = formData.param_override || ''
   payload.header_override = formData.header_override || ''
+  if (formData.content_risk_policy !== undefined) {
+    payload.content_risk_policy = formData.content_risk_policy
+  }
   if (formData.preserve_hidden_base_url) {
     delete payload.base_url
   }

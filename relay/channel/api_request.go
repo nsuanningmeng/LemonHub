@@ -13,6 +13,7 @@ import (
 
 	common2 "github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/pkg/riskgate"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -576,6 +577,12 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	// The scanner owns the shared write lock; pre-request ping would commit
 	// HTTP 200 before an upstream HTTP or embedded SSE error can be classified.
 
+	if !riskgate.BeforeSend(c, req) {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, errors.New("local relay authorization failed")
+	}
 	resp, err := relayClient.Do(req)
 	if err != nil {
 		if requestErr := req.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {

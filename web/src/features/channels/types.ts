@@ -58,6 +58,8 @@ export const channelSchema = z.object({
   status_code_mapping: z.string().nullish(),
   priority: z.number().nullish(),
   auto_ban: z.number().nullish(),
+  content_risk_enabled: z.boolean().nullish(),
+  content_risk_policy: z.string().nullish(),
   other_info: z.string().default(''),
   tag: z.string().nullish(),
   setting: z.string().nullish(),
@@ -311,6 +313,8 @@ export interface ChannelTestParams {
 export interface CopyChannelParams {
   suffix?: string
   reset_balance?: boolean
+  inherit_content_risk?: boolean
+  content_risk_enabled?: boolean
 }
 
 export interface MultiKeyManageParams {

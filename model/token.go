@@ -372,6 +372,11 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	if err = DB.Session(&gorm.Session{Logger: logger.Discard}).Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
 		return nil, err
 	}
+	// Account credentials are byte-exact even when the database uses a
+	// case-insensitive collation. Never populate Redis from an inexact match.
+	if token.Key != key {
+		return nil, gorm.ErrRecordNotFound
+	}
 	if common.RedisEnabled {
 		// Repair preserves live quota counters. An authenticated read must use
 		// those counters even on the first request after a cache repair.

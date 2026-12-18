@@ -138,6 +138,12 @@ export function SidebarModulesSection({
         title: t('Channels'),
         description: t('Configure upstream providers and routing.'),
       },
+      content_risk: {
+        title: t('Content risk'),
+        description: t(
+          'Configure moderation policies and review flagged requests.'
+        ),
+      },
       models: {
         title: t('Models'),
         description: t('Manage catalog visibility and pricing.'),

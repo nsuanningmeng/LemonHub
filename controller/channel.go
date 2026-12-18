@@ -659,6 +659,10 @@ func AddChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
+	if !riskAdminAllowed(c, authz.ChannelSensitiveWrite) {
+		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
+		return
+	}
 
 	// 使用统一的校验函数
 	groupWriteMu.RLock()
@@ -671,6 +675,10 @@ func AddChannel(c *gin.Context) {
 		return
 	}
 
+	if err := model.ValidateRiskChannelPolicy(c.Request.Context(), addChannelRequest.Channel.ContentRiskPolicy); err != nil {
+		common.ApiError(c, err)
+		return
+	}
 	addChannelRequest.Channel.CreatedTime = common.GetTimestamp()
 	keys := make([]string, 0)
 	inputIndices := make([]int, 0)
@@ -759,11 +767,16 @@ func AddChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	recordManageAudit(c, "channel.create", map[string]interface{}{
-		"name":  addChannelRequest.Channel.Name,
-		"type":  addChannelRequest.Channel.Type,
-		"count": len(channels),
-	})
+	if len(channels) > 0 {
+		model.InitChannelCache()
+		recordManageAudit(c, "channel.create", map[string]interface{}{
+			"content_risk_enabled": channels[0].ContentRiskEnabled,
+			"content_risk_policy":  channels[0].ContentRiskPolicy,
+			"name":                 addChannelRequest.Channel.Name,
+			"type":                 addChannelRequest.Channel.Type,
+			"count":                len(channels),
+		})
+	}
 	ids := make([]int, len(channels))
 	results := make([]gin.H, 0, len(inputIndices))
 	for i, channel := range channels {
@@ -1035,6 +1048,10 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
 		return
 	}
+	if !riskAdminAllowed(c, authz.ChannelWrite) {
+		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
+		return
+	}
 	clearChannelReadOnlyFields(&channel, requestData)
 	groupWriteMu.RLock()
 	defer groupWriteMu.RUnlock()
@@ -1043,7 +1060,7 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if !authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSecretView) {
+	if !riskAdminAllowed(c, authz.ChannelSecretView) {
 		if _, provided := requestData["setting"]; provided && channel.Setting != nil {
 			original := ""
 			if originChannel.Setting != nil {
@@ -1087,8 +1104,21 @@ func UpdateChannel(c *gin.Context) {
 	channel.ChannelInfo = originChannel.ChannelInfo
 
 	if channelHasSensitiveChanges(&channel, originChannel, requestData) &&
-		!authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		!riskAdminAllowed(c, authz.ChannelSensitiveWrite) {
 		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
+		return
+	}
+
+	// Omit unchanged settings from the UPDATE as well. Otherwise a delayed
+	// edit could overwrite a concurrent policy change without permission.
+	if channel.ContentRiskEnabled != nil && originChannel.ContentRiskEnabled != nil && *channel.ContentRiskEnabled == *originChannel.ContentRiskEnabled {
+		channel.ContentRiskEnabled = nil
+	}
+	if equalStringPtr(channel.ContentRiskPolicy, originChannel.ContentRiskPolicy) {
+		channel.ContentRiskPolicy = nil
+	}
+	if err := model.ValidateRiskChannelPolicy(c.Request.Context(), channel.ContentRiskPolicy); err != nil {
+		common.ApiError(c, err)
 		return
 	}
 
@@ -1188,6 +1218,12 @@ func UpdateChannel(c *gin.Context) {
 	}
 	// 记录变更的字段名（语言无关的字段标识），密钥仅记录"已更换"绝不记录内容。
 	changedFields := make([]string, 0)
+	if channel.ContentRiskEnabled != nil && (originChannel.ContentRiskEnabled == nil || *channel.ContentRiskEnabled != *originChannel.ContentRiskEnabled) {
+		changedFields = append(changedFields, "content_risk_enabled")
+	}
+	if !equalStringPtr(channel.ContentRiskPolicy, originChannel.ContentRiskPolicy) {
+		changedFields = append(changedFields, "content_risk_policy")
+	}
 	if channel.Models != originChannel.Models {
 		changedFields = append(changedFields, "models")
 	}
@@ -1204,11 +1240,13 @@ func UpdateChannel(c *gin.Context) {
 		changedFields = append(changedFields, "key")
 	}
 	recordManageAudit(c, "channel.update", map[string]interface{}{
-		"id":             channel.Id,
-		"name":           channel.Name,
-		"changed_fields": changedFields,
+		"id":                   channel.Id,
+		"name":                 channel.Name,
+		"changed_fields":       changedFields,
+		"content_risk_enabled": channel.ContentRiskEnabled,
+		"content_risk_policy":  channel.ContentRiskPolicy,
 	})
-	canViewSecrets := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSecretView)
+	canViewSecrets := riskAdminAllowed(c, authz.ChannelSecretView)
 	response := struct {
 		channelResponse
 		MultiKeyMode *string `json:"multi_key_mode"`
@@ -1501,6 +1539,10 @@ func GetTagModels(c *gin.Context) {
 //	suffix         - string appended to the original name (default "_复制")
 //	reset_balance  - bool, when true will reset balance & used_quota to 0 (default true)
 func CopyChannel(c *gin.Context) {
+	if !riskAdminAllowed(c, authz.ChannelSensitiveWrite) {
+		common.ApiErrorI18n(c, i18n.MsgAuthInsufficientPrivilege)
+		return
+	}
 	id, err := strconv.Atoi(c.Param("id"))
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "invalid id"})
@@ -1528,6 +1570,39 @@ func CopyChannel(c *gin.Context) {
 	// clone channel
 	clone := *origin // shallow copy is sufficient as we will overwrite primitives
 	clone.Id = 0     // let DB auto-generate
+	for _, name := range []string{"inherit_content_risk", "content_risk_enabled", "content_risk_policy"} {
+		if values, _ := c.GetQueryArray(name); len(values) > 1 {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
+	}
+	inherit, err := strconv.ParseBool(c.DefaultQuery("inherit_content_risk", "false"))
+	if err != nil {
+		common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+		return
+	}
+	if !inherit {
+		clone.ContentRiskEnabled = nil
+		clone.ContentRiskPolicy = nil
+	} else if clone.ContentRiskEnabled == nil {
+		disabled := false
+		clone.ContentRiskEnabled = &disabled
+	}
+	if raw, exists := c.GetQuery("content_risk_enabled"); exists {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
+		clone.ContentRiskEnabled = &enabled
+	}
+	if policy, exists := c.GetQuery("content_risk_policy"); exists {
+		if err := model.ValidateRiskChannelPolicy(c.Request.Context(), &policy); err != nil {
+			common.ApiError(c, err)
+			return
+		}
+		clone.ContentRiskPolicy = &policy
+	}
 	clone.CreatedTime = common.GetTimestamp()
 	clone.Name = origin.Name + suffix
 	clone.TestTime = 0
@@ -1543,17 +1618,21 @@ func CopyChannel(c *gin.Context) {
 		return
 	}
 
-	// insert
-	if err := clone.Insert(); err != nil {
+	// Commit the copy together with its abilities, just like a new channel.
+	copies := []model.Channel{clone}
+	if err := model.BatchInsertChannels(copies); err != nil {
 		common.SysError("failed to clone channel: " + err.Error())
 		c.JSON(http.StatusOK, gin.H{"success": false, "message": "复制渠道失败，请稍后重试"})
 		return
 	}
+	clone = copies[0]
 	model.InitChannelCache()
 	recordManageAudit(c, "channel.copy", map[string]interface{}{
-		"sourceId": id,
-		"id":       clone.Id,
-		"name":     clone.Name,
+		"sourceId":             id,
+		"content_risk_enabled": clone.ContentRiskEnabled,
+		"content_risk_policy":  clone.ContentRiskPolicy,
+		"id":                   clone.Id,
+		"name":                 clone.Name,
 	})
 	// success
 	c.JSON(http.StatusOK, gin.H{"success": true, "message": "", "data": gin.H{"id": clone.Id}})
@@ -1627,6 +1706,9 @@ func ManageMultiKeys(c *gin.Context) {
 		return
 	}
 
+	// Key management must not restore stale policy fields.
+	channel.ContentRiskEnabled = nil
+	channel.ContentRiskPolicy = nil
 	// get_key_status 为只读查询，不记录审计；其余为修改操作，记录审计并跳过中间件兜底。
 	if request.Action == "get_key_status" {
 		markAuditLogged(c)

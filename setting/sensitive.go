@@ -1,9 +1,26 @@
 package setting
 
-import "strings"
+import (
+	"strings"
+	"sync/atomic"
+)
 
 var CheckSensitiveEnabled = false
 var CheckSensitiveOnPromptEnabled = false
+
+// Existing installations keep enforcing their word list until an explicit
+// administrator change. The AI reviewer never receives dictionary matches.
+var SensitiveWordsWarnOnlyEnabled atomic.Bool
+
+func SensitivePromptMode() string {
+	if !ShouldCheckPromptSensitive() {
+		return "off"
+	}
+	if SensitiveWordsWarnOnlyEnabled.Load() {
+		return "warn"
+	}
+	return "enforce"
+}
 
 // SensitiveWordsWholeWordEnabled opts ASCII-letter entries into whole-word matching.
 // The default retains the existing case-insensitive substring policy.

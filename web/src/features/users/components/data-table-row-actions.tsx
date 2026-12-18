@@ -46,6 +46,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { WhitelistButton } from '@/features/content-risk/policy/Whitelist'
 import { UserSubscriptionsDialog } from '@/features/subscriptions/components/dialogs/user-subscriptions-dialog'
 
 import { manageUser, resetUserPasskey, resetUserTwoFA } from '../api'
@@ -157,6 +158,14 @@ export function DataTableRowActions({ row }: DataTableRowActionsProps) {
         <TooltipContent>{t('Edit')}</TooltipContent>
       </Tooltip>
 
+      <WhitelistButton
+        key={user.id}
+        targetRole={user.role}
+        siteId={user.site_id}
+        userId={user.id}
+        username={user.username}
+        compact
+      />
       <DataTableRowActionMenu
         ariaLabel={t('Open menu')}
         contentClassName='w-48'

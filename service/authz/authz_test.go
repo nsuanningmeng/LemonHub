@@ -110,6 +110,10 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionSensitiveWrite: true,
 			ActionSecretView:     false,
 		},
+		ResourceContentRisk: {
+			"list": true, "whitelist": true, "action": true,
+			"evidence": false, "edit_whitelist": false, "policy": false, "cleanup": false,
+		},
 	}, ExplicitUserPermissions(42))
 	assert.Equal(t, PermissionsMap{
 		ResourceChannel: {
@@ -137,6 +141,10 @@ func TestSetUserPermissionsStoresOnlyOverrides(t *testing.T) {
 			ActionWrite:          true,
 			ActionSensitiveWrite: false,
 			ActionSecretView:     false,
+		},
+		ResourceContentRisk: {
+			"list": true, "whitelist": true, "action": true,
+			"evidence": false, "edit_whitelist": false, "policy": false, "cleanup": false,
 		},
 	}, ExplicitUserPermissions(42))
 	assert.Empty(t, ExplicitUserOverrides(42))
@@ -258,4 +266,20 @@ func TestCanCurrentAppliesCommittedRevocationsBeforeLocalSnapshotSync(t *testing
 
 	require.NoError(t, db.Migrator().DropTable(&model.CasbinRule{}))
 	assert.False(t, CanCurrent(t.Context(), db, user, role, ChannelOperate))
+}
+
+func TestRiskEvidenceAuthorizationIndependentFromChannelAndPolicy(t *testing.T) {
+	db := newAuthzTestDB(t)
+	require.NoError(t, Init(db))
+	evidence := Permission{Resource: ResourceContentRisk, Action: "evidence"}
+	assert.True(t, Can(1, common.RoleRootUser, evidence))
+	assert.False(t, Can(2, common.RoleAdminUser, evidence))
+	require.NoError(t, SetUserPermissions(2, PermissionsMap{ResourceContentRisk: {"evidence": true, "action": false}}))
+	assert.True(t, Can(2, common.RoleAdminUser, evidence))
+	assert.False(t, Can(2, common.RoleAdminUser, ChannelSecretView))
+	for _, action := range []string{"policy", "action", "edit_whitelist", "cleanup"} {
+		assert.False(t, Can(2, common.RoleAdminUser, Permission{Resource: ResourceContentRisk, Action: action}))
+	}
+	require.NoError(t, ClearUserAuthorization(2))
+	assert.False(t, Can(2, common.RoleAdminUser, evidence))
 }

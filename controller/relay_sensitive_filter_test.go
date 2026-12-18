@@ -113,16 +113,19 @@ func TestRelaySensitiveFilterKeepsMediaOpaqueAndHonorsSavedWholeWordPolicy(t *te
 	for _, tc := range []struct {
 		name, path, body string
 		format           types.RelayFormat
-		whole            bool
+		whole, warnOnly  bool
 	}{
-		{"saved whole-word allows identifier", "/v1/chat/completions", `{"model":"gpt-4o","messages":[{"role":"user","content":"AgenticChat"}]}`, types.RelayFormatOpenAI, true},
-		{"Responses image is not prompt text", "/v1/responses", `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_text","text":"hello"},{"type":"input_image","image_url":"data:image/png;base64,cchh"}]}]}`, types.RelayFormatOpenAIResponses, false},
-		{"Responses tool image is not prompt text", "/v1/responses", `{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call1","output":[{"type":"input_text","text":"hello"},{"type":"input_image","image_url":"data:image/png;base64,cchh"}]}]}`, types.RelayFormatOpenAIResponses, false},
-		{"Responses encrypted compaction is opaque", "/v1/responses", `{"model":"gpt-4o","input":[{"type":"compaction","encrypted_content":"cch"},{"role":"user","content":"hello"}]}`, types.RelayFormatOpenAIResponses, false},
+		{"warn only preserves a matching request", "/v1/chat/completions", `{"model":"gpt-4o","messages":[{"role":"user","content":"cch"}]}`, types.RelayFormatOpenAI, false, true},
+		{"saved whole-word allows identifier", "/v1/chat/completions", `{"model":"gpt-4o","messages":[{"role":"user","content":"AgenticChat"}]}`, types.RelayFormatOpenAI, true, false},
+		{"Responses image is not prompt text", "/v1/responses", `{"model":"gpt-4o","input":[{"role":"user","content":[{"type":"input_text","text":"hello"},{"type":"input_image","image_url":"data:image/png;base64,cchh"}]}]}`, types.RelayFormatOpenAIResponses, false, false},
+		{"Responses tool image is not prompt text", "/v1/responses", `{"model":"gpt-4o","input":[{"type":"function_call_output","call_id":"call1","output":[{"type":"input_text","text":"hello"},{"type":"input_image","image_url":"data:image/png;base64,cchh"}]}]}`, types.RelayFormatOpenAIResponses, false, false},
+		{"Responses encrypted compaction is opaque", "/v1/responses", `{"model":"gpt-4o","input":[{"type":"compaction","encrypted_content":"cch"},{"role":"user","content":"hello"}]}`, types.RelayFormatOpenAIResponses, false, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, user, token, _ := mediaConversionBillingFixture(t)
 			require.NoError(t, db.AutoMigrate(&model.Option{}))
+			oldWarn := setting.SensitiveWordsWarnOnlyEnabled.Load()
+			t.Cleanup(func() { setting.SensitiveWordsWarnOnlyEnabled.Store(oldWarn) })
 			oldWords, oldPrompt, oldWhole := setting.SensitiveWords, setting.CheckSensitiveOnPromptEnabled, setting.SensitiveWordsWholeWordEnabled
 			common.OptionMapRWMutex.Lock()
 			oldMap := common.OptionMap
@@ -144,6 +147,10 @@ func TestRelaySensitiveFilterKeepsMediaOpaqueAndHonorsSavedWholeWordPolicy(t *te
 				value = "true"
 			}
 			require.NoError(t, model.UpdateOption("SensitiveWordsWholeWordEnabled", value))
+			if tc.warnOnly {
+				require.NoError(t, model.UpdateOption("SensitiveWordsWarnOnlyEnabled", "true"))
+				assert.Equal(t, "warn", setting.SensitivePromptMode())
+			}
 			var calls atomic.Int64
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)

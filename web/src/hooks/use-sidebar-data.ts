@@ -33,6 +33,7 @@ import {
   Radio,
   ServerCog,
   Settings,
+  ShieldCheck,
   Store,
   Ticket,
   TrendingUp,
@@ -44,7 +45,9 @@ import { useTranslation } from 'react-i18next'
 
 import type { SidebarData } from '@/components/layout/types'
 import { useRewardSummary } from '@/features/rewards/hooks/use-rewards'
+import { canViewContentRisk } from '@/lib/admin-permissions'
 import { ROLE } from '@/lib/roles'
+import { useAuthStore } from '@/stores/auth-store'
 
 /**
  * Root navigation groups for the application sidebar.
@@ -54,6 +57,19 @@ import { ROLE } from '@/lib/roles'
  */
 export function useSidebarData(): SidebarData {
   const { t } = useTranslation()
+  const showContentRisk = useAuthStore((state) =>
+    canViewContentRisk(state.auth.user)
+  )
+  const riskEntry = showContentRisk
+    ? [
+        {
+          title: t('Content risk'),
+          url: '/content-risk',
+          icon: ShieldCheck,
+          requiredRole: ROLE.SITE_ADMIN,
+        },
+      ]
+    : []
   const rewards = useRewardSummary()
   const pendingRewards = rewards.data?.pending_count ?? 0
 
@@ -149,6 +165,7 @@ export function useSidebarData(): SidebarData {
             url: '/site-admin',
             icon: Store,
           },
+          ...riskEntry,
         ],
       },
       {
@@ -170,6 +187,7 @@ export function useSidebarData(): SidebarData {
             url: '/users',
             icon: Users,
           },
+          ...riskEntry,
           {
             title: t('Redemption Codes'),
             url: '/redemption-codes',

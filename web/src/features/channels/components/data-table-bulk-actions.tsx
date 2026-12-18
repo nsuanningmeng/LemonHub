@@ -32,6 +32,7 @@ import {
   TooltipContent,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { BatchChannelRisk } from '@/features/content-risk/policy/ChannelRisk'
 import {
   ADMIN_PERMISSION_ACTIONS,
   ADMIN_PERMISSION_RESOURCES,
@@ -47,6 +48,7 @@ import {
   handleBatchSetTag,
   isTagAggregateRow,
 } from '../lib'
+import { canEditChannelReview } from '../lib/content-risk'
 import type { Channel } from '../types'
 
 interface DataTableBulkActionsProps<TData> {
@@ -122,6 +124,12 @@ export function DataTableBulkActions<TData>({
         entityName='channel'
         selectedCount={selectedIds.length}
       >
+        {canEditChannelReview(currentUser) && (
+          <BatchChannelRisk
+            ids={selectedIds}
+            onSuccess={handleClearSelection}
+          />
+        )}
         <Tooltip>
           <TooltipTrigger
             render={
