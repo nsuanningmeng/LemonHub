@@ -54,10 +54,6 @@ func trimModelThinking(modelName string) string {
 }
 
 func GeminiHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	return geminiHelper(c, info, nil)
-}
-
-func geminiHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapabilityRequest) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
 	geminiReq, ok := info.Request.(*dto.GeminiChatRequest)
@@ -77,9 +73,7 @@ func geminiHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 	}
 
 	if model_setting.GetGeminiSettings().ThinkingAdapterEnabled {
-		// Synthetic samples have no billing alias. Keep their mapped target
-		// even when they explicitly disable thinking to limit probe cost.
-		if probe == nil && isNoThinkingRequest(request) {
+		if isNoThinkingRequest(request) {
 			// check is thinking
 			if !strings.Contains(info.OriginModelName, "-nothinking") {
 				// try to get no thinking model price
@@ -176,11 +170,9 @@ func geminiHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 			}
 		}
 
-		if probe == nil {
-			logger.LogDebug(c, "Gemini request body: %s", jsonData)
-		}
+		logger.LogDebug(c, "Gemini request body: %s", jsonData)
 
-		body, closer, err := info.NewObservedJSONBody(jsonData)
+		body, closer, err := info.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
@@ -189,9 +181,6 @@ func geminiHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 		requestBody = body
 	}
 
-	if probe != nil {
-		return probe.capture(adaptor, requestBody)
-	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		logger.LogError(c, "Do gemini request failed: "+err.Error())
@@ -209,7 +198,7 @@ func geminiHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 	}
 	info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 	if httpResp.StatusCode != http.StatusOK {
-		newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+		newAPIError := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 		return newAPIError
 	}

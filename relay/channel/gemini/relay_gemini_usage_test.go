@@ -378,29 +378,9 @@ func TestGeminiStreamHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *
 	}
 	info.SetEstimatePromptTokens(20)
 
-	// The provider finished generation, but omitted output accounting.
-	chunk := dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{
-				Content: dto.GeminiChatContent{
-					Role: "model",
-					Parts: []dto.GeminiPart{
-						{Text: "partial streamed answer before disconnect"},
-					},
-				},
-			},
-		},
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount: 151,
-			TotalTokenCount:  151,
-		},
-	}
-
-	chunk.Candidates[0].FinishReason = common.GetPointer("STOP")
-	chunkData, err := common.Marshal(chunk)
-	require.NoError(t, err)
-
-	streamBody := []byte("data: " + string(chunkData) + "\n" + "data: [DONE]\n")
+	// Leave the output counter absent. The DTO marshals numeric zero explicitly.
+	const chunkData = `{"candidates":[{"content":{"role":"model","parts":[{"text":"partial streamed answer before disconnect"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":151,"totalTokenCount":151}}`
+	streamBody := []byte("data: " + chunkData + "\n" + "data: [DONE]\n")
 	resp := &http.Response{
 		Body: io.NopCloser(bytes.NewReader(streamBody)),
 	}
@@ -432,26 +412,7 @@ func TestGeminiChatHandlerPromptOnlyUsageMetadataEstimatesCompletionTokens(t *te
 		},
 	}
 
-	payload := dto.GeminiChatResponse{
-		Candidates: []dto.GeminiChatCandidate{
-			{
-				Content: dto.GeminiChatContent{
-					Role: "model",
-					Parts: []dto.GeminiPart{
-						{Text: "answer text without candidate token count"},
-					},
-				},
-			},
-		},
-		UsageMetadata: dto.GeminiUsageMetadata{
-			PromptTokenCount: 151,
-			TotalTokenCount:  151,
-		},
-	}
-
-	body, err := common.Marshal(payload)
-	require.NoError(t, err)
-
+	body := []byte(`{"candidates":[{"content":{"role":"model","parts":[{"text":"answer text without candidate token count"}]}}],"usageMetadata":{"promptTokenCount":151,"totalTokenCount":151}}`)
 	resp := &http.Response{
 		Body: io.NopCloser(bytes.NewReader(body)),
 	}

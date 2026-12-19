@@ -112,9 +112,9 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
-import { ToolStrategies } from '@/features/channel-capabilities/components/ToolStrategies'
 import { canEditChannelReview } from '@/features/channels/lib/content-risk'
 import { ChannelRiskFields } from '@/features/content-risk/policy/ChannelRisk'
+import { ToolStrategies } from '@/features/tool-compatibility/components/ToolStrategies'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
 import { useHiddenClickUnlock } from '@/hooks/use-hidden-click-unlock'
 import {

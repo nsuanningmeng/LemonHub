@@ -18,6 +18,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/sjson"
 )
 
 func TestGeminiInlineUsageFallback(t *testing.T) {
@@ -77,6 +78,11 @@ func TestGeminiInlineUsageFallback(t *testing.T) {
 					}
 					raw, err := common.Marshal(frame)
 					require.NoError(t, err)
+					if frame.UsageMetadata.CandidatesTokenCount == 0 {
+						// Exercise missing output, not an explicit provider count of zero.
+						raw, err = sjson.DeleteBytes(raw, "usageMetadata.candidatesTokenCount")
+						require.NoError(t, err)
+					}
 					if stream {
 						body.WriteString("data: ")
 					}

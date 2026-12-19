@@ -13,6 +13,13 @@ func TestOnlyExplicitToolRejectionAllowsReplay(t *testing.T) {
 		want   Rejection
 	}{
 		{400, `{"error":{"message":"This model does not support tools."}}`, RejectFunctions},
+		{400, `{"error":{"message":"tools not supported"},"usage":{"completion_tokens":0},"choices":[]}`, RejectFunctions},
+		{400, `{"error":{"message":"tools not supported"},"choices":[{"message":{"content":"answer"}}]}`, NoRejection},
+		{400, `{"error":{"message":"tools not supported"},"content":[{"type":"tool_use"}]}`, NoRejection},
+		{422, `{"error":{"message":"tools not supported"},"response":{"output":[{"type":"function_call"}]}}`, NoRejection},
+		{422, `{"error":{"message":"tools not supported"},"usageMetadata":{"candidatesTokenCount":"23"}}`, NoRejection},
+		{422, `{"error":{"message":"tools not supported"},"candidates":[{"finishReason":"STOP"}]}`, NoRejection},
+		{422, `data: {"error":{"message":"tools not supported"}}`, NoRejection},
 		{400, `{"error":{"message":"This model does not support tool choice."}}`, RejectOptions},
 		{400, `tool-choice is unsupported`, RejectOptions},
 		{400, `{"error":{"status":"INVALID_ARGUMENT","code":400,"message":"Function calling is not supported for this model."}}`, RejectFunctions},

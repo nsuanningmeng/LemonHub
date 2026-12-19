@@ -37,15 +37,10 @@ func registerChannelRoutes(apiRouter *gin.RouterGroup) {
 }
 
 var channelPermissionRoutes = []permissionRoute{
-	{method: http.MethodGet, path: "/capabilities", permission: authz.ChannelSensitiveWrite, handler: controller.ListChannelCapabilities},
-	{method: http.MethodPut, path: "/capabilities/settings", permission: authz.ChannelSensitiveWrite, handler: controller.SaveCapabilitySettings},
-	{method: http.MethodPost, path: "/capabilities", permission: authz.ChannelSensitiveWrite, handler: controller.CreateChannelCapability},
-	{method: http.MethodPut, path: "/capabilities/:id", permission: authz.ChannelSensitiveWrite, handler: controller.UpdateChannelCapability},
-	{method: http.MethodPost, path: "/capabilities/:id/probe", permission: authz.ChannelSensitiveWrite, handler: controller.ProbeChannelCapability},
-	{method: http.MethodPost, path: "/capabilities/:id/reset", permission: authz.ChannelSensitiveWrite, handler: controller.ResetChannelCapability},
-	{method: http.MethodGet, path: "/capabilities/tools/:channel_id", permission: authz.ChannelSensitiveWrite, handler: controller.ListChannelToolStrategies},
-	{method: http.MethodPost, path: "/capabilities/tools/:channel_id", permission: authz.ChannelSensitiveWrite, handler: controller.SetChannelToolStrategy},
-	{method: http.MethodDelete, path: "/capabilities/:id", permission: authz.ChannelSensitiveWrite, handler: controller.DeleteChannelCapability},
+	{method: http.MethodGet, path: "/tool-compatibility", permission: authz.ChannelSensitiveWrite, handler: controller.GetToolCompatibility},
+	{method: http.MethodPut, path: "/tool-compatibility/settings", permission: authz.ChannelSensitiveWrite, handler: controller.SaveToolProbeSettings},
+	{method: http.MethodGet, path: "/tool-compatibility/strategies/:channel_id", permission: authz.ChannelSensitiveWrite, handler: controller.ListChannelToolStrategies},
+	{method: http.MethodPost, path: "/tool-compatibility/strategies/:channel_id", permission: authz.ChannelSensitiveWrite, handler: controller.SetChannelToolStrategy},
 	{method: http.MethodGet, path: "/priority/order", permission: authz.ChannelRead, handler: controller.GetChannelPriorityOrder},
 	{method: http.MethodPost, path: "/priority/reorder", permission: authz.ChannelWrite, handler: controller.ReorderChannelPriority},
 	{method: http.MethodGet, path: "/", permission: authz.ChannelRead, handler: controller.GetAllChannels},

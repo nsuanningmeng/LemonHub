@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -232,4 +233,145 @@ func TestClaudeToolNestedArgumentBudget(t *testing.T) {
 	require.NotNil(t, err)
 	assert.True(t, types.IsSkipRetryError(err))
 	assert.Empty(t, body)
+}
+
+func TestClaudeNativeToolStartInputSurvivesStreamConversion(t *testing.T) {
+	for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		t.Run(string(format), func(t *testing.T) {
+			const start = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"lookup_id","name":"find","input":{"id":9007199254740993}}}`
+			policy := &toolcompat.Policy{Allowed: map[string]bool{"find": true}, NativeOnly: true}
+			body, _, err := claudeToolReply(t, format, policy, claudeToolStart, start, claudeTextEnd, strings.Replace(claudeToolEnd, "end_turn", "tool_use", 1), claudeToolStop)
+			require.Nil(t, err)
+			assert.Contains(t, body, "lookup_id")
+			assert.Contains(t, body, "9007199254740993")
+		})
+	}
+}
+
+func TestClaudeToolUsageFallback(t *testing.T) {
+	const block = `{"type":"tool_use","id":"call_native","name":"find","input":{"q":"Paris"}}`
+	const body = `{"type":"message","role":"assistant","stop_reason":"tool_use","content":[` + block + `]}`
+	for _, events := range [][]string{
+		{body},
+		{claudeToolStart, `{"type":"content_block_start","index":0,"content_block":` + block + `}`, claudeTextEnd, `{"type":"message_delta","delta":{"stop_reason":"tool_use"}}`, claudeToolStop},
+	} {
+		reply, usage, err := claudeToolReply(t, types.RelayFormatClaude, &toolcompat.Policy{Allowed: map[string]bool{"find": true}, NativeOnly: true}, events...)
+		require.Nil(t, err, reply)
+		require.NotNil(t, usage)
+		expected := service.EstimateTokenByModel("private-upstream-model", `find{"q":"Paris"}`)
+		require.Positive(t, expected)
+		assert.Equal(t, expected, usage.CompletionTokens)
+		require.NotNil(t, usage.BillingUsage)
+		assert.True(t, usage.BillingUsage.Estimated)
+		require.NotNil(t, usage.BillingUsage.ClaudeUsage)
+		assert.Equal(t, expected, usage.BillingUsage.ClaudeUsage.OutputTokens)
+		if len(events) > 1 {
+			assert.Equal(t, 9, usage.BillingUsage.ClaudeUsage.InputTokens)
+			assert.Equal(t, 4, usage.BillingUsage.ClaudeUsage.CacheReadInputTokens)
+		}
+		assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
+
+		last := max(0, len(events)-2)
+		events[last] = strings.TrimSuffix(events[last], "}") + `,"usage":{"input_tokens":9,"output_tokens":0}}`
+		_, usage, err = claudeToolReply(t, types.RelayFormatClaude, &toolcompat.Policy{Allowed: map[string]bool{"find": true}, NativeOnly: true}, events...)
+		require.Nil(t, err)
+		require.NotNil(t, usage)
+		assert.Zero(t, usage.CompletionTokens)
+		assert.Equal(t, 9, usage.TotalTokens)
+	}
+}
+
+func TestClaudeToolMalformedUsageIsTerminal(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, _ := gin.CreateTestContext(w)
+	c.Request = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	info := mappedClaudeResponseInfo(types.RelayFormatClaude)
+	info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"find": true}, NativeOnly: true}
+	const body = `{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"call_native","name":"find","input":{}}],"usage":{"output_tokens":"bad"}}`
+	usage, err := ClaudeHandler(c, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))}, info)
+	require.NotNil(t, err)
+	assert.Equal(t, http.StatusBadGateway, err.StatusCode)
+	assert.Equal(t, "invalid_tool", info.StreamOutcome().ResponseFailure)
+	assert.Nil(t, usage)
+	assert.Empty(t, w.Body.String())
+}
+
+func TestClaudeNativeRefusalNeverReleasesTool(t *testing.T) {
+	const block = `{"type":"tool_use","id":"blocked-call","name":"find","input":{"q":"Paris"}}`
+	for _, events := range [][]string{
+		{`{"type":"message","role":"assistant","stop_reason":"refusal","content":[` + block + `]}`},
+		{`{"type":"message","role":"assistant","stop_reason":"end_turn","refusal":"declined","content":[` + block + `]}`},
+		{claudeToolStart, `{"type":"content_block_start","index":0,"content_block":` + block + `}`, claudeTextEnd, `{"type":"message_delta","delta":{"stop_reason":"refusal"}}`, claudeToolStop},
+		{claudeToolStart, `{"type":"content_block_start","index":0,"content_block":` + block + `}`, claudeTextEnd, `{"type":"message_delta","delta":{"stop_reason":"end_turn","refusal":"declined"}}`, claudeToolStop},
+	} {
+		reply, _, _ := claudeToolReply(t, types.RelayFormatClaude, &toolcompat.Policy{Allowed: map[string]bool{"find": true}, NativeOnly: true}, events...)
+		assert.NotContains(t, reply, "blocked-call")
+	}
+}
+
+func TestClaudeMalformedToolTailNeverReleasesCalls(t *testing.T) {
+	const block = `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"blocked-call","name":"find","input":{"q":"Paris"}}}`
+	const terminal = `{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":"bad"}}`
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		reply, _, err := claudeToolReply(t, format, &toolcompat.Policy{Allowed: map[string]bool{"find": true}, NativeOnly: true}, claudeToolStart, block, claudeTextEnd, terminal, claudeToolStop)
+		require.NotNil(t, err)
+		assert.NotContains(t, reply, "blocked-call")
+	}
+}
+
+func TestClaudeToolStreamUsesTerminalOutputMetering(t *testing.T) {
+	const input = `{"q":"Paris"}`
+	const source = `<tool_calls>[{"name":"find","arguments":` + input + `}]</tool_calls>`
+	text, err := common.Marshal(source)
+	require.NoError(t, err)
+	start := strings.Replace(claudeToolStart, `"input_tokens":9`, `"input_tokens":9,"output_tokens":1`, 1)
+	for _, kind := range []struct {
+		name, raw, reason string
+		blocks            []string
+	}{
+		{"native", "find" + input, "tool_use", []string{`{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"find_1","name":"find","input":` + input + `}}`, claudeTextEnd}},
+		{"repaired", source, "end_turn", []string{claudeTextStart, `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":` + string(text) + `}}`, claudeTextEnd}},
+	} {
+		for _, tc := range []struct {
+			name, start, usage string
+			want               int
+		}{
+			{"zero", claudeToolStart, `,"usage":{"output_tokens":0}`, 0},
+			{"reset", start, `,"usage":{"output_tokens":0}`, 0},
+			{"missing", start, "", service.EstimateTokenByModel("private-upstream-model", kind.raw)},
+			{"positive", start, `,"usage":{"output_tokens":16}`, 16},
+		} {
+			t.Run(kind.name+"/"+tc.name, func(t *testing.T) {
+				for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+					events := append([]string{tc.start}, kind.blocks...)
+					events = append(events, `{"type":"message_delta","delta":{"stop_reason":"`+kind.reason+`"}`+tc.usage+`}`, claudeToolStop)
+					reply, usage, apiErr := claudeToolReply(t, format, &toolcompat.Policy{Allowed: map[string]bool{"find": true}, NativeOnly: kind.name == "native"}, events...)
+					require.Nil(t, apiErr, reply)
+					require.NotNil(t, usage)
+					assert.Equal(t, tc.want, usage.CompletionTokens)
+					assert.Equal(t, 9+tc.want, usage.TotalTokens)
+					require.NotNil(t, usage.BillingUsage)
+					require.NotNil(t, usage.BillingUsage.ClaudeUsage)
+					assert.Equal(t, tc.want, usage.BillingUsage.ClaudeUsage.OutputTokens)
+					assert.Equal(t, tc.name == "missing", usage.BillingUsage.Estimated)
+					assert.Equal(t, 4, usage.BillingUsage.ClaudeUsage.CacheReadInputTokens)
+				}
+			})
+		}
+	}
+}
+
+func TestClaudeNullToolUsageInConvertedResponse(t *testing.T) {
+	const body = `{"type":"message","role":"assistant","stop_reason":"tool_use","content":[{"type":"tool_use","id":"call_native","name":"find","input":{"q":"Paris"}}],"usage":{"input_tokens":9,"output_tokens":null}}`
+	reply, usage, apiErr := claudeToolReply(t, types.RelayFormatOpenAIResponses, &toolcompat.Policy{Allowed: map[string]bool{"find": true}, NativeOnly: true}, body)
+	require.Nil(t, apiErr, reply)
+	require.NotNil(t, usage)
+	expected := service.EstimateTokenByModel("private-upstream-model", `find{"q":"Paris"}`)
+	require.Positive(t, expected)
+	assert.Equal(t, expected, usage.CompletionTokens)
+	assert.EqualValues(t, expected, gjson.Get(reply, "usage.output_tokens").Int())
+	assert.EqualValues(t, 9+expected, gjson.Get(reply, "usage.total_tokens").Int())
+	require.NotNil(t, usage.BillingUsage)
+	require.NotNil(t, usage.BillingUsage.ClaudeUsage)
+	assert.Equal(t, expected, usage.BillingUsage.ClaudeUsage.OutputTokens)
 }

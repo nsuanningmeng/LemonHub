@@ -21,12 +21,6 @@ func newPassthroughRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (com
 		return nil, nil, types.NewErrorWithStatusCode(err, types.ErrorCodeReadRequestBodyFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
 	}
 	if len(info.ParamOverride) == 0 {
-		// Passive monitoring must never reopen a disk-backed passthrough body.
-		if info.CapabilityWire != nil && !storage.IsDisk() {
-			if data, readErr := storage.Bytes(); readErr == nil {
-				info.CapabilityWire(data)
-			}
-		}
 		return common.NewReplayableBodyReader(storage), nil, nil
 	}
 	jsonData, err := storage.Bytes()
@@ -43,7 +37,7 @@ func newPassthroughRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (com
 		}
 		return nil, nil, newAPIErrorFromParamOverride(errors.New("invalid passthrough parameter override"))
 	}
-	body, closer, err := info.NewObservedJSONBody(jsonData)
+	body, closer, err := info.NewOutboundJSONBody(jsonData)
 	if err != nil {
 		return nil, nil, types.NewError(errors.New("failed to prepare passthrough request body"), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 	}

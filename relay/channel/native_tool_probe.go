@@ -124,6 +124,7 @@ type nativeProbeReply struct {
 	text      strings.Builder
 	complete  bool
 	rejected  bool
+	generated bool
 }
 
 func (p toolProbe) readNativeReply(resp *http.Response) (dto.ToolCallResponse, string, bool) {
@@ -199,11 +200,24 @@ func (r *nativeProbeReply) consume(format types.RelayFormat, data string, stream
 	}
 	kind := frame.Get("type").Str
 	if nested := frame.Get("response"); nested.Get("error").Type != gjson.Null {
+		// A gateway may meter the outer event and nest only the error.
+		if toolcompat.HasGenerationEvidence([]byte(data)) {
+			return false
+		}
 		frame = nested
 	}
 	if frame.Get("error").Type != gjson.Null || kind == "error" || kind == "response.error" || kind == "response.failed" {
+		// A late stream failure does not prove that the provider rejected
+		// the request before generation. Don't fund a prompt retry for it.
+		if r.generated {
+			return false
+		}
 		r.rejected = toolcompat.ClassifyRejection(http.StatusBadRequest, []byte(frame.Raw)) == toolcompat.RejectFunctions
 		return r.rejected
+	}
+	if stream && !r.generated {
+		r.generated = kind == "message_start" || strings.HasPrefix(kind, "response.output_") ||
+			strings.HasPrefix(kind, "response.reasoning") || toolcompat.HasGenerationEvidence([]byte(data))
 	}
 	switch format {
 	case types.RelayFormatOpenAIResponses:

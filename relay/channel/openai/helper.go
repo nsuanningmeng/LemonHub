@@ -164,7 +164,7 @@ func ProcessStreamResponse(streamResponse dto.ChatCompletionsStreamResponse, res
 		responseTextBuilder.WriteString(choice.Delta.GetContentString())
 		responseTextBuilder.WriteString(choice.Delta.GetReasoningContent())
 		if choice.Delta.ToolCalls != nil {
-			if len(choice.Delta.ToolCalls) > *toolCount {
+			if toolCount != nil && len(choice.Delta.ToolCalls) > *toolCount {
 				*toolCount = len(choice.Delta.ToolCalls)
 			}
 			for _, tool := range choice.Delta.ToolCalls {

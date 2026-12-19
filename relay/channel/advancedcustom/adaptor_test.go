@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -904,6 +905,34 @@ func TestAdaptorNativeGeminiGenerateContentURL(t *testing.T) {
 			assert.Equal(t, tc.alt, parsedURL.Query().Get("alt"))
 			assert.Equal(t, "1", parsedURL.Query().Get("existing"))
 			assert.Equal(t, tc.stream, info.DisablePing)
+		})
+	}
+}
+
+func TestCustomResponseDecoderFollowsConverterRegardlessOfURLSuffix(t *testing.T) {
+	const gemini = `{"candidates":[{"content":{"role":"model","parts":[{"text":"hello"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":2,"totalTokenCount":9}}`
+	const chat = `{"choices":[{"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":2,"total_tokens":9}}`
+	for _, tc := range []struct {
+		name, converter, path, body string
+	}{
+		{"converted", relayconvert.ConverterOpenAIChatToGeminiContent, "/v1beta/models/{model}:generateContent", gemini},
+		{"conversion conflicts with suffix", relayconvert.ConverterOpenAIChatToGeminiContent, "/v1/chat/completions", gemini},
+		{"native", relayconvert.ConverterNone, "/v1/chat/completions", chat},
+		{"native conflicts with suffix", relayconvert.ConverterNone, "/v1/messages", chat},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := &Adaptor{}
+			info := advancedCustomRelayInfo(&dto.AdvancedCustomConfig{Routes: []dto.AdvancedCustomRoute{{
+				IncomingPath: "/v1/chat/completions", UpstreamPath: tc.path, Converter: tc.converter,
+			}}})
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, info.RequestURLPath, nil)
+			usage, apiErr := a.DoResponse(c, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}, info)
+			require.Nil(t, apiErr)
+			require.IsType(t, (*dto.Usage)(nil), usage)
+			assert.Equal(t, 9, usage.(*dto.Usage).TotalTokens)
+			assert.Contains(t, rec.Body.String(), `"content":"hello"`)
 		})
 	}
 }

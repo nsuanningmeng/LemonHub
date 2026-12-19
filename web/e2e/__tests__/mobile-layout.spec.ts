@@ -722,7 +722,7 @@ test('a long model name leaves the tool strategy confirmation and cancel button 
   await page.setViewportSize({ width: 320, height: 568 })
   const model = `text-model-${'a'.repeat(180)}`
   const changes: string[] = []
-  await page.route('**/api/channel/capabilities', async (route) => {
+  await page.route('**/api/channel/tool-compatibility', async (route) => {
     await route.fulfill({
       json: {
         success: true,
@@ -732,83 +732,77 @@ test('a long model name leaves the tool strategy confirmation and cancel button 
             probes_enabled: false,
             daily_tokens: 0,
             channel_daily_tokens: 0,
+            gemini_only: true,
+            cooldown_hours: 24,
           },
-          used_today: 0,
-          profiles: [
+          used_tokens: 0,
+          channel_usage: {},
+          history: [
             {
               id: 1,
               channel_id: 5,
-              channel_name: 'Mobile',
-              model,
-              upstream_model: model,
-              config_version: 1,
-              protocol: 'chat',
-              strategy: 'auto',
-              state: 'unknown',
-              samples: 0,
-              anomalies: 0,
-              unknown_samples: 0,
-              consecutive: 0,
-              probe_count: 0,
-              probe_tokens: 0,
-              reserve_tokens: 0,
-              quality: { reasoning_only: 2 },
-              recall_guard_tokens: 8192,
-              recall_guard_until: 4000000000,
+              upstream_protocol: 'gemini',
+              started_at: 1780000000,
+              reserved_tokens: 1024,
+              tokens: 700,
+              result: 'native',
             },
           ],
         },
       },
     })
   })
-  await page.route('**/api/channel/capabilities/tools/5', async (route) => {
-    if (route.request().method() !== 'GET') {
-      changes.push(route.request().method())
+  await page.route(
+    '**/api/channel/tool-compatibility/strategies/5',
+    async (route) => {
+      if (route.request().method() !== 'GET') {
+        changes.push(route.request().method())
+      }
+      await route.fulfill({
+        json: {
+          success: true,
+          data: {
+            enabled: true,
+            passthrough: false,
+            strategies: [
+              {
+                cache_key: 'a'.repeat(64),
+                channel_id: 5,
+                upstream_model: model,
+                upstream_protocol: 'gemini',
+                context_floor: 8192,
+                stream: true,
+                strategy: 'repair',
+                failures: 2,
+                last_failure: 'missing_required',
+                locked: true,
+              },
+              {
+                cache_key: 'b'.repeat(64),
+                channel_id: 5,
+                upstream_model: model,
+                upstream_protocol: 'gemini',
+                context_floor: 0,
+                stream: false,
+                strategy: 'native',
+                failures: 1,
+                last_failure: 'missing_required',
+                locked: false,
+                expires_at: 4000000000,
+                forced_trial_strategy: 'prompt',
+                forced_trial_until: 3000000000,
+              },
+            ],
+          },
+        },
+      })
     }
-    await route.fulfill({
-      json: {
-        success: true,
-        data: {
-          enabled: true,
-          passthrough: false,
-          strategies: [
-            {
-              cache_key: 'a'.repeat(64),
-              channel_id: 5,
-              upstream_model: model,
-              upstream_protocol: 'gemini',
-              context_floor: 8192,
-              stream: true,
-              strategy: 'repair',
-              failures: 2,
-              last_failure: 'missing_required',
-              locked: true,
-            },
-            {
-              cache_key: 'b'.repeat(64),
-              channel_id: 5,
-              upstream_model: model,
-              upstream_protocol: 'gemini',
-              context_floor: 0,
-              stream: false,
-              strategy: 'native',
-              failures: 1,
-              last_failure: 'missing_required',
-              locked: false,
-              expires_at: 4000000000,
-              forced_trial_strategy: 'prompt',
-              forced_trial_until: 3000000000,
-            },
-          ],
-        },
-      },
-    })
-  })
-  await page.goto('/channels/capabilities')
-  await page.getByRole('button', { name: 'Details' }).click()
+  )
+  await page.goto('/channels/tool-compatibility')
+  await page
+    .getByRole('button', { name: /Channel tool strategies.*#5/ })
+    .click()
   const dialog = page.getByRole('dialog')
-  await expect(dialog.getByText(/Lowest threshold/)).toBeVisible()
-  await dialog.getByRole('button', { name: 'Channel tool strategies' }).click()
   await expect(
     dialog.getByText(/Required calls without strict mode/)
   ).toBeVisible()

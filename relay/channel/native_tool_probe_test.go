@@ -112,6 +112,10 @@ data: {"type":"response.completed","response":{"status":"completed"}}`, "answer"
 		{"Responses filtered", responses, `data: {"type":"response.incomplete","response":{"status":"incomplete"}}`, ""},
 		{"Responses refusal", responses, `{"status":"completed","output":[{"type":"message","content":[{"type":"refusal","refusal":"no"}]}]}`, ""},
 		{"Responses rejection", responses, `data: {"type":"response.failed","response":{"status":"failed","error":{"param":"tools","code":"unsupported_parameter"}}}`, "rejected"},
+		{"Responses metered wrapper", responses, `data: {"type":"response.failed","usage":{"output_tokens":17},"response":{"status":"failed","error":{"param":"tools","code":"unsupported_parameter"}}}`, ""},
+		{"Responses rejection after text", responses, `data: {"type":"response.output_text.delta","delta":"partial"}
+
+data: {"type":"response.failed","response":{"error":{"param":"tools","code":"unsupported_parameter"}}}`, ""},
 		{"Claude JSON", claude, `{"content":[{"type":"tool_use","id":"call","name":"verify_tool","input":{"key":"nonce"}}],"stop_reason":"tool_use"}`, "native"},
 		{"Claude argument fragments", claude, `data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c","name":"verify_tool","input":{}}}
 
@@ -133,6 +137,9 @@ data: {"type":"message_delta","delta":{"stop_reason":"end_turn"}}
 data: {"type":"message_stop"}`, "answer"},
 		{"Claude exhaustion", claude, `{"content":[{"type":"text","text":"partial"}],"stop_reason":"max_tokens"}`, ""},
 		{"Claude rejection", claude, `data: {"type":"error","error":{"type":"invalid_request_error","message":"tools not supported"}}`, "rejected"},
+		{"Claude rejection after tool block", claude, `data: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"c","name":"verify_tool","input":{}}}
+
+data: {"type":"error","error":{"type":"invalid_request_error","message":"tools not supported"}}`, ""},
 		{"Claude rate limit", claude, `data: {"type":"error","error":{"type":"rate_limit_error","message":"tools not allowed"}}`, ""},
 		{"Gemini JSON without ID", gemini, `{"candidates":[{"content":{"parts":[` + geminiCall + `]},"finishReason":"STOP"}]}`, "native"},
 		{"Gemini function alias", gemini, `data: {"candidates":[{"content":{"parts":[{"function_call":{"name":"verify_tool","args":{"key":"nonce"}}}]},"finishReason":"STOP"}]}`, "native"},
@@ -147,6 +154,9 @@ data: {"candidates":[{"finishReason":"STOP"}]}`, "native"},
 data: {"candidates":[{"content":{"parts":[{"text":"swer"}]},"finishReason":"STOP"}]}`, "answer"},
 		{"Gemini safety", gemini, `{"candidates":[{"content":{"parts":[` + geminiCall + `]},"finishReason":"SAFETY"}]}`, ""},
 		{"Gemini rejection", gemini, `{"error":{"code":400,"message":"Function calling is not supported","status":"INVALID_ARGUMENT"}}`, "rejected"},
+		{"Gemini rejection after thoughts", gemini, `data: {"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking"}]}}]}
+
+data: {"error":{"code":400,"message":"Function calling is not supported","status":"INVALID_ARGUMENT"}}`, ""},
 		{"oversized JSON", responses, output + strings.Repeat(" ", maxProbeBytes), ""},
 		{"oversized stream", responses, "data: " + strings.Repeat(" ", maxProbeBytes) + `{"type":"response.completed","response":` + output + `}`, ""},
 	} {

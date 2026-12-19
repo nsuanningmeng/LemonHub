@@ -15,6 +15,10 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestToolKeyFingerprintMatchesStoredStrategies(t *testing.T) {
+	assert.Equal(t, "a2e994c191ecb4d40f2ac618", ToolKeyFingerprint("example-tool-key"))
+}
+
 func toolCompatibilityKey(t *testing.T) string {
 	t.Helper()
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

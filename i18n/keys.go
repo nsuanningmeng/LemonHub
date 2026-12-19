@@ -393,11 +393,4 @@ const (
 	MsgChannelTestCompletedContent     = "channel.test_completed_content"
 )
 
-const (
-	MsgCapabilityBudget      = "capability.budget"
-	MsgCapabilityBusy        = "capability.busy"
-	MsgCapabilityCooldown    = "capability.cooldown"
-	MsgCapabilityLocked      = "capability.locked"
-	MsgCapabilityChanged     = "capability.changed"
-	MsgCapabilityUnsupported = "capability.unsupported"
-)
+const MsgToolStrategyChanged = "channel.tool_strategy_changed"

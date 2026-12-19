@@ -36,7 +36,7 @@ func TestRelayToolLearnsFromRealFailuresWithoutReplay(t *testing.T) {
 			db, user, token, _ := cancellationHostFixture(t, "openai")
 			setupToolProbeBudget(t)
 			if !tc.paid {
-				require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true}))
+				require.NoError(t, model.SaveToolProbeSettings(model.ToolProbeSettings{Enabled: true}))
 			}
 			model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 			var challenges, actual atomic.Int32
@@ -205,7 +205,7 @@ func TestGeminiRetainsForcedFunctionCardinality(t *testing.T) {
 func TestGeminiRequiredCallTrialSeparatesStreamModes(t *testing.T) {
 	db, user, token, _ := cancellationHostFixture(t, "openai")
 	setupToolProbeBudget(t)
-	require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true}))
+	require.NoError(t, model.SaveToolProbeSettings(model.ToolProbeSettings{Enabled: true}))
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 
 	var requests atomic.Int32
@@ -297,7 +297,7 @@ func TestGeminiRequiredCallTrialSeparatesStreamModes(t *testing.T) {
 func TestForcedTrialDoesNotChangeAutomaticOrStrictCalls(t *testing.T) {
 	db, user, token, _ := cancellationHostFixture(t, "openai")
 	setupToolProbeBudget(t)
-	require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true}))
+	require.NoError(t, model.SaveToolProbeSettings(model.ToolProbeSettings{Enabled: true}))
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	var actual atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -337,5 +337,76 @@ func TestForcedTrialDoesNotChangeAutomaticOrStrictCalls(t *testing.T) {
 		} else {
 			assert.Equal(t, "prompt", rows[0].ForcedTrialStrategy)
 		}
+	}
+}
+
+func TestRelayToolDynamicHeadersStillEnforceAllowedCalls(t *testing.T) {
+	db, user, token, _ := cancellationHostFixture(t, "openai")
+	setupToolProbeBudget(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "Bearer alternate", r.Header.Get("Authorization"))
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"role":"assistant","tool_calls":[{"id":"unauthorized","type":"function","function":{"name":"erase","arguments":"{}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":35,"completion_tokens":20,"total_tokens":55}}`)
+	}))
+	defer upstream.Close()
+	ch := lifecycleHostChannel(t, db, upstream.URL, constant.ChannelTypeOpenAI)
+	ch.SetSetting(dto.ChannelSettings{ToolCallCompatibilityEnabled: true})
+	override := `{"operations":[{"mode":"set_header","path":"Authorization","value":"Bearer alternate"}]}`
+	ch.ParamOverride = &override
+	require.NoError(t, db.Save(&ch).Error)
+	rec, _ := runProtocolConversionRelay(t, user, token, ch, "/v1/chat/completions", compatibilityBody, types.RelayFormatOpenAI)
+	waitCancellationHostWork(t)
+	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.NotContains(t, rec.Body.String(), "unauthorized")
+	assert.EqualValues(t, 1, calls.Load())
+	assertRecoveryNoWalletDebit(t, db, user, token)
+	rows, err := model.ListChannelToolStrategies(t.Context(), ch.Id)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+}
+
+func TestRelayToolHTTPFailureAfterGenerationNeverReplays(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+		reason string
+	}{
+		{"200 conflicting error and completion", 200, `{"choices":[{"message":{"content":"private-id"}}],"error":{"message":"provider failed after generation","code":502},"usage":{"completion_tokens":4}}`, ""},
+		{"200 truncated", 200, `{"choices":[{"message":{"content":"private-id`, ""},
+		{"400 after tool output", 400, `{"choices":[{"message":{"tool_calls":[{"id":"private-id"}]}}],"error":{"message":"tools are not supported"}}`, ""},
+		{"422 after usage", 422, `{"usage":{"output_tokens":24},"error":{"message":"unsupported tool_choice"}}`, ""},
+		{"500 missing mandatory call", 500, `{"error":{"message":"upstream did not return a required function call","code":502}}`, "missing_required"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, user, token, _ := cancellationHostFixture(t, "openai")
+			setupToolProbeBudget(t)
+			require.NoError(t, model.SaveToolProbeSettings(model.ToolProbeSettings{Enabled: true}))
+			var calls atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if tc.name == "200 truncated" {
+					w.Header().Set("Content-Length", "500")
+				}
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+			ch := lifecycleHostChannel(t, db, upstream.URL, constant.ChannelTypeOpenAI)
+			ch.SetSetting(dto.ChannelSettings{ToolCallCompatibilityEnabled: true})
+			require.NoError(t, db.Save(&ch).Error)
+			body := strings.Replace(compatibilityBody, `"auto"`, `"required"`, 1)
+			rec, _ := runProtocolConversionRelay(t, user, token, ch, "/v1/chat/completions", body, types.RelayFormatOpenAI)
+			waitCancellationHostWork(t)
+			assert.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+			assert.NotContains(t, rec.Body.String(), "private-id")
+			assert.EqualValues(t, 1, calls.Load())
+			assertRecoveryNoWalletDebit(t, db, user, token)
+			rows, err := model.ListChannelToolStrategies(t.Context(), ch.Id)
+			require.NoError(t, err)
+			require.Len(t, rows, 1)
+			assert.Equal(t, tc.reason, rows[0].LastFailure)
+		})
 	}
 }

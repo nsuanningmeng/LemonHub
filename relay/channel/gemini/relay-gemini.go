@@ -39,11 +39,12 @@ const geminiAudioTokenDuration = time.Second / 25 // Gemini TTS tokens per secon
 // A single TTS response can contain thousands of PCM chunks. Sum durations
 // before rounding so the estimate is independent of transport chunk size.
 type geminiOutputEstimate struct {
-	hasInline bool
-	text      strings.Builder
-	counted   int
-	images    int
-	audio     time.Duration
+	reportedZero bool
+	hasInline    bool
+	text         strings.Builder
+	counted      int
+	images       int
+	audio        time.Duration
 }
 
 func (o *geminiOutputEstimate) observe(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) {
@@ -130,9 +131,23 @@ func geminiPCMDuration(params map[string]string, data string) time.Duration {
 
 // Only fill in missing output. Settlement reads the billing snapshot in
 // preference to usage, so both must agree without losing cached input details.
-func (o *geminiOutputEstimate) fillMissingCompletion(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) {
+func (o *geminiOutputEstimate) fillMissingCompletion(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage, tools *geminiTools) {
 	if usage.CompletionTokens > 0 {
 		return
+	}
+	if o.reportedZero {
+		// Stale modality details would otherwise bill audio or images even
+		// though the final output count excludes both.
+		usage.CompletionTokenDetails = dto.OutputTokenDetails{}
+		if b := usage.BillingUsage; b != nil && b.GeminiUsageMetadata != nil {
+			b.GeminiUsageMetadata.CandidatesTokensDetails = nil
+		}
+		return
+	}
+	// A prompt-only snapshot still needs output accounting. Text repairs
+	// are already in the original transcript, so add only native calls.
+	if tools != nil {
+		o.countText(info, tools.nativeText.String())
 	}
 	if usage.BillingUsage != nil && o.counted == 0 && o.text.Len() == 0 && !o.hasInline {
 		return
@@ -232,82 +247,9 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	return nil
 }
 
-// An HTTP 200 or a converter's synthetic finish is insufficient proof that the
-// upstream answered. Track only the primary candidate, across frames if needed.
-type geminiProtocolEvidence struct {
-	output, finished, invalid bool
-}
-
-func (e *geminiProtocolEvidence) observe(reply *dto.GeminiChatResponse) {
-	if e.invalid {
-		return
-	}
-	if feedback := reply.PromptFeedback; feedback != nil && feedback.BlockReason != nil {
-		if reason := *feedback.BlockReason; reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
-			e.invalid = true
-			return
-		}
-	}
-	if len(reply.Candidates) == 0 {
-		// An error envelope decodes as an empty reply. A usage-only frame
-		// can legitimately follow the terminal candidate.
-		e.invalid = !reply.HasUsageMetadata && reply.PromptFeedback == nil
-		return
-	}
-	for i := range reply.Candidates {
-		candidate := &reply.Candidates[i]
-		if candidate.Index != 0 {
-			continue
-		}
-		if e.finished || candidate.Content.Role != "" && candidate.Content.Role != "model" {
-			e.invalid = true
-			return
-		}
-		if reason := candidate.FinishReason; reason != nil {
-			switch *reason {
-			case "STOP":
-				e.finished = true
-			case "", "FINISH_REASON_UNSPECIFIED":
-			default:
-				e.invalid = true
-				return
-			}
-		}
-		if e.output {
-			continue
-		}
-		for j := range candidate.Content.Parts {
-			part := &candidate.Content.Parts[j]
-			if part.Thought {
-				continue
-			}
-			if relaycommon.HasAnswerText(part.Text) || part.FunctionCall != nil && strings.TrimSpace(part.FunctionCall.FunctionName) != "" {
-				e.output = true
-				break
-			}
-		}
-	}
-}
-
-func (e geminiProtocolEvidence) complete() bool {
-	return e.output && e.finished && !e.invalid
-}
-
-func confirmGeminiProtocol(info *relaycommon.RelayInfo, reply *dto.GeminiChatResponse) {
-	if info.CapabilityProtocol != "gemini" {
-		return
-	}
-	var evidence geminiProtocolEvidence
-	evidence.observe(reply)
-	if !evidence.complete() {
-		info.CapabilityProtocol = ""
-	}
-}
-
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	usage := &dto.Usage{}
 	var output geminiOutputEstimate
-	var evidence geminiProtocolEvidence
 	var metadata dto.GeminiUsageMetadata
 	delivery := newGeminiDelivery(info)
 	tools := newGeminiTools(info)
@@ -369,7 +311,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		frame := common.StringToByteSlice(data)
-		if sr.ErrorEvent || relaycommon.CapabilityResponseHasError(frame) {
+		if sr.ErrorEvent || geminiResponseHasError(frame) {
 			failure = "stream_error"
 			if tools != nil && tools.policy.StreamError(frame, sr.ErrorEvent) {
 				failure = "invalid_tool"
@@ -383,9 +325,6 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			sr.Stop(errors.New("invalid Gemini stream data"))
 			return
 		}
-		if info.CapabilityProtocol == "gemini" {
-			evidence.observe(&reply)
-		}
 		if len(reply.Candidates) == 0 && reply.PromptFeedback != nil && reply.PromptFeedback.BlockReason != nil {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *reply.PromptFeedback.BlockReason))
 		}
@@ -393,7 +332,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		output.observe(info, &reply)
 		// Gemini reports cumulative usage. Clone the final snapshot once
 		// after the reader joins.
-		if measured := reply.GetUsageMetadata(); validGeminiGenerationUsage(measured) {
+		if measured := reply.GetUsageMetadata(); output.observeUsage(frame, measured) {
 			metadata = mergeGeminiStreamUsage(metadata, *measured)
 		}
 		if tools != nil {
@@ -448,11 +387,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 				}
 				break
 			}
+			tools.countDeliveredRepairs(frame.reply)
 			delivered = delivery.visible
 		}
-	}
-	if info.CapabilityProtocol == "gemini" && (!evidence.complete() || failure != "" || cancelled) {
-		info.CapabilityProtocol = ""
 	}
 	if dto.HasGeminiUsageMetadataTokens(&metadata) {
 		*usage = buildUsageFromGeminiMetadata(&metadata, info.GetEstimatePromptTokens())
@@ -471,7 +408,11 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if usage.BillingUsage == nil {
 		usage.PromptTokens = info.GetEstimatePromptTokens()
 	}
-	output.fillMissingCompletion(c, info, usage)
+	if failure != "" || cancelled {
+		// Do not add buffered native calls to a partial token estimate.
+		tools = nil
+	}
+	output.fillMissingCompletion(c, info, usage, tools)
 	if failure != "" {
 		return usage, info.MarkResponseFailure(failure, usage)
 	}

@@ -259,20 +259,24 @@ func ApplyGeminiChoice(chat *dto.GeneralOpenAIRequest, config *dto.FunctionCalli
 	// of unknown names. Size both allocations by actual declarations.
 	allowed := make(map[string]bool, min(len(chat.Tools), len(config.AllowedFunctionNames)))
 	for _, name := range config.AllowedFunctionNames {
-		allowed[name] = true
+		allowed[name] = false
 		if len(allowed) > len(chat.Tools) {
 			return errors.New("Gemini allowedFunctionNames includes an undeclared function")
 		}
 	}
 	filtered := make([]dto.ToolCallRequest, 0, len(allowed))
 	for _, tool := range chat.Tools {
-		if allowed[tool.Function.Name] {
+		// Keep every matching declaration so NewPolicy can reject ambiguous
+		// schemas even when the caller selected a subset by name.
+		if _, selected := allowed[tool.Function.Name]; selected {
 			filtered = append(filtered, tool)
-			delete(allowed, tool.Function.Name)
+			allowed[tool.Function.Name] = true
 		}
 	}
-	if len(allowed) != 0 {
-		return errors.New("Gemini allowedFunctionNames includes an undeclared function")
+	for _, declared := range allowed {
+		if !declared {
+			return errors.New("Gemini allowedFunctionNames includes an undeclared function")
+		}
 	}
 	chat.Tools = filtered
 	return nil

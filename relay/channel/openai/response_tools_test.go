@@ -385,3 +385,58 @@ func TestResponsesToolCompatibilityRejectsAmbiguousWireData(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesFunctionPolicyRejectsOtherClientTools(t *testing.T) {
+	const custom = `{"type":"custom_tool_call","call_id":"bogus-id","name":"weather","input":"unexpected"}`
+	for _, tc := range []struct {
+		name, body string
+		stream     bool
+	}{
+		{"snapshot", `{"status":"completed","output":[` + custom + `]}`, false},
+		{"item", `{"type":"response.output_item.added","item":` + custom + `}`, true},
+		{"fragment", `{"type":"response.custom_tool_call_input.delta","delta":"unexpected"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			info.IsStream = tc.stream
+			info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}, NativeOnly: true}
+			handle := OaiResponsesHandler
+			body := tc.body
+			if tc.stream {
+				handle = OaiResponsesStreamHandler
+				body = "data: " + body + "\n\n"
+			}
+			_, err := handle(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			require.NotNil(t, err)
+			assert.True(t, types.IsSkipRetryError(err))
+			assert.Empty(t, w.Body.String())
+		})
+	}
+}
+
+func TestResponsesToolCompatibilityFailedSnapshotDropsCompletedCall(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, info := streamFrameFixture(t, w)
+	info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}}
+	body := `data: {"type":"response.failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"limit"},"output":[{"type":"function_call","status":"completed","name":"weather","call_id":"unsafe","arguments":"{}"}],"usage":{"input_tokens":3,"output_tokens":2,"total_tokens":5}}}` + "\n\n"
+	usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+	require.NotNil(t, err)
+	assert.Nil(t, usage)
+	assert.Contains(t, w.Body.String(), "event: response.failed")
+	assert.NotContains(t, w.Body.String(), "unsafe")
+}
+
+func TestResponsesNativeToolMalformedUsageIsTerminal(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, info := streamFrameFixture(t, w)
+	info.IsStream = false
+	info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}, NativeOnly: true}
+	const body = `{"status":"completed","output":[{"type":"function_call","id":"fc_native","call_id":"native","name":"weather","arguments":"{}"}],"usage":{"output_tokens":"bad"}}`
+	usage, err := OaiResponsesHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+	require.NotNil(t, err)
+	assert.Equal(t, http.StatusBadGateway, err.StatusCode)
+	assert.Equal(t, "invalid_tool", info.StreamOutcome().ResponseFailure)
+	assert.Nil(t, usage)
+	assert.Empty(t, w.Body.String())
+}

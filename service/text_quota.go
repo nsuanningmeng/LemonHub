@@ -432,9 +432,6 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if !beginResponseSettlement(ctx, relayInfo) {
 		return
 	}
-	if relayInfo.CapabilityInput != nil {
-		captureCapabilityUsage(ctx, relayInfo, usage)
-	}
 	originUsage := usage
 	billingUsage := effectiveBillingUsage(usage)
 	if usage == nil {

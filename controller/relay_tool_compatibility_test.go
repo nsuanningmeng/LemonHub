@@ -385,6 +385,6 @@ func TestRelayToolCompatibilityInconclusiveProbeRespectsChoice(t *testing.T) {
 
 func setupToolProbeBudget(t *testing.T) {
 	t.Helper()
-	require.NoError(t, model.DB.AutoMigrate(&model.ToolCompatibility{}, &model.CapabilitySettings{}, &model.CapabilityProbe{}, &model.ChannelCapability{}))
-	require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true, ProbesEnabled: true, DailyTokens: 65536, ChannelDailyTokens: 16384, CooldownHours: 24}))
+	require.NoError(t, model.DB.AutoMigrate(&model.ToolCompatibility{}, &model.ToolProbeSettings{}, &model.ToolProbe{}))
+	require.NoError(t, model.SaveToolProbeSettings(model.ToolProbeSettings{Enabled: true, ProbesEnabled: true, DailyTokens: 65536, ChannelDailyTokens: 16384, CooldownHours: 24}))
 }

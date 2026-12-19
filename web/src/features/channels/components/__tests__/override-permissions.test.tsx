@@ -222,7 +222,7 @@ describe('restricted channel override editing', { timeout: 20000 }, () => {
     })
     await user.click(button)
     expect(api.get).toHaveBeenCalledWith(
-      '/api/channel/capabilities/tools/42',
+      '/api/channel/tool-compatibility/strategies/42',
       expect.anything()
     )
     await screen.findByText('No tool strategies recorded')

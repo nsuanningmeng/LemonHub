@@ -151,7 +151,8 @@ func (t *chatTools) frame(data string, field string, errorEvent bool) error {
 		var calls int
 		tools, validCalls := chatField(message, "tool_calls")
 		_, validContent := chatField(message, "content")
-		if !validCalls || !validContent || tools.Type != gjson.Null && !tools.IsArray() {
+		_, validRefusal := chatField(message, "refusal")
+		if !validCalls || !validContent || !validRefusal || tools.Type != gjson.Null && !tools.IsArray() {
 			invalid = true
 			return false
 		}
@@ -269,7 +270,7 @@ func (t *chatTools) response(resp *dto.OpenAITextResponse, body []byte) ([]byte,
 			return nil, errToolResponseInvalid
 		}
 		if len(native) > 0 {
-			if truncatedToolCall(choice.FinishReason) {
+			if truncatedToolCall(choice.FinishReason) || gjson.Get(t.raw[i], "message.refusal").String() != "" {
 				// Preserve an explicit limit or refusal and its usage. Never
 				// forward even syntactically complete calls from such a choice.
 				choice.Message.ToolCalls = nil
@@ -432,6 +433,9 @@ func (t *chatTools) update(choice *dto.ChatCompletionsStreamResponseChoice, refu
 		reason = *choice.FinishReason
 	}
 	text := choice.Delta.GetContentString()
+	// A refusal may precede or follow a buffered call in the same choice.
+	// A subsequent ordinary finish must not restore that call.
+	state.truncated = state.truncated || refused || truncatedToolCall(reason)
 	if state.finished {
 		if reason != "" || text != "" || len(choice.Delta.ToolCalls) > 0 || choice.Delta.GetReasoningContent() != "" {
 			return errToolResponseInvalid
@@ -439,7 +443,6 @@ func (t *chatTools) update(choice *dto.ChatCompletionsStreamResponseChoice, refu
 		return nil
 	}
 	state.finished = reason != ""
-	state.truncated = truncatedToolCall(reason)
 	if len(choice.Delta.ToolCalls) > 0 && !state.truncated {
 		if err := t.observeNativeCalls(state, choice.Delta.ToolCalls); err != nil {
 			return err

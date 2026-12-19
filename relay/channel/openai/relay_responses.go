@@ -1,10 +1,8 @@
 package openai
 
 import (
-	"bytes"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 
@@ -22,82 +20,15 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Capability evidence is stricter than relay success. Reasoning, refusals
-// and usage alone do not demonstrate a usable generation.
-func capabilityResponsesOutput(item *dto.ResponsesOutput) bool {
-	if item == nil || (item.Status != "" && item.Status != "completed") {
-		return false
-	}
-	if item.Type == dto.BuildInCallFunctionCall {
-		return strings.TrimSpace(item.Name) != "" && hasNonEmptyJSONValue(item.Arguments)
-	}
-	if item.Type != "message" || (item.Role != "" && item.Role != "assistant") {
-		return false
-	}
-	for i := range item.Content {
-		part := &item.Content[i]
-		if (part.Type == "output_text" || part.Type == "text") && part.Refusal == "" && relaycommon.HasAnswerText(part.Text) {
-			return true
-		}
-	}
-	return false
-}
-
-func validCapabilityResponsesReply(response *dto.OpenAIResponsesResponse, priorOutput bool) bool {
-	if response == nil || response.Error != nil || response.IncompleteDetails != nil ||
-		(len(response.Status) != 0 && !bytes.Equal(response.Status, []byte(`"completed"`))) {
-		return false
-	}
-	// Some providers send only metadata and usage in the terminal event.
-	if priorOutput {
-		return true
-	}
-	for i := range response.Output {
-		if capabilityResponsesOutput(&response.Output[i]) {
-			return true
-		}
-	}
-	return false
-}
-
-type responsesCapabilityEvidence struct {
-	output, complete bool
-}
-
-func (e *responsesCapabilityEvidence) observe(event *dto.ResponsesStreamResponse, completed bool) {
-	if completed {
-		e.complete = validCapabilityResponsesReply(event.Response, e.output)
-		return
-	}
-	if e.output {
-		return
-	}
-	switch event.Type {
-	case "response.output_text.delta":
-		e.output = relaycommon.HasAnswerText(event.Delta)
-	case "response.output_text.done":
-		e.output = event.Text != nil && relaycommon.HasAnswerText(*event.Text)
-	case dto.ResponsesOutputTypeItemDone:
-		e.output = capabilityResponsesOutput(event.Item)
-	}
-}
-
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
 	// read response body
 	var responsesResponse dto.OpenAIResponsesResponse
 	tools := newResponseTools(info, resp, false)
-	responseBody, err := io.ReadAll(resp.Body)
-	if errors.Is(err, toolcompat.ErrResponseTooLarge) {
-		info.MarkResponseFailure("invalid_tool", nil)
-		return nil, toolcompat.ResponseError(err)
-	}
-	if err != nil {
-		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
-			return nil, types.NewErrorWithStatusCode(requestErr, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
-		}
-		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	responseBody, readErr := readOpenAIGeneration(c, info, resp)
+	if readErr != nil {
+		return nil, readErr
 	}
 	var data string
 	if tools != nil {
@@ -107,25 +38,20 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			return nil, toolcompat.ResponseError(err)
 		}
 	}
-	err = common.Unmarshal(responseBody, &responsesResponse)
+	err := common.Unmarshal(responseBody, &responsesResponse)
 	if err != nil {
 		if tools != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(errToolResponseInvalid)
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
-	}
-	if info.CapabilityProtocol != "" && !validCapabilityResponsesReply(&responsesResponse, false) {
-		info.CapabilityProtocol = ""
 	}
 	var responseStatus string
 	_ = common.Unmarshal(responsesResponse.Status, &responseStatus)
 	if strings.EqualFold(strings.TrimSpace(responseStatus), "failed") {
 		common.SetContextKey(c, constant.ContextKeyResponseFailed, true)
 	}
-	if embedded := ClassifyOpenAIEmbeddedError(responsesResponse.Error); embedded != nil {
-		if tools != nil && tools.policy.EmbeddedError(responseBody) {
-			info.MarkResponseFailure("invalid_tool", nil)
-		}
+	if embedded := generationError(info, responsesResponse.Error, responseBody); embedded != nil {
 		return nil, embedded
 	}
 	// Account for the actual upstream text even when it becomes a call.
@@ -199,7 +125,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	accumulator := responsesUsageAccumulator{info: info}
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
-	var evidence responsesCapabilityEvidence
 	var quality answerQuality
 	var failureReason string
 	imageCommitted := false
@@ -232,9 +157,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		completed, otherTerminal, failed := responsesStreamTerminal(&streamResponse, data, sr.ErrorEvent)
-		if info.CapabilityProtocol != "" {
-			evidence.observe(&streamResponse, completed)
-		}
 		if streamResponse.Response != nil {
 			if streamResponse.Response.ID != "" {
 				responseID = streamResponse.Response.ID
@@ -426,9 +348,6 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	if compatErr != nil && !forwardedSemantic {
 		info.MarkResponseFailure(failureReason, nil)
 		return nil, compatErr
-	}
-	if info.CapabilityProtocol != "" && (!evidence.complete || failureReason != "") {
-		info.CapabilityProtocol = ""
 	}
 	if !sourceTerminal || (info.StreamStatus != nil && info.StreamStatus.EndReason != relaycommon.StreamEndReasonEOF && info.StreamStatus.EndReason != relaycommon.StreamEndReasonDone && info.StreamStatus.EndReason != relaycommon.StreamEndReasonScannerErr) {
 		observeResponsesStreamEnd(c, info)

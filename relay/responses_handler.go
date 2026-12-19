@@ -21,10 +21,6 @@ import (
 )
 
 func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	return responsesHelper(c, info, nil)
-}
-
-func responsesHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapabilityRequest) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.SupportsResponsesCompact(info.ChannelType, info.ApiType) {
@@ -126,10 +122,8 @@ func responsesHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *Prepare
 			}
 		}
 
-		if probe == nil {
-			logger.LogDebug(c, "requestBody: %s", jsonData)
-		}
-		body, closer, err := info.NewObservedJSONBody(jsonData)
+		logger.LogDebug(c, "requestBody: %s", jsonData)
+		body, closer, err := info.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
@@ -139,9 +133,6 @@ func responsesHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *Prepare
 	}
 
 	var httpResp *http.Response
-	if probe != nil {
-		return probe.capture(adaptor, requestBody)
-	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
@@ -156,7 +147,7 @@ func responsesHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *Prepare
 		httpResp = resp.(*http.Response)
 
 		if httpResp.StatusCode != http.StatusOK {
-			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+			newAPIError := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError

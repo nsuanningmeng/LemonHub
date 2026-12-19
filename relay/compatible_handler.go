@@ -23,10 +23,6 @@ import (
 )
 
 func TextHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	return textHelper(c, info, nil)
-}
-
-func textHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapabilityRequest) (newAPIError *types.NewAPIError) {
 	info.InitChannelMeta(c)
 
 	textReq, ok := info.Request.(*dto.GeneralOpenAIRequest)
@@ -80,10 +76,7 @@ func textHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapa
 		!info.ChannelSetting.PassThroughBodyEnabled &&
 		service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
 		applySystemPromptIfNeeded(c, info, request)
-		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, request, probe)
-		if probe != nil {
-			return newApiErr
-		}
+		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, request)
 		return finishGeneration(c, info, usage, newApiErr)
 	}
 
@@ -166,11 +159,9 @@ func textHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapa
 			}
 		}
 
-		if probe == nil {
-			logger.LogDebug(c, "text request body: %s", jsonData)
-		}
+		logger.LogDebug(c, "text request body: %s", jsonData)
 
-		body, closer, err := info.NewObservedJSONBody(jsonData)
+		body, closer, err := info.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
@@ -180,9 +171,6 @@ func textHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapa
 	}
 
 	var httpResp *http.Response
-	if probe != nil {
-		return probe.capture(adaptor, requestBody)
-	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {

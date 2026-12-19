@@ -1,6 +1,7 @@
 package gemini
 
 import (
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,8 @@ import (
 	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -296,4 +299,124 @@ func TestGeminiToolNestedArgumentBudget(t *testing.T) {
 	require.NotNil(t, err)
 	assert.True(t, types.IsSkipRetryError(err))
 	assert.Empty(t, body)
+}
+
+func TestGeminiToolUsageFallback(t *testing.T) {
+	const native = `{"functionCall":{"name":"lookup","args":{"q":"Paris"}}}`
+	const repaired = `{"text":"<tool_calls>[{\"name\":\"lookup\",\"arguments\":{\"q\":\"Paris\"}}]</tool_calls>"}`
+	const mixed = `{"text":"checking"},` + native
+	const prompt = `{"promptTokenCount":7,"cachedContentTokenCount":2}`
+	const zero = `{"promptTokenCount":7,"candidatesTokenCount":0,"totalTokenCount":7}`
+	const model = "private-upstream-model"
+	nativeTokens := service.EstimateTokenByModel(model, `lookup{"q":"Paris"}`)
+	repairedTokens := service.EstimateTokenByModel(model, gjson.Get(repaired, "text").Str)
+	require.Positive(t, nativeTokens)
+	require.Positive(t, repairedTokens)
+	for _, tc := range []struct {
+		name, parts, metadata string
+		completion            int
+		estimated             bool
+	}{
+		{"native without usage", native, "", nativeTokens, true},
+		{"native prompt only", native, prompt, nativeTokens, true},
+		{"native null count", native, `{"promptTokenCount":7,"candidatesTokenCount":null}`, nativeTokens, true},
+		{"native and text prompt only", mixed, prompt, nativeTokens + service.EstimateTokenByModel(model, "checking"), true},
+		{"repaired prompt only", repaired, prompt, repairedTokens, true},
+		{"native zero", native, zero, 0, false},
+		{"native and text zero", mixed, zero, 0, false},
+		{"repaired zero", repaired, zero, 0, false},
+		{"zero with stale media", repaired, `{"promptTokenCount":7,"candidatesTokenCount":0,"totalTokenCount":7,"candidatesTokensDetails":[{"modality":"AUDIO","tokenCount":999}]}`, 0, false},
+		{"derived from total", native, `{"promptTokenCount":7,"totalTokenCount":19}`, 12, false},
+		{"reported thoughts", repaired, `{"promptTokenCount":7,"thoughtsTokenCount":8,"totalTokenCount":15}`, 8, false},
+	} {
+		for _, stream := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/stream=%t", tc.name, stream), func(t *testing.T) {
+				body := `{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[` + tc.parts + `]}}]}`
+				data := []string{body}
+				if tc.metadata != "" {
+					if stream {
+						// An initial cumulative zero must not override the final snapshot.
+						data = []string{`{"usageMetadata":` + zero + `}`, body, `{"usageMetadata":` + tc.metadata + `}`}
+					} else {
+						data[0] = strings.TrimSuffix(body, "}") + `,"usageMetadata":` + tc.metadata + `}`
+					}
+				}
+				reply, usage, err := geminiToolReply(t, types.RelayFormatGemini, &toolcompat.Policy{Allowed: map[string]bool{"lookup": true}, NativeOnly: tc.parts != repaired}, stream, data...)
+				require.Nil(t, err, reply)
+				assert.Contains(t, reply, `"functionCall"`)
+				require.NotNil(t, usage)
+				assert.Equal(t, tc.completion, usage.CompletionTokens)
+				require.NotNil(t, usage.BillingUsage)
+				assert.Equal(t, tc.estimated, usage.BillingUsage.Estimated)
+				bill := usage.BillingUsage.GeminiUsageMetadata
+				require.NotNil(t, bill)
+				assert.Equal(t, usage.PromptTokens+usage.CompletionTokens, usage.TotalTokens)
+				assert.Equal(t, usage.TotalTokens, bill.TotalTokenCount)
+				if tc.metadata != "" {
+					assert.Equal(t, 7, usage.PromptTokens)
+				}
+				if tc.metadata == prompt {
+					assert.Equal(t, 2, bill.CachedContentTokenCount)
+				}
+				if tc.completion == 0 {
+					assert.Empty(t, bill.CandidatesTokensDetails)
+					assert.Zero(t, usage.CompletionTokenDetails.AudioTokens)
+				}
+				if tc.estimated || tc.completion == 0 {
+					assert.Equal(t, tc.completion, bill.CandidatesTokenCount)
+				}
+			})
+		}
+	}
+}
+
+func TestGeminiOnlyDeliveredRepairsIncurCallFees(t *testing.T) {
+	previous := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	operation_setting.SetToolPriceForTest("priced_lookup", 1)
+	t.Cleanup(func() {
+		constant.StreamingTimeout = previous
+		operation_setting.DeleteToolPriceForTest("priced_lookup")
+	})
+	const visible = `data: {"candidates":[{"index":0,"content":{"parts":[{"text":"visible"}]}}]}` + "\n\n"
+	const repaired = `data: {"candidates":[{"index":1,"content":{"parts":[{"text":"<tool_calls>[{\"name\":\"priced_lookup\",\"arguments\":{}}]</tool_calls>"}]},"finishReason":"STOP"}]}` + "\n\n"
+	const native = `data: {"candidates":[{"index":1,"content":{"parts":[{"functionCall":{"name":"priced_lookup","args":{}}}]},"finishReason":"STOP"}]}` + "\n\n"
+	const done = `data: {"candidates":[{"index":0,"finishReason":"STOP"}]}` + "\n\n"
+	const lateError = `data: {"error":{"code":502,"message":"late failure"}}` + "\n\n"
+	for _, tc := range []struct {
+		name, frames string
+		wantCalls    int
+		failed       bool
+	}{
+		{"interrupted", repaired + lateError, 0, true},
+		{"released", repaired + done, 1, false},
+		{"unmodified native", native + done, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(rec)
+			c.Request = httptest.NewRequest(http.MethodPost, "/", nil)
+			info := mappedNativeGeminiInfo(true)
+			info.RelayFormat = types.RelayFormatGemini
+			info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"priced_lookup": true}}
+			usage, err := GeminiTextGenerationStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(visible + tc.frames))})
+			require.NotNil(t, usage)
+			assert.Contains(t, rec.Body.String(), "visible")
+			if tc.failed {
+				require.NotNil(t, err)
+				assert.NotNil(t, info.StreamOutcome().PartialUsage)
+				assert.NotContains(t, rec.Body.String(), "priced_lookup")
+			} else {
+				require.Nil(t, err)
+				assert.Contains(t, rec.Body.String(), "priced_lookup")
+			}
+			count := 0
+			if info.ResponsesUsageInfo != nil {
+				if priced := info.ResponsesUsageInfo.BuiltInTools["priced_lookup"]; priced != nil {
+					count = priced.CallCount
+				}
+			}
+			assert.Equal(t, tc.wantCalls, count)
+		})
+	}
 }

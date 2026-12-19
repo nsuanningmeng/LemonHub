@@ -419,6 +419,52 @@ func TestChannelOverrideActualHTTPPermissions(t *testing.T) {
 			assert.Equal(t, "http://gemini-secret@proxy.example:8080", channel.GetSetting().Proxy)
 		}
 	})
+	t.Run("non-Gemini tool opt-in survives legacy setting replacements", func(t *testing.T) {
+		const legacy = `{"force_format":true}`
+		const disable = `{"tool_call_compatibility_enabled":false}`
+		for _, tc := range []struct {
+			name, identity   string
+			channelType      *int
+			setting          string
+			success, enabled bool
+		}{
+			{"same type", "write-only", common.GetPointer(constant.ChannelTypeOpenAI), legacy, true, true},
+			{"omitted type", "write-only", nil, legacy, true, true},
+			{"zero type", "write-only", common.GetPointer(0), legacy, true, true},
+			{"explicit opt-out", "write-only", nil, disable, true, false},
+			{"unauthorized opt-out", "ordinary-admin", nil, disable, false, true},
+			{"new provider uses its default", "write-only", common.GetPointer(constant.ChannelTypeAnthropic), legacy, true, false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				channel := model.Channel{
+					Type: constant.ChannelTypeOpenAI, Name: tc.name, Models: "gpt-4o-mini", Group: "default", Key: "tool-key",
+					Setting: common.GetPointer(`{"proxy":"http://tool-secret@proxy.example:8080","tool_call_compatibility_enabled":true}`),
+				}
+				require.NoError(t, channel.Insert())
+				fields := map[string]any{"id": channel.Id, "setting": tc.setting}
+				wantType := channel.Type
+				if tc.channelType != nil {
+					fields["type"] = *tc.channelType
+					if *tc.channelType != 0 {
+						wantType = *tc.channelType
+					}
+				}
+				edit, err := common.Marshal(fields)
+				require.NoError(t, err)
+				status, body, raw := request(t, http.MethodPut, "/api/channel/", tc.identity, edit)
+				require.Equal(t, http.StatusOK, status)
+				require.Equal(t, tc.success, body["success"], body)
+				assert.NotContains(t, string(raw), "tool-secret")
+				saved, err := model.GetChannelById(channel.Id, true)
+				require.NoError(t, err)
+				assert.Equal(t, wantType, saved.Type)
+				settings := saved.GetSetting()
+				assert.Equal(t, tc.enabled, settings.ToolCallCompatibilityEnabled)
+				assert.Equal(t, tc.setting == legacy, settings.ForceFormat)
+				assert.Equal(t, "http://tool-secret@proxy.example:8080", settings.Proxy)
+			})
+		}
+	})
 	t.Run("complete-key-still-requires-root-and-security-proof", func(t *testing.T) {
 		for _, identity := range []string{"ordinary-admin", "write-only", "secret-view", "root"} {
 			status, body, raw := request(t, http.MethodPost, "/api/channel/230001/key", identity, []byte(`{}`))

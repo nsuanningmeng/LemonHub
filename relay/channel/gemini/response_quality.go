@@ -1,13 +1,16 @@
 package gemini
 
 import (
+	"bytes"
 	"strings"
+	"unsafe"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/tidwall/gjson"
 )
 
 // Classify what the selected conversion can actually return. Track completion
@@ -167,7 +170,7 @@ func (d *geminiDelivery) checkLimit(info *relaycommon.RelayInfo, usage *dto.Usag
 	})
 }
 
-func validGeminiGenerationUsage(m *dto.GeminiUsageMetadata) bool {
+func (o *geminiOutputEstimate) observeUsage(frame []byte, m *dto.GeminiUsageMetadata) bool {
 	if !dto.HasGeminiUsageMetadataTokens(m) {
 		return false
 	}
@@ -186,6 +189,11 @@ func validGeminiGenerationUsage(m *dto.GeminiUsageMetadata) bool {
 			remaining -= detail.TokenCount
 		}
 	}
+	// The DTO maps absent, null and numeric zero to the same value. Only
+	// the last valid cumulative report can explicitly rule out a fallback.
+	// Positive totals and thoughts are still reconciled by the converter.
+	o.reportedZero = m.CandidatesTokenCount == 0 && m.ThoughtsTokenCount == 0 &&
+		gjson.GetBytes(frame, "usageMetadata.candidatesTokenCount").Type == gjson.Number
 	return true
 }
 
@@ -228,4 +236,16 @@ func mergeGeminiStreamUsage(previous, next dto.GeminiUsageMetadata) dto.GeminiUs
 		}
 	}
 	return next
+}
+
+// geminiResponseHasError checks the response envelope because the Gemini DTO omits
+// the top-level error field. A tool argument named error is ordinary payload.
+func geminiResponseHasError(data []byte) bool {
+	if !bytes.Contains(data, []byte(`"error"`)) {
+		return false
+	}
+	// Borrow the immutable frame for this lookup only. GetBytes would copy
+	// the matched value, potentially the entire provider error payload.
+	frame := unsafe.String(unsafe.SliceData(data), len(data))
+	return gjson.Get(frame, "error").Type != gjson.Null || gjson.Get(frame, "type").Str == "error"
 }

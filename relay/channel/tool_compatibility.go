@@ -10,6 +10,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"sync"
@@ -84,33 +85,6 @@ func supportsToolCompatibility(info *relaycommon.RelayInfo, defaults http.Header
 	if info.ApiType == constant.APITypeAli && (defaults.Get("X-DashScope-Plugin") != "" || resolved["x-dashscope-plugin"] != "") {
 		return false
 	}
-	// Probes can reproduce only static channel credentials and routing.
-	// Never send client-derived overrides to a synthetic request or learn
-	// a strategy under the static channel identity for a different route.
-	if len(info.HeadersOverride) > 0 || info.UseRuntimeHeadersOverride {
-		static := relaycommon.GetEffectiveHeaderOverride(&relaycommon.RelayInfo{ChannelMeta: info.ChannelMeta})
-		if info.UseRuntimeHeadersOverride && !maps.Equal(static, relaycommon.GetEffectiveHeaderOverride(info)) {
-			return false
-		}
-		for _, value := range static {
-			if s, ok := value.(string); ok && strings.HasPrefix(s, clientHeaderPlaceholderPrefix) {
-				return false
-			}
-		}
-		// A wildcard/regex can also replace an adaptor's custom auth
-		// header or select a client-specific Azure or OpenAI account.
-		for name, value := range resolved {
-			if _, configured := static[name]; configured {
-				continue
-			}
-			if name == "api-key" || name == "x-goog-api-key" || name == "x-api-key" || name == "openai-organization" || name == "openai-project" {
-				return false
-			}
-			if original := defaults.Get(name); original != "" && original != value {
-				return false
-			}
-		}
-	}
 	if info.NativeToolFormat != "" {
 		if info.RelayMode == relayconstant.RelayModeResponsesCompact {
 			return false
@@ -139,6 +113,67 @@ func supportsToolCompatibility(info *relaycommon.RelayInfo, defaults http.Header
 		return true
 	}
 	return false
+}
+
+// Dynamic routing headers disable probing, learning and emulation. Native
+// tool authorization is still enforced against the actual request.
+func stableToolRoute(info *relaycommon.RelayInfo, client, upstream *http.Request, resolved map[string]string) bool {
+	// An adapter may forward query parameters or version headers without
+	// going through the channel's configured header overrides.
+	if client.URL.RawQuery != "" && upstream.URL.RawQuery != "" {
+		if len(client.URL.RawQuery) > 8192 || len(upstream.URL.RawQuery) > 8192 {
+			return false
+		}
+		query, err := url.ParseQuery(client.URL.RawQuery)
+		if err != nil {
+			return false
+		}
+		target, err := url.ParseQuery(upstream.URL.RawQuery)
+		if err != nil {
+			return false
+		}
+		for key := range query {
+			if !target.Has(key) || key == "alt" && info.NativeToolFormat == types.RelayFormatGemini && target.Get(key) == "sse" ||
+				key == "beta" && info.NativeToolFormat == types.RelayFormatClaude && target.Get(key) == "true" ||
+				key == "api-version" && info.ChannelType == constant.ChannelTypeAzure {
+				continue
+			}
+			return false
+		}
+	}
+	defaults := upstream.Header
+	if client.Header.Get("Anthropic-Beta") != "" && (defaults.Get("Anthropic-Beta") != "" || resolved["anthropic-beta"] != "") {
+		return false
+	}
+	if version := client.Header.Get("Anthropic-Version"); version != "" && version != "2023-06-01" &&
+		(defaults.Get("Anthropic-Version") == version || resolved["anthropic-version"] == version) {
+		return false
+	}
+	if len(info.HeadersOverride) > 0 || info.UseRuntimeHeadersOverride {
+		static := relaycommon.GetEffectiveHeaderOverride(&relaycommon.RelayInfo{ChannelMeta: info.ChannelMeta})
+		if info.UseRuntimeHeadersOverride && !maps.Equal(static, relaycommon.GetEffectiveHeaderOverride(info)) {
+			return false
+		}
+		for _, value := range static {
+			if s, ok := value.(string); ok && strings.HasPrefix(s, clientHeaderPlaceholderPrefix) {
+				return false
+			}
+		}
+		// Wildcards and regexes can forward provider-specific tenant or
+		// deployment headers. Only share evidence for known transport and
+		// tracing fields or values already set by the adaptor.
+		for name, value := range resolved {
+			if _, configured := static[name]; configured || defaults.Get(name) == value {
+				continue
+			}
+			switch name {
+			case "accept", "content-type", "user-agent", "idempotency-key", "x-request-id", "traceparent", "tracestate":
+				continue
+			}
+			return false
+		}
+	}
+	return true
 }
 
 // Channel checks and user traffic must agree on the final upstream identity.
@@ -191,12 +226,12 @@ func upstreamToolProbe(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, r
 	return probe, key, nil
 }
 
-func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request) (*http.Response, error) {
+func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request, stableRoute bool) (*http.Response, error) {
 	// For native protocols the contract was extracted after overrides.
 	// Chat reuses the converted DTO unless overrides changed the wire body.
 	original := info.ToolChatRequest
 	info.ToolChatRequest = nil
-	if req.GetBody == nil || req.ContentLength <= 0 {
+	if req.GetBody == nil || req.ContentLength <= 0 || info.IsChannelTest && !stableRoute {
 		return doRequest(c, req, info)
 	}
 	if info.IsChannelTest {
@@ -247,9 +282,9 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 	native := *policy
 	native.NativeOnly = true
 	info.ToolCompatibility = &native
-	if !info.ChannelSetting.ToolCallCompatibilityEnabled {
+	if !info.ChannelSetting.ToolCallCompatibilityEnabled || !stableRoute {
 		// No strategy lookup, probe, learning, text repair or request mutation.
-		return sendToolGeneration(c, req, info)
+		return sendToolGeneration(c, req, info, nil)
 	}
 	if len(policy.Allowed) == 0 && (len(chat.Tools) > 0 || info.EmulatedToolHistory || slices.ContainsFunc(chat.Messages, func(message dto.Message) bool {
 		return message.Role == "tool" && strings.HasPrefix(message.ToolCallId, toolcompat.EmulatedCallIDPrefix)
@@ -265,7 +300,7 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 		return nil, err
 	}
 	if key == "" {
-		return sendToolGeneration(c, req, info)
+		return sendToolGeneration(c, req, info, nil)
 	}
 	ctx := req.Context()
 	lookupCtx, cancelLookup := context.WithTimeout(ctx, 500*time.Millisecond)
@@ -279,7 +314,7 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 	// for segmentation only; never replace the estimate used for billing.
 	contextTokens := info.GetEstimatePromptTokens()
 	if contextTokens == 0 || req.ContentLength >= 8192 {
-		contextTokens = max(contextTokens, service.EstimateCapabilityInput(info.Request, probe.model, info.ChannelSetting))
+		contextTokens = max(contextTokens, service.EstimateToolContextTokens(info.Request, probe.model, info.ChannelSetting))
 	}
 	for _, floor := range []int{8192, 32768, 131072} {
 		if contextTokens >= floor {
@@ -384,7 +419,8 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 	var rejected *http.Response
 	if strategy != service.ToolPrompt {
 		info.ToolCompatibility.OnObservation = observe(strategy, target)
-		resp, err := sendToolGeneration(c, req, info)
+		var rejection toolcompat.Rejection
+		resp, err := sendToolGeneration(c, req, info, &rejection)
 		if err != nil || len(policy.Allowed) == 0 {
 			return resp, err
 		}
@@ -398,7 +434,6 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 		}
 		// Only an explicit request-level rejection (400/422), before any
 		// generation, permits a single replay with a verified prompt.
-		rejection := upstreamToolRejection(resp)
 		if rejection == toolcompat.NoRejection {
 			return resp, nil
 		}
@@ -495,45 +530,35 @@ func doPromptToolRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.
 	forward := req.Clone(req.Context())
 	forward.Body, forward.GetBody = io.NopCloser(outbound), nil
 	ApplyUpstreamBodyMetadata(forward, outbound)
-	// The tool prompt replaced the observed request and its token estimate.
-	// Neither can serve as evidence for an automatic context recheck.
-	info.CapabilityTracking = false
-	info.CapabilityInput = nil
-	if info.CapabilityWire != nil {
-		info.CapabilityWire(nil)
-	}
-	return sendToolGeneration(c, forward, info)
+	return sendToolGeneration(c, forward, info, nil)
 }
 
-// A gateway can report an already generated failure before starting SSE.
-// Protect both native and prompt attempts from a second billable generation.
-// Preserve unrelated failures for the ordinary relay error mapper.
-func sendToolGeneration(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) (*http.Response, error) {
+// Inspect an HTTP error only once. A gateway can report an already generated
+// turn as a 4xx or 5xx. Fence both the tool fallback and ordinary relay retry.
+// A caller passing nil never requests a replay (native-only or prompt turn).
+func sendToolGeneration(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo, rejection *toolcompat.Rejection) (*http.Response, error) {
 	resp, err := doRequest(c, req, info)
-	if err != nil || resp.StatusCode != http.StatusBadGateway || !info.ToolCompatibility.Required {
-		return resp, err
+	if err != nil {
+		return nil, err
 	}
-	raw, readErr := service.ReadUpstreamErrorBody(resp)
-	if readErr != nil || !toolcompat.RequiredCallError(raw, false) {
-		resp.Body = io.NopCloser(bytes.NewReader(raw))
+	if resp.StatusCode < http.StatusBadRequest {
 		return resp, nil
 	}
-	if observe := info.ToolCompatibility.OnObservation; observe != nil {
-		observe("missing_required")
+	raw, readErr := service.ReadUpstreamErrorBody(resp)
+	if readErr != nil || toolcompat.HasGenerationEvidence(raw) {
+		return nil, info.MarkResponseFailure("abnormal_end", nil)
 	}
-	return nil, info.MarkResponseFailure("invalid_tool", nil)
-}
-
-// Release the upstream connection before probing again. Keep the provider
-// error available for the ordinary mapper if the strategy cannot be changed.
-func upstreamToolRejection(resp *http.Response) toolcompat.Rejection {
-	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
-		return toolcompat.NoRejection
+	requestError := resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity
+	if (requestError || resp.StatusCode >= http.StatusInternalServerError) && toolcompat.RequiredCallError(raw, false) {
+		if policy := info.ToolCompatibility; policy.Required && policy.OnObservation != nil {
+			policy.OnObservation("missing_required")
+		}
+		return nil, info.MarkResponseFailure("invalid_tool", nil)
 	}
-	body, err := service.ReadUpstreamErrorBody(resp)
-	resp.Body = io.NopCloser(bytes.NewReader(body))
-	if err != nil {
-		return toolcompat.NoRejection
+	if requestError && rejection != nil {
+		*rejection = toolcompat.ClassifyRejection(resp.StatusCode, raw)
 	}
-	return toolcompat.ClassifyRejection(resp.StatusCode, body)
+	// Preserve unrelated failures for the ordinary relay error mapper.
+	resp.Body = io.NopCloser(bytes.NewReader(raw))
+	return resp, nil
 }

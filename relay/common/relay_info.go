@@ -77,10 +77,9 @@ type ChannelMeta struct {
 	ToolCompatibility    *toolcompat.Policy        `json:"-"`
 	// Channel tests can use a verified probe reply as their health sample.
 	// Exclude bookkeeping and unsuccessful attempts from channel latency.
-	NextToolCheckAt    int64         `json:"-"`
-	ToolCheckOverhead  time.Duration `json:"-"`
-	ToolCheckAttempted bool          `json:"-"`
-	ToolCheckUsed      bool          `json:"-"`
+	NextToolCheckAt   int64         `json:"-"`
+	ToolCheckOverhead time.Duration `json:"-"`
+	ToolCheckUsed     bool          `json:"-"`
 }
 
 type TokenCountMeta struct {
@@ -184,16 +183,6 @@ type RelayInfo struct {
 	BillingRequestInput   *billingexpr.RequestInput
 
 	Request dto.Request
-	// Endpoint protocol for this HTTP attempt. Only consume after successful
-	// response handling. Never retain an upstream URL or its credentials.
-	CapabilityProtocol string `json:"-"`
-	CapabilityTracking bool   `json:"-"`
-	// Non-nil only for an observed channel attempt. Negative means locally estimated.
-	CapabilityInput *int
-	// Attempt-local observer of the final immutable payload. The observer may
-	// read it after the attempt ends. Callers must never mutate or pool it.
-	// Passing nil discards a sample superseded by a later prompt rewrite.
-	CapabilityWire func([]byte) `json:"-"`
 
 	// RequestConversionChain records request format conversions in order, e.g.
 	// ["openai", "openai_responses"] or ["openai", "claude"].
@@ -736,25 +725,6 @@ func (info *RelayInfo) GetFinalRequestRelayFormat() types.RelayFormat {
 		return info.RequestConversionChain[n-1]
 	}
 	return info.RelayFormat
-}
-
-// CapabilityUpstreamProtocol classifies the final HTTP URL.Path. Custom paths
-// without a known endpoint suffix provide no evidence about the wire format.
-func CapabilityUpstreamProtocol(path string, channelType int) string {
-	path = strings.TrimRight(path, "/")
-	switch {
-	case strings.HasSuffix(path, "/chat/completions"),
-		channelType == constant.ChannelTypeMiniMax && strings.HasSuffix(path, "/text/chatcompletion_v2"):
-		return "chat"
-	case strings.HasSuffix(path, "/messages"):
-		return "claude"
-	case strings.HasSuffix(path, "/responses"):
-		return "responses"
-	case strings.HasSuffix(path, ":generateContent"), strings.HasSuffix(path, ":streamGenerateContent"):
-		return "gemini"
-	default:
-		return ""
-	}
 }
 
 func GenRelayInfoResponsesCompaction(c *gin.Context, request *dto.OpenAIResponsesCompactionRequest) *RelayInfo {

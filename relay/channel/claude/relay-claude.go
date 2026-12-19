@@ -90,7 +90,7 @@ func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	return handleStreamResponseData(c, info, claudeInfo, data, nil, false)
 }
 
-func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, evidence *claudeCapabilityStream, errorEvent bool) *types.NewAPIError {
+func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, quality *claudeAnswerQuality, errorEvent bool) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
@@ -103,13 +103,13 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if errorEvent || claudeResponse.Type == "error" {
 		return info.MarkResponseFailure("stream_error", nil)
 	}
-	if evidence != nil {
-		evidence.observe(&claudeResponse)
-		if evidence.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
+	if quality != nil {
+		quality.observeStream(info, claudeInfo, &claudeResponse, data)
+		if quality.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
 			return info.MarkResponseFailure("invalid_tool", nil)
 		}
 		if claudeResponse.Type == "message_stop" || claudeResponse.Type == "message_delta" && claudeResponse.Delta != nil && claudeResponse.Delta.StopReason != nil {
-			if reason := evidence.failure(); reason != "" {
+			if reason := quality.failure(); reason != "" {
 				return info.MarkResponseFailure(reason, nil)
 			}
 		}
@@ -206,12 +206,26 @@ func recordClaudeServerToolUse(c *gin.Context, info *relaycommon.RelayInfo, usag
 	}
 }
 
-func finalizeClaudeUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+func (q *claudeAnswerQuality) observeStream(info *relaycommon.RelayInfo, parsed *ClaudeResponseInfo, event *dto.ClaudeResponse, data string) {
+	q.observe(event)
+	if !q.tool || event.Type != "message_delta" || info.ChannelMeta == nil || info.ToolCompatibility == nil {
+		return
+	}
+	// message_start is provisional. The cumulative delta replaces its output
+	// even when zero. With no final count, estimate the complete tool turn.
+	q.reportedToolOutput = gjson.Get(data, "usage.output_tokens").Type == gjson.Number
+	parsed.Usage.CompletionTokens = 0
+	if billing := parsed.Usage.BillingUsage; billing != nil && billing.ClaudeUsage != nil {
+		billing.ClaudeUsage.OutputTokens = 0
+	}
+}
+
+func (q *claudeAnswerQuality) finalizeUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
 	// Anthropic input_tokens excludes cache reads and writes. A cached prompt
 	// with zero fresh input must not be replaced by the full prompt estimate.
 	missingInputUsage := buildOpenAIStyleUsageFromClaudeUsage(claudeInfo.Usage).PromptTokens == 0
 	freeRefusal := model_setting.GetGlobalSettings().ClaudePreOutputRefusalFreeEnabled && claudeInfo.HasPreOutputRefusalEvidence()
-	if !freeRefusal && (claudeInfo.Usage.CompletionTokens == 0 || !claudeInfo.Done) {
+	if !freeRefusal && !q.reportedToolOutput && (claudeInfo.Usage.CompletionTokens == 0 || !claudeInfo.Done) {
 		if common.DebugEnabled {
 			common.SysLog("claude response usage is not complete, maybe upstream error")
 		}
@@ -225,6 +239,21 @@ func finalizeClaudeUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo
 			claudeInfo.Usage.PromptTokens = fallback.PromptTokens
 		}
 		claudeInfo.Usage.TotalTokens = claudeInfo.Usage.PromptTokens + claudeInfo.Usage.CompletionTokens
+		// The initial snapshot may contain only input/cache counts. Keep
+		// those counts and carry the tool estimate through to settlement.
+		if q.tool && info.ChannelMeta != nil && info.ToolCompatibility != nil && claudeInfo.Usage.CompletionTokens > 0 {
+			billing := claudeInfo.Usage.BillingUsage
+			if billing == nil {
+				usage := buildMessageDeltaPatchUsage(nil, claudeInfo)
+				usage.OutputTokens = claudeInfo.Usage.CompletionTokens
+				billing = dto.NewClaudeMessagesBillingUsage(usage)
+				billing.Estimated = true
+				claudeInfo.Usage.BillingUsage = billing
+			} else if billing.ClaudeUsage != nil && billing.ClaudeUsage.OutputTokens == 0 {
+				billing.ClaudeUsage.OutputTokens = claudeInfo.Usage.CompletionTokens
+				billing.Estimated = true
+			}
+		}
 	}
 	if claudeInfo.Usage != nil {
 		claudeInfo.Usage.UsageSemantic = "anthropic"
@@ -238,7 +267,12 @@ func finalizeClaudeUsage(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo
 // Never append usage and [DONE] after a failure. Partial results still need
 // the same token semantics (including cache reads) as completed responses.
 func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
-	finalizeClaudeUsage(c, info, claudeInfo)
+	var quality claudeAnswerQuality
+	quality.finishStream(c, info, claudeInfo)
+}
+
+func (q *claudeAnswerQuality) finishStream(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo) {
+	q.finalizeUsage(c, info, claudeInfo)
 	if info.RelayFormat == types.RelayFormatClaude {
 		//
 	} else if info.RelayFormat == types.RelayFormatOpenAI {
@@ -254,10 +288,10 @@ func HandleStreamFinalResponse(c *gin.Context, info *relaycommon.RelayInfo, clau
 	}
 }
 
-func (e *claudeCapabilityStream) interrupt(c *gin.Context, info *relaycommon.RelayInfo, parsed *ClaudeResponseInfo, reason string) *types.NewAPIError {
+func (e *claudeAnswerQuality) interrupt(c *gin.Context, info *relaycommon.RelayInfo, parsed *ClaudeResponseInfo, reason string) *types.NewAPIError {
 	var partial *dto.Usage
 	if (e.visible || e.tool && e.stopped) && helper.StreamDataWritten(c) {
-		finalizeClaudeUsage(c, info, parsed)
+		e.finalizeUsage(c, info, parsed)
 		partial = parsed.Usage
 	}
 	return info.MarkResponseFailure(reason, partial)
@@ -272,45 +306,42 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
-	var evidence claudeCapabilityStream
+	var quality claudeAnswerQuality
 	compatErr := scanClaudeStream(c, resp, info, claudeInfo, func(data string, sr *helper.StreamResult) {
-		err = handleStreamResponseData(c, info, claudeInfo, data, &evidence, sr.ErrorEvent)
+		err = handleStreamResponseData(c, info, claudeInfo, data, &quality, sr.ErrorEvent)
 		if err != nil {
 			sr.Stop(err)
-		} else if evidence.stopped {
+		} else if quality.stopped {
 			sr.Done()
 		}
 	})
-	if info.CapabilityProtocol != "" && (err != nil || !evidence.complete()) {
-		info.CapabilityProtocol = ""
-	}
 	if err != nil {
 		if helper.StreamDataWritten(c) {
-			evidence.interrupt(c, info, claudeInfo, "stream_error")
+			quality.interrupt(c, info, claudeInfo, "stream_error")
 		}
 		return nil, err
 	}
 	if c.Request.Context().Err() != nil && !info.StreamOutcome().UpstreamFailed {
 		info.MarkDownstreamCancelled()
-		if !evidence.visible && !evidence.tool && !evidence.thinking && claudeInfo.Usage.CompletionTokens == 0 {
+		if !quality.visible && !quality.tool && !quality.thinking && claudeInfo.Usage.CompletionTokens == 0 {
 			info.MarkCancelledWithoutBillableOutput()
 		} else {
-			finalizeClaudeUsage(c, info, claudeInfo)
+			quality.finalizeUsage(c, info, claudeInfo)
 		}
 		return claudeInfo.Usage, nil
 	}
 	if compatErr != nil {
-		evidence.interrupt(c, info, claudeInfo, "invalid_tool")
+		quality.interrupt(c, info, claudeInfo, "invalid_tool")
 		return nil, compatErr
 	}
-	if !evidence.stopped || info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() && info.StreamStatus.EndReason != relaycommon.StreamEndReasonScannerErr {
-		return nil, evidence.interrupt(c, info, claudeInfo, "abnormal_end")
+	if !quality.stopped || info.StreamStatus != nil && !info.StreamStatus.IsNormalEnd() && info.StreamStatus.EndReason != relaycommon.StreamEndReasonScannerErr {
+		return nil, quality.interrupt(c, info, claudeInfo, "abnormal_end")
 	}
-	if reason := evidence.failure(); reason != "" {
+	if reason := quality.failure(); reason != "" {
 		return nil, info.MarkResponseFailure(reason, nil)
 	}
 
-	HandleStreamFinalResponse(c, info, claudeInfo)
+	quality.finishStream(c, info, claudeInfo)
 	return claudeInfo.Usage, nil
 }
 
@@ -326,13 +357,16 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	var claudeResponse dto.ClaudeResponse
 	err := common.Unmarshal(data, &claudeResponse)
-	if info.CapabilityProtocol != "" && (err != nil || !claudeCapabilityMessage(&claudeResponse)) {
-		info.CapabilityProtocol = ""
-	}
 	if err != nil {
+		if root.Exists() {
+			return info.MarkResponseFailure("invalid_tool", nil)
+		}
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && (claudeError.Type != "" || claudeError.Message != "") {
+		if root.Exists() && toolcompat.HasGenerationEvidence(data) {
+			return info.MarkResponseFailure("abnormal_end", nil)
+		}
 		if root.Exists() && info.ToolCompatibility.EmbeddedError(data) {
 			info.MarkResponseFailure("invalid_tool", nil)
 		}
@@ -347,15 +381,15 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 			return toolcompat.ResponseError(err)
 		}
 	}
-	var evidence claudeCapabilityStream
-	evidence.observe(&claudeResponse)
+	var quality claudeAnswerQuality
+	quality.observe(&claudeResponse)
 	if claudeResponse.Type == "error" {
 		return info.MarkResponseFailure("stream_error", nil)
 	}
-	if evidence.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
+	if quality.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
 		return info.MarkResponseFailure("invalid_tool", nil)
 	}
-	if reason := evidence.failure(); reason != "" {
+	if reason := quality.failure(); reason != "" {
 		return info.MarkResponseFailure(reason, nil)
 	}
 	if claudeInfo.Usage == nil {
@@ -373,8 +407,29 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 		claudeInfo.Usage.ClaudeCacheCreation1hTokens = claudeResponse.Usage.GetCacheCreation1hTokens()
 		claudeInfo.Usage.CompletionTokenDetails.ReasoningTokens = claudeResponse.Usage.GetThinkingTokens()
 	}
+	if quality.tool && root.Exists() && root.Get("usage.output_tokens").Type != gjson.Number {
+		// Measure the original answer once. A text call may have been
+		// converted to tool_use by adaptClaudeTools above.
+		for _, block := range root.Get("content").Array() {
+			switch kind := block.Get("type").Str; kind {
+			case "text", "thinking":
+				claudeInfo.ResponseText.WriteString(block.Get(kind).Str)
+			case "tool_use":
+				claudeInfo.ResponseText.WriteString(block.Get("name").Str)
+				claudeInfo.ResponseText.WriteString(block.Get("input").Raw)
+			}
+		}
+		claudeInfo.Done = true
+		quality.finalizeUsage(c, info, claudeInfo)
+		if info.RelayFormat == types.RelayFormatOpenAIResponses {
+			// The Responses converter reads the provider DTO directly.
+			claudeResponse.Usage = buildMessageDeltaPatchUsage(&claudeResponse, claudeInfo)
+			claudeResponse.Usage.OutputTokens = claudeInfo.Usage.CompletionTokens
+		}
+	} else {
+		claudeInfo.FinalizeRefusalBilling()
+	}
 	var responseData []byte
-	claudeInfo.FinalizeRefusalBilling()
 	switch info.RelayFormat {
 	case types.RelayFormatOpenAI:
 		openaiResponse := ResponseClaude2OpenAI(&claudeResponse)
@@ -428,7 +483,11 @@ func ClaudeHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayI
 	responseBody, err := io.ReadAll(resp.Body)
 	if err != nil {
 		if errors.Is(err, toolcompat.ErrResponseTooLarge) {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
+		}
+		if info.ChannelMeta != nil && info.ToolCompatibility != nil && len(responseBody) > 0 && c.Request.Context().Err() == nil {
+			return nil, info.MarkResponseFailure("abnormal_end", nil)
 		}
 		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
 	}

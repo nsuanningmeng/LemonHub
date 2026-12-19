@@ -29,7 +29,7 @@ import {
   ListChecks,
   RefreshCw,
   ArrowUpFromLine,
-  ShieldCheck,
+  Wrench,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -161,14 +161,12 @@ export function ChannelsPrimaryButtons() {
         {canEditSensitive && (
           <Button
             variant='outline'
-            render={<Link to='/channels/capabilities' />}
-            aria-label={t('Channel capabilities')}
-            title={t('Channel capabilities')}
+            render={<Link to='/channels/tool-compatibility' />}
+            aria-label={t('Tool compatibility')}
+            title={t('Tool compatibility')}
           >
-            <ShieldCheck aria-hidden />
-            <span className='hidden xl:inline'>
-              {t('Channel capabilities')}
-            </span>
+            <Wrench aria-hidden />
+            <span className='hidden xl:inline'>{t('Tool compatibility')}</span>
           </Button>
         )}
 

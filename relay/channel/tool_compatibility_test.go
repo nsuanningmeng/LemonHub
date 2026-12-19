@@ -60,7 +60,7 @@ func TestToolCompatibilityCorrectsCachedNativeRejection(t *testing.T) {
 		request := gjson.ParseBytes(data)
 		if strings.Contains(request.Raw, "verify_tool") {
 			assert.Empty(t, r.URL.RawQuery)
-			assert.Empty(t, r.Header.Get("X-Private"))
+			assert.Empty(t, r.Header.Get("X-Request-ID"))
 			assert.Empty(t, r.Header.Get("Idempotency-Key"))
 			assert.NotContains(t, request.Raw, "client-secret")
 			assert.NotContains(t, request.Raw, "weather")
@@ -78,7 +78,7 @@ func TestToolCompatibilityCorrectsCachedNativeRejection(t *testing.T) {
 			return
 		}
 		assert.NotEmpty(t, r.URL.RawQuery)
-		assert.Equal(t, "client-secret", r.Header.Get("X-Private"))
+		assert.Equal(t, "client-secret", r.Header.Get("X-Request-ID"))
 		assert.Equal(t, "original", r.Header.Get("Idempotency-Key"))
 		assert.Equal(t, "5000000000000000001", request.Get("extension").Raw)
 		if request.Get("tools").Exists() {
@@ -109,7 +109,7 @@ func TestToolCompatibilityCorrectsCachedNativeRejection(t *testing.T) {
 	for i, expected := range []int{200, 429, 200, 200, 200, 200, 200, 200} {
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
 		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-		c.Request.Header.Set("X-Private", "client-secret")
+		c.Request.Header.Set("X-Request-ID", "client-secret")
 		c.Request.Header.Set("Idempotency-Key", "original")
 		info := &relaycommon.RelayInfo{
 			RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions,
@@ -160,6 +160,7 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 		name, override, auth string
 		clientHeader         bool
 		passthrough          string
+		query                string
 		disabled             bool
 	}{
 		{name: "web search options", override: `{"web_search_options":{}}`},
@@ -168,14 +169,19 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 		{name: "search parameters", override: `{"search_parameters":{"mode":"auto"}}`},
 		{name: "runtime credentials", override: `{"operations":[{"mode":"set_header","path":"Authorization","value":"Bearer alternate"}]}`, auth: "Bearer alternate"},
 		{name: "client credentials", clientHeader: true, auth: "Bearer private"},
+		{name: "client query credential", query: "?api_key=private"},
+		{name: "client query deployment", query: "?deployment=alternate"},
 		{name: "wildcard credentials", passthrough: "Api-Key"},
+		{name: "wildcard tenant", passthrough: "X-Tenant"},
 		{name: "wildcard project", passthrough: "OpenAI-Project"},
+		{name: "dynamic beta", passthrough: "Anthropic-Beta"},
+		{name: "dynamic version", passthrough: "Anthropic-Version"},
 		{name: "DashScope provider tools", passthrough: "X-DashScope-Plugin"},
 		{name: "disabled search and functions", override: `{"enable_search":false,"web_search":{"enable":false},"search_parameters":{"mode":"off"},"tool_choice":"none"}`, disabled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
-			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions"+tc.query, nil)
 			var chat dto.GeneralOpenAIRequest
 			require.NoError(t, common.UnmarshalJsonStr(request, &chat))
 			info := &relaycommon.RelayInfo{
@@ -203,12 +209,6 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 			relaycommon.AppendRequestConversionFromRequest(info, &chat)
 			wire, err := relaycommon.ApplyParamOverrideWithRelayInfo([]byte(request), info)
 			require.NoError(t, err)
-			// A prompt rewrite supersedes the native request captured before
-			// dispatch. Unchanged traffic retains its original observation.
-			discarded := false
-			info.CapabilityInput = new(int)
-			info.CapabilityTracking = tc.disabled
-			info.CapabilityWire = func(data []byte) { discarded = data == nil }
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
@@ -230,17 +230,19 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 				_, _ = io.WriteString(w, "ok")
 			}))
 			defer server.Close()
-			resp, err := DoApiRequest(contextHTTPAdaptor{target: server.URL + "/v1/chat/completions"}, c, info, bytes.NewReader(wire))
+			resp, err := DoApiRequest(contextHTTPAdaptor{target: server.URL + "/v1/chat/completions" + tc.query}, c, info, bytes.NewReader(wire))
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 			assert.EqualValues(t, 1, calls.Load())
-			assert.Equal(t, tc.disabled, discarded)
-			assert.Equal(t, tc.disabled, info.CapabilityInput == nil)
 			if tc.disabled {
-				assert.Empty(t, info.CapabilityProtocol)
 				require.NotNil(t, info.ToolCompatibility)
 				assert.NotNil(t, info.ToolCompatibility.Allowed)
 				assert.Empty(t, info.ToolCompatibility.Allowed)
+			} else if tc.query != "" || tc.auth != "" || tc.passthrough != "" && tc.passthrough != "X-DashScope-Plugin" {
+				require.NotNil(t, info.ToolCompatibility)
+				assert.True(t, info.ToolCompatibility.NativeOnly)
+				assert.Error(t, info.ToolCompatibility.CheckNative("unlisted", 1))
+				assert.Nil(t, info.ToolCompatibility.OnObservation)
 			} else {
 				assert.Nil(t, info.ToolCompatibility)
 			}
@@ -304,11 +306,6 @@ func TestChannelToolCheckPreservesExplicitLimitsAndCustomMessages(t *testing.T) 
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 			assert.Equal(t, tc.wantProbe, info.ToolCheckUsed)
-			if tc.wantProbe {
-				assert.Empty(t, info.CapabilityProtocol, "a synthetic tool challenge cannot stand in for an ordinary completion")
-			} else {
-				assert.Equal(t, "chat", info.CapabilityProtocol)
-			}
 			assert.EqualValues(t, 1, calls.Load())
 		})
 	}
@@ -451,18 +448,18 @@ func TestToolProbeEnterpriseAndMalformedReplies(t *testing.T) {
 
 func setupToolProbeBudget(t *testing.T) {
 	t.Helper()
-	require.NoError(t, model.DB.AutoMigrate(&model.ToolCompatibility{}, &model.CapabilitySettings{}, &model.CapabilityProbe{}, &model.ChannelCapability{}, &model.Channel{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.ToolCompatibility{}, &model.ToolProbeSettings{}, &model.ToolProbe{}, &model.Channel{}))
 	for _, id := range []int{1, 355} {
 		ch := model.Channel{Id: id, Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI}
 		ch.SetSetting(dto.ChannelSettings{ToolCallCompatibilityEnabled: true})
 		require.NoError(t, model.DB.Create(&ch).Error)
 	}
-	require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true, ProbesEnabled: true, DailyTokens: 65536, ChannelDailyTokens: 16384, CooldownHours: 24}))
+	require.NoError(t, model.SaveToolProbeSettings(model.ToolProbeSettings{Enabled: true, ProbesEnabled: true, DailyTokens: 65536, ChannelDailyTokens: 16384, CooldownHours: 24}))
 }
 
 func TestToolCompatibilityLongFailureOnlyChangesMatchingRoute(t *testing.T) {
 	toolCompatibilityTestDB(t)
-	require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true}))
+	require.NoError(t, model.SaveToolProbeSettings(model.ToolProbeSettings{Enabled: true}))
 	var turns atomic.Int32
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		turns.Add(1)
@@ -553,7 +550,7 @@ func TestToolProbeCostOverrunStopsBeforeSecondSend(t *testing.T) {
 	probe.target = probe.route("cost-overrun")
 	assert.Equal(t, service.ToolUnknown, probe.detect(t.Context()))
 	assert.EqualValues(t, 1, calls.Load())
-	var record model.CapabilityProbe
+	var record model.ToolProbe
 	require.NoError(t, db.First(&record).Error)
 	assert.Equal(t, "output_overrun", record.Result)
 	assert.Equal(t, 1120, record.Tokens)
@@ -581,7 +578,7 @@ func TestToolProbeRecoveryUsesMandatoryChoiceAndCountsAbortedAttempt(t *testing.
 	require.NoError(t, db.Create(&previous).Error)
 	assert.Equal(t, service.ToolUnknown, probe.detect(t.Context()))
 	assert.EqualValues(t, 2, calls.Load())
-	var record model.CapabilityProbe
+	var record model.ToolProbe
 	require.NoError(t, db.First(&record).Error)
 	assert.Equal(t, "unknown", record.Result)
 	assert.Equal(t, 1000+record.ReservedTokens/2, record.Tokens)
@@ -601,7 +598,7 @@ func TestToolProbeStopsWhenAdministratorLocksBeforeFallback(t *testing.T) {
 	require.NoError(t, db.Create(&probe.target).Error)
 	assert.Equal(t, service.ToolUnknown, probe.detect(t.Context()))
 	assert.EqualValues(t, 1, calls.Load())
-	var record model.CapabilityProbe
+	var record model.ToolProbe
 	require.NoError(t, db.First(&record).Error)
 	assert.Equal(t, 24, record.Tokens)
 }
@@ -610,4 +607,89 @@ func TestToolProbeExcludesAdditionalInputFromOutputLimit(t *testing.T) {
 	used, excess := toolProbeUsage("data: "+`{"usageMetadata":{"promptTokenCount":100,"toolUsePromptTokenCount":100}}`+"\n\ndata: "+`{"usageMetadata":{"candidatesTokenCount":60,"thoughtsTokenCount":50,"totalTokenCount":260}}`+"\n\n", 1024)
 	assert.Equal(t, 260, used)
 	assert.False(t, excess, "tool input is not model output")
+}
+
+func TestGeminiToolRepairReusesProbeWithoutChangingClientRequest(t *testing.T) {
+	toolCompatibilityTestDB(t)
+	const path = "/v1beta/models/gemini-test:generateContent"
+	const request = `{"contents":[{"role":"user","parts":[{"text":"Paris"}]}],"tools":[{"functionDeclarations":[{"name":"weather","parameters":{"type":"OBJECT","properties":{"city":{"type":"STRING"}}}}]}]}`
+	const reply = `{"candidates":[{"content":{"role":"model","parts":[{"text":"reply"}]},"finishReason":"STOP"}]}`
+	var probes, calls atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		data, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		if key := gjson.GetBytes(data, "tools.0.functionDeclarations.0.parameters.properties.key.enum.0").Str; key != "" {
+			probes.Add(1)
+			assert.NotContains(t, string(data), "Paris")
+			text, err := common.Marshal(fmt.Sprintf(`<tool_calls>[{"name":"verify_tool","arguments":{"key":"%s"}}]</tool_calls>`, key))
+			assert.NoError(t, err)
+			_, _ = fmt.Fprintf(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":%s}]},"finishReason":"STOP"}]}`, text)
+			return
+		}
+		calls.Add(1)
+		assert.JSONEq(t, request, string(data))
+		_, _ = io.WriteString(w, reply)
+	}))
+	defer server.Close()
+	for range 2 {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+		var req dto.GeminiChatRequest
+		require.NoError(t, common.UnmarshalJsonStr(request, &req))
+		info := &relaycommon.RelayInfo{
+			Request: &req, RelayFormat: types.RelayFormatGemini,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 1, ChannelType: constant.ChannelTypeGemini, ApiType: constant.APITypeGemini,
+				UpstreamModelName: "gemini-test", ChannelSetting: dto.ChannelSettings{ToolCallCompatibilityEnabled: true}},
+		}
+		relaycommon.AppendRequestConversionFromRequest(info, &req)
+		body, closer, err := info.NewOutboundJSONBody([]byte(request))
+		require.NoError(t, err)
+		resp, err := DoApiRequest(contextHTTPAdaptor{target: server.URL + path}, c, info, body)
+		require.NoError(t, closer.Close())
+		require.NoError(t, err)
+		raw, err := io.ReadAll(resp.Body)
+		require.NoError(t, resp.Body.Close())
+		require.NoError(t, err)
+		assert.JSONEq(t, reply, string(raw))
+		require.NotNil(t, info.ToolCompatibility)
+		require.True(t, info.ToolCompatibility.Repair)
+	}
+	assert.EqualValues(t, 1, probes.Load())
+	assert.EqualValues(t, 2, calls.Load())
+}
+
+func TestToolGenerationDetectsLateHTTPError(t *testing.T) {
+	service.InitHttpClient()
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"metered wrapper", 400, `{"error":{"message":"tools not supported"},"data":{"usage":{"completion_tokens_details":{"reasoning_tokens":4}}}}`},
+		{"late rate limit", 429, `{"error":{"message":"late rate limit"},"usage":{"completion_tokens":3}}`},
+		{"comment before SSE", 400, ": keepalive\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"generated\"}}]}\n\ndata: {\"error\":{\"message\":\"tools not supported\"}}\n\n"},
+		{"oversized interrupted error", 502, strings.Repeat("x", (1<<20)+1)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tc.status)
+				_, _ = io.WriteString(w, tc.body)
+			}))
+			defer upstream.Close()
+			data := []byte(`{"model":"m","messages":[{"role":"user","content":"Paris?"}],"tools":[{"type":"function","function":{"name":"weather"}}]}`)
+			var chat dto.GeneralOpenAIRequest
+			require.NoError(t, common.Unmarshal(data, &chat))
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info := &relaycommon.RelayInfo{Request: &chat, RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions,
+				ChannelMeta: &relaycommon.ChannelMeta{ApiType: constant.APITypeOpenAI, ChannelType: constant.ChannelTypeOpenAI}}
+			relaycommon.AppendRequestConversionFromRequest(info, &chat)
+			resp, err := DoApiRequest(contextHTTPAdaptor{target: upstream.URL}, c, info, bytes.NewReader(data))
+			if resp != nil {
+				_ = resp.Body.Close()
+			}
+			require.Error(t, err)
+			assert.Equal(t, "abnormal_end", info.StreamOutcome().ResponseFailure)
+		})
+	}
 }

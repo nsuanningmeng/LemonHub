@@ -125,7 +125,7 @@ func readToolStrategy(ctx context.Context, key string, requestBytes int64, histo
 		toolStrategies.Unlock()
 
 		queryCtx, cancel := context.WithTimeout(ctx, time.Second)
-		entry, err := model.GetToolCompatibility(queryCtx, key)
+		entry, err := model.LookupToolCompatibility(queryCtx, key, time.Now().Unix())
 		cancel()
 		toolStrategies.Lock()
 		toolStrategies.reading--
@@ -179,9 +179,12 @@ func CachedToolStrategy(ctx context.Context, key string, requestBytes int64, pre
 }
 
 func toolRefreshDue(entry model.ToolCompatibility, now time.Time) bool {
+	// An administrator can resume automatic learning from a native override
+	// while retaining earlier failures. Only a fallback still needs recovery.
+	recovering := entry.DegradedAt > 0 && (entry.Strategy == string(ToolRepair) || entry.Strategy == string(ToolPrompt))
 	return entry.ProbeID == "" && entry.Strategy != "" && ToolStrategy(entry.Strategy) != ToolUnknown &&
 		entry.ExpiresAt > now.Unix() && !entry.Locked && entry.ContextFloor == 0 &&
-		(entry.DegradedAt > 0 || entry.ExpiresAt <= now.Add(toolRefreshWindow).Unix()) &&
+		(recovering || entry.ExpiresAt <= now.Add(toolRefreshWindow).Unix()) &&
 		entry.RecheckAfter <= now.Unix() && entry.RefreshAfter <= now.Unix()
 }
 

@@ -37,15 +37,9 @@ func NewOutboundJSONBody(data []byte) (body common.ReplayableBody, closer io.Clo
 	return common.NewReplayableBodyReader(storage), storage, nil
 }
 
-// NewObservedJSONBody lets an enabled capability policy examine the same
-// bytes sent to the adapter, after mapping, conversion and parameter overrides.
-// Pass an immutable, unpooled buffer. Analysis can retain it after Close,
-// including when outbound storage has already copied the payload to disk.
-func (info *RelayInfo) NewObservedJSONBody(data []byte) (common.ReplayableBody, io.Closer, error) {
-	if info.CapabilityWire != nil {
-		info.CapabilityWire(data)
-	}
-	// Retain only the final function contract before the body is spooled to disk.
+// NewOutboundJSONBody retains the final native tool definitions after conversion
+// and parameter overrides, before the request body is spooled to disk.
+func (info *RelayInfo) NewOutboundJSONBody(data []byte) (common.ReplayableBody, io.Closer, error) {
 	if info.ChannelMeta != nil && info.NativeToolFormat != "" {
 		chat, emulated := toolcompat.NativeFunctions(info.NativeToolFormat, data, info.IsStream)
 		if chat != nil && (info.NativeToolFormat == info.RelayFormat && len(info.ParamOverride) == 0 || supportsSourceToolCompatibility(info.Request)) {

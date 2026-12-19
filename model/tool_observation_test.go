@@ -22,7 +22,7 @@ type legacyToolCompatibility struct {
 func (legacyToolCompatibility) TableName() string { return "tool_compatibilities" }
 
 func TestChannelToolStrategiesKeepOlderLocksAheadOfNewObservations(t *testing.T) {
-	setupCapabilityStore(t)
+	setupToolStore(t)
 	require.NoError(t, DB.AutoMigrate(&ToolCompatibility{}))
 	require.NoError(t, DB.Create(&[]ToolCompatibility{
 		{ChannelID: 355, CacheKey: "locked", ObservedAt: 10, Locked: true},
@@ -39,7 +39,7 @@ func TestChannelToolStrategiesKeepOlderLocksAheadOfNewObservations(t *testing.T)
 }
 
 func TestToolCompatibilityLegacyObservationsAndManualLock(t *testing.T) {
-	setupCapabilityStore(t)
+	setupToolStore(t)
 	ctx := t.Context()
 	now := time.Now().Unix()
 	require.NoError(t, DB.AutoMigrate(&legacyToolCompatibility{}))
@@ -105,7 +105,7 @@ func TestToolCompatibilityLegacyObservationsAndManualLock(t *testing.T) {
 }
 
 func TestToolCompatibilityRealEvidenceFencesLateBackgroundProbe(t *testing.T) {
-	setupCapabilityStore(t)
+	setupToolStore(t)
 	require.NoError(t, DB.AutoMigrate(&ToolCompatibility{}))
 	now := time.Now().Unix()
 	target := ToolCompatibility{CacheKey: "delayed", ChannelID: 355}
@@ -129,7 +129,7 @@ func TestToolCompatibilityRealEvidenceFencesLateBackgroundProbe(t *testing.T) {
 }
 
 func TestToolCompatibilityMissedRecheckKeepsConfirmedDowngrade(t *testing.T) {
-	setupCapabilityStore(t)
+	setupToolStore(t)
 	now := time.Now().Unix()
 	seedToolRefresh(t, ToolCompatibility{CacheKey: "missed", ChannelID: 355, DegradedAt: now - 8*86400, Strategy: "prompt", ExpiresAt: now - 86400})
 	require.NoError(t, PruneToolCompatibility(t.Context(), now))
@@ -150,4 +150,61 @@ func TestToolCompatibilityMissedRecheckKeepsConfirmedDowngrade(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "prompt", row.Strategy)
 	assert.Equal(t, 1, row.Recoveries)
+}
+
+func TestToolCompatibilityManualUnlockKeepsRecoveryInterval(t *testing.T) {
+	setupToolStore(t)
+	now := time.Now().Unix()
+	seedToolRefresh(t, ToolCompatibility{
+		CacheKey: "recheck", ChannelID: 355, Strategy: "prompt", ExpiresAt: now + 7*86400,
+		DegradedAt: now - 86400, Recoveries: 1, RecheckAfter: now + 86400,
+	})
+	for _, mode := range []string{"prompt", "auto"} {
+		require.NoError(t, SetChannelToolStrategy(t.Context(), 355, ToolStrategyEdit{CacheKey: "recheck", Strategy: mode}))
+	}
+	row, err := GetToolCompatibility(t.Context(), "recheck")
+	require.NoError(t, err)
+	require.False(t, row.Locked)
+	require.Equal(t, 1, row.Recoveries)
+	claimed, err := ClaimToolCompatibilityRefresh(t.Context(), row.CacheKey, row.Strategy, row.ExpiresAt, now+60, now+120)
+	require.NoError(t, err)
+	assert.False(t, claimed, "a lock cycle cannot authorize two recovery checks on the same day")
+}
+
+func TestToolObservationDoesNotRestoreNativeDuringRecoveryGrace(t *testing.T) {
+	setupToolStore(t)
+	now := time.Now().Unix()
+	seedToolRefresh(t, ToolCompatibility{
+		CacheKey: "awaiting", ChannelID: 355, Strategy: "repair", ExpiresAt: now - 10, DegradedAt: now - 7*86400, Recoveries: 1,
+	})
+	// A turn sent with no usable cache lookup falls back to native.
+	target := ToolCompatibility{CacheKey: "awaiting", ChannelID: 355}
+	require.NoError(t, RecordToolObservation(t.Context(), target, "unknown", "", now))
+	row, err := GetToolCompatibility(t.Context(), target.CacheKey)
+	require.NoError(t, err)
+	assert.Equal(t, "repair", row.Strategy)
+	assert.Equal(t, 1, row.Recoveries)
+}
+
+func TestToolCompatibilityRetiredDowngradeStartsFresh(t *testing.T) {
+	setupToolStore(t)
+	now := time.Now().Unix()
+	seedToolRefresh(t, ToolCompatibility{
+		CacheKey: "retired", ChannelID: 355, Strategy: "prompt", ExpiresAt: now - 31*86400, DegradedAt: now - 38*86400, Recoveries: 1,
+	})
+	_, probeID, err := GetOrClaimToolCompatibility(t.Context(), "retired", now, now+120)
+	require.NoError(t, err)
+	require.NotEmpty(t, probeID)
+	require.NoError(t, FinishToolProbe(t.Context(), "retired", probeID, "native", now+7*86400))
+	seedToolRefresh(t, ToolCompatibility{
+		CacheKey: "long", ChannelID: 355, Strategy: "repair", ExpiresAt: now - 1, DegradedAt: now - 7*86400, ContextFloor: 8192,
+	})
+	require.NoError(t, RecordToolObservation(t.Context(), ToolCompatibility{CacheKey: "long", ChannelID: 355, ContextFloor: 8192}, "native", "", now))
+	for _, key := range []string{"retired", "long"} {
+		entry, err := GetToolCompatibility(t.Context(), key)
+		require.NoError(t, err)
+		assert.Equal(t, "native", entry.Strategy)
+		assert.Zero(t, entry.DegradedAt, key)
+		assert.Zero(t, entry.Recoveries, key)
+	}
 }

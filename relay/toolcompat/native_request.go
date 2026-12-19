@@ -97,7 +97,7 @@ func NativeFunctions(format types.RelayFormat, data []byte, stream bool) (*dto.G
 		gen := gjson.GetBytes(data, "generationConfig")
 		if mime := gen.Get("responseMimeType").Str; mime != "" && !strings.EqualFold(mime, "text/plain") ||
 			gen.Get("responseSchema").Type != gjson.Null || gen.Get("responseJsonSchema").Type != gjson.Null ||
-			gjson.GetBytes(data, "cachedContent").Str != "" || gjson.GetBytes(data, "toolConfig.retrievalConfig").Type != gjson.Null {
+			gjson.GetBytes(data, "cachedContent").Str != "" {
 			return nil, false
 		}
 	}
@@ -140,9 +140,22 @@ func NativeFunctions(format types.RelayFormat, data []byte, stream bool) (*dto.G
 		return nil, false
 	}
 	if format == types.RelayFormatGemini {
-		if raw := gjson.GetBytes(data, "toolConfig.functionCallingConfig"); raw.Type != gjson.Null {
-			var config dto.FunctionCallingConfig
-			if len(raw.Raw) > 64<<10 || common.UnmarshalJsonStr(raw.Raw, &config) != nil || ApplyGeminiChoice(chat, &config) != nil {
+		// Parameter overrides run after DTO normalization. Reuse Gemini's
+		// alias precedence without decoding the conversation a second time.
+		raw := gjson.GetBytes(data, "{toolConfig,tool_config}")
+		var request dto.GeminiChatRequest
+		if len(raw.Raw) > 64<<10 || common.UnmarshalJsonStr(raw.Raw, &request) != nil ||
+			raw.Get("toolConfig.retrieval_config").Type != gjson.Null || raw.Get("tool_config.retrieval_config").Type != gjson.Null {
+			return nil, false
+		}
+		if request.ToolConfig == nil {
+			return chat, emulated
+		}
+		if request.ToolConfig.RetrievalConfig != nil {
+			return nil, false
+		}
+		if config := request.ToolConfig.FunctionCallingConfig; config != nil {
+			if ApplyGeminiChoice(chat, config) != nil {
 				return nil, false
 			}
 			// Distinguish an explicit config from omitted options. A rejection
@@ -252,6 +265,9 @@ func (p *Policy) NativePrompt(format types.RelayFormat, wire string, tools []dto
 	remaining := maxPromptToolBytes - len(instruction)
 	fields := make(map[string]any)
 	gjson.Parse(wire).ForEach(func(key, value gjson.Result) bool {
+		if format == types.RelayFormatGemini && key.Str == "tool_config" {
+			return true
+		}
 		switch key.Str {
 		case "tools", "tool_choice", "parallel_tool_calls", "toolConfig":
 		default:

@@ -42,6 +42,49 @@ const (
 	RejectOptions
 )
 
+// HasGenerationEvidence guards retries of bounded upstream error envelopes.
+// Some gateways attach a 4xx error to a completion or to a metered turn.
+// In either case the caller cannot assume another generation is free.
+func HasGenerationEvidence(body []byte) bool {
+	body = bytes.TrimSpace(body)
+	if bytes.HasPrefix(body, []byte("data:")) || bytes.HasPrefix(body, []byte("event:")) ||
+		bytes.Contains(body, []byte("\ndata:")) || bytes.Contains(body, []byte("\nevent:")) {
+		return true
+	}
+	if len(body) == 0 || body[0] != '{' {
+		return false
+	}
+	root := gjson.ParseBytes(body)
+	for _, item := range []gjson.Result{root, root.Get("response"), root.Get("data"), root.Get("message")} {
+		if !item.IsObject() {
+			continue
+		}
+		for _, field := range []string{"choices.0", "candidates.0", "content.0", "output.0", "output_text", "content_block", "delta"} {
+			if item.Get(field).Type != gjson.Null {
+				return true
+			}
+		}
+		for _, field := range []string{"usage", "usageMetadata", "usage_metadata"} {
+			usage := item.Get(field)
+			if !usage.IsObject() {
+				continue
+			}
+			if usage.Get("completion_tokens_details.reasoning_tokens").Float() > 0 || usage.Get("output_tokens_details.reasoning_tokens").Float() > 0 {
+				return true
+			}
+			charged := false
+			usage.ForEach(func(key, value gjson.Result) bool {
+				charged = strings.Contains(strings.ToLower(key.Str), "token") && value.Float() > 0
+				return !charged
+			})
+			if charged {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ClassifyRejection only accepts explicit provider capability failures. A bad
 // schema, an expired credential or a temporary outage applies to this request
 // alone and must not affect the next caller's strategy.
@@ -50,7 +93,7 @@ func ClassifyRejection(status int, body []byte) Rejection {
 		return NoRejection
 	}
 	body = bytes.TrimSpace(body)
-	if len(body) == 0 || body[0] == '[' {
+	if len(body) == 0 || body[0] == '[' || HasGenerationEvidence(body) {
 		return NoRejection
 	}
 	var message, param, code string

@@ -320,9 +320,8 @@ func migrateDB() error {
 	err := DB.AutoMigrate(
 		&Channel{},
 		&ToolCompatibility{},
-		&ChannelCapability{},
-		&CapabilitySettings{},
-		&CapabilityProbe{},
+		&ToolProbeSettings{},
+		&ToolProbe{},
 		&Token{},
 		&User{},
 		&UserSession{},
@@ -474,9 +473,8 @@ func migrateDBFast() error {
 	}{
 		{&Channel{}, "Channel"},
 		{&ToolCompatibility{}, "ToolCompatibility"},
-		{&ChannelCapability{}, "ChannelCapability"},
-		{&CapabilitySettings{}, "CapabilitySettings"},
-		{&CapabilityProbe{}, "CapabilityProbe"},
+		{&ToolProbeSettings{}, "ToolProbeSettings"},
+		{&ToolProbe{}, "ToolProbe"},
 		{&Token{}, "Token"},
 		{&User{}, "User"},
 		{&UserSession{}, "UserSession"},

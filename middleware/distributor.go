@@ -469,7 +469,7 @@ func setupContextForChannelKey(c *gin.Context, channel *model.Channel, modelName
 	if channel == nil {
 		return types.NewError(errors.New("channel is nil"), types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 	}
-	// A retry or a capacity reroute may select another provider. Clear only
+	// A retry may select another provider. Clear only
 	// channel-specific options that the new provider might leave unset.
 	if previous := common.GetContextKeyInt(c, constant.ContextKeyChannelId); previous > 0 && previous != channel.Id {
 		common.SetContextKey(c, constant.ContextKeyChannelOrganization, "")

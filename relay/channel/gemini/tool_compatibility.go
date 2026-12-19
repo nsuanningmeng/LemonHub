@@ -25,18 +25,20 @@ var errGeminiToolResponse = errors.New("invalid or incomplete Gemini tool respon
 // Only hold the undecided text of each candidate. Neither reasoning nor the
 // metadata used for accounting is part of a function's arguments.
 type geminiTools struct {
-	info      *relaycommon.RelayInfo
-	policy    *toolcompat.Policy
-	choices   map[int64]*geminiToolChoice
-	buffered  int
-	generated int
-	blocked   bool
+	info       *relaycommon.RelayInfo
+	policy     *toolcompat.Policy
+	choices    map[int64]*geminiToolChoice
+	nativeText strings.Builder
+	buffered   int
+	generated  int
+	blocked    bool
 }
 
 type geminiToolChoice struct {
 	text      strings.Builder
 	signature json.RawMessage
 	native    int
+	emulated  bool
 	ids       map[string]bool
 	plain     bool
 	refused   bool
@@ -226,13 +228,18 @@ func (t *geminiTools) candidate(raw gjson.Result, candidate *dto.GeminiChatCandi
 	if len(parts) != len(candidate.Content.Parts) || choice.finished && len(parts) != 0 {
 		return "", errGeminiToolResponse
 	}
-	if choice.finished {
-		return raw.Raw, nil
-	}
 	reason := raw.Get("finishReason").Str
-	choice.finished = reason != "" && reason != "FINISH_REASON_UNSPECIFIED"
 	choice.refused = choice.refused || t.blocked || raw.Get("refusal").Type != gjson.Null ||
 		raw.Get("content.refusal").Type != gjson.Null || raw.Get("safetyRatings.#(blocked==true)").Exists()
+	if choice.finished {
+		// A usage-only tail is valid, but a later refusal or contradictory
+		// finish invalidates the buffered call before the client can run it.
+		if (choice.native > 0 || choice.emulated) && (choice.refused || reason != "" && reason != "STOP" && reason != "FINISH_REASON_UNSPECIFIED") {
+			return "", errGeminiToolResponse
+		}
+		return raw.Raw, nil
+	}
+	choice.finished = reason != "" && reason != "FINISH_REASON_UNSPECIFIED"
 	if channel.GeminiHasTextAttribution(raw) || candidate.Content.Role != "" && candidate.Content.Role != "model" {
 		choice.plain = true
 	}
@@ -280,6 +287,8 @@ func (t *geminiTools) candidate(raw gjson.Result, candidate *dto.GeminiChatCandi
 				return "", err
 			}
 			call.Arguments = json.RawMessage(args)
+			t.nativeText.WriteString(call.FunctionName)
+			t.nativeText.WriteString(args)
 		}
 		if item.Get("refusal").Type != gjson.Null {
 			choice.refused = true
@@ -369,11 +378,7 @@ func (t *geminiTools) candidate(raw gjson.Result, candidate *dto.GeminiChatCandi
 				if err != nil {
 					return "", err
 				}
-				// Only a completed, successfully translated call is billable.
-				// Probe replies and unmodified provider traffic never enter here.
-				for _, call := range calls {
-					t.info.CountBillableToolCall(dto.BuildInCallFunctionCall, call.Function.Name)
-				}
+				choice.emulated = true
 				return updated, nil
 			}
 		}
@@ -383,6 +388,25 @@ func (t *geminiTools) candidate(raw gjson.Result, candidate *dto.GeminiChatCandi
 		return replaceGeminiToolParts(candidate, raw, parts, []dto.GeminiPart{previous}, true)
 	}
 	return raw.Raw, nil
+}
+
+// A later SSE error can discard an entire buffered call batch while a
+// previously delivered text answer remains billable. Only count repaired
+// calls on the specific frame that passed the downstream writer.
+func (t *geminiTools) countDeliveredRepairs(reply *dto.GeminiChatResponse) {
+	if t == nil {
+		return
+	}
+	for _, candidate := range reply.Candidates {
+		if choice := t.choices[candidate.Index]; choice == nil || !choice.emulated {
+			continue
+		}
+		for _, part := range candidate.Content.Parts {
+			if call := part.FunctionCall; call != nil {
+				t.info.CountBillableToolCall(dto.BuildInCallFunctionCall, call.FunctionName)
+			}
+		}
+	}
 }
 
 func (t *geminiTools) release(choice *geminiToolChoice) {
@@ -443,6 +467,9 @@ func (t *geminiTools) tail(callback func(string, *dto.GeminiChatResponse) bool) 
 	var response dto.GeminiChatResponse
 	for i := range int64(128) {
 		choice := t.choices[i]
+		if t.blocked && choice != nil && (choice.native > 0 || choice.emulated) {
+			return errGeminiToolResponse
+		}
 		if choice == nil || choice.finished || choice.native != 0 {
 			continue
 		}
@@ -492,12 +519,10 @@ func readGeminiGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
 			return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
-		info.CapabilityProtocol = ""
 		return nil, info.MarkResponseFailure("abnormal_end", nil)
 	}
 	tools := newGeminiTools(info)
-	if relaycommon.CapabilityResponseHasError(body) {
-		info.CapabilityProtocol = ""
+	if geminiResponseHasError(body) {
 		if tools != nil && tools.policy.EmbeddedError(body) {
 			return nil, info.MarkResponseFailure("invalid_tool", nil)
 		}
@@ -505,23 +530,20 @@ func readGeminiGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 	}
 	output := &geminiGeneration{}
 	if err := tools.decode(body, &output.response); err != nil {
-		info.CapabilityProtocol = ""
 		return nil, info.MarkResponseFailure("abnormal_end", nil)
 	}
-	confirmGeminiProtocol(info, &output.response)
 	delivery := newGeminiDelivery(info)
 	output.usage.PromptTokens = info.GetEstimatePromptTokens()
-	if metadata := output.response.GetUsageMetadata(); validGeminiGenerationUsage(metadata) {
+	var estimate geminiOutputEstimate
+	if metadata := output.response.GetUsageMetadata(); estimate.observeUsage(body, metadata) {
 		output.usage = buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
 		delivery.checkLimit(info, &output.usage, metadata)
 	}
-	var estimate geminiOutputEstimate
-	if output.usage.CompletionTokens == 0 {
+	if output.usage.CompletionTokens == 0 && !estimate.reportedZero {
 		estimate.observe(info, &output.response)
 	}
 	output.body, err = tools.adapt(body, &output.response, false)
 	if err != nil {
-		info.CapabilityProtocol = ""
 		return nil, info.MarkResponseFailure("invalid_tool", nil)
 	}
 	failure := delivery.observe(info, &output.response, false)
@@ -532,10 +554,10 @@ func readGeminiGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 		failure = delivery.failure(false)
 	}
 	if failure != "" {
-		info.CapabilityProtocol = ""
 		return nil, info.MarkResponseFailure(failure, nil)
 	}
-	estimate.fillMissingCompletion(c, info, &output.usage)
+	estimate.fillMissingCompletion(c, info, &output.usage, tools)
+	tools.countDeliveredRepairs(&output.response)
 	if tools != nil && !delivery.limited && !delivery.blocked {
 		tools.confirmNative()
 	}

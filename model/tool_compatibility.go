@@ -71,11 +71,37 @@ func GetToolCompatibility(ctx context.Context, key string) (ToolCompatibility, e
 	return entry, err
 }
 
+func (entry ToolCompatibility) retainsDowngrade(now int64) bool {
+	return entry.DegradedAt > 0 && entry.ContextFloor == 0 && entry.ProbeID == "" &&
+		entry.ExpiresAt >= now-toolDowngradeGrace && (entry.Strategy == "prompt" || entry.Strategy == "repair")
+}
+
+// LookupToolCompatibility renews a missed recovery check on actual use, even
+// when no detector can run. Long segments learn again from real traffic.
+func LookupToolCompatibility(ctx context.Context, key string, now int64) (ToolCompatibility, error) {
+	entry, err := GetToolCompatibility(ctx, key)
+	if err != nil || entry.ExpiresAt > now || !entry.retainsDowngrade(now) {
+		return entry, err
+	}
+	saved := DB.WithContext(ctx).Model(&ToolCompatibility{}).
+		Where("cache_key = ? AND expires_at = ? AND strategy = ? AND probe_id = '' AND degraded_at = ?", key, entry.ExpiresAt, entry.Strategy, entry.DegradedAt).
+		Update("expires_at", now+86400)
+	if saved.Error != nil {
+		return ToolCompatibility{}, saved.Error
+	}
+	if saved.RowsAffected == 0 {
+		// Another worker renewed, reset or locked this route during lookup.
+		return GetToolCompatibility(ctx, key)
+	}
+	entry.ExpiresAt = now + 86400
+	return entry, nil
+}
+
 // GetOrClaimToolCompatibility returns a cached strategy, a new probe ID, or
 // two empty strings when another instance is already probing this upstream.
 // The conditional update commits before the caller contacts the upstream.
 func GetOrClaimToolCompatibility(ctx context.Context, key string, now, leaseUntil int64) (strategy, probeID string, err error) {
-	entry, err := GetToolCompatibility(ctx, key)
+	entry, err := LookupToolCompatibility(ctx, key, now)
 	if err != nil {
 		return "", "", err
 	}
@@ -83,17 +109,6 @@ func GetOrClaimToolCompatibility(ctx context.Context, key string, now, leaseUnti
 		return entry.Strategy, "", nil
 	}
 	db := DB.WithContext(ctx)
-	if entry.DegradedAt > 0 && entry.ContextFloor == 0 && entry.ExpiresAt >= now-toolDowngradeGrace && (entry.Strategy == "prompt" || entry.Strategy == "repair") {
-		// Recovery still needs two separated confirmations. Renew the
-		// current strategy so the normal refresh path can verify it.
-		saved := db.Model(&ToolCompatibility{}).
-			Where("cache_key = ? AND expires_at = ? AND strategy = ? AND probe_id = ''", key, entry.ExpiresAt, entry.Strategy).
-			Update("expires_at", now+86400)
-		if saved.Error != nil || saved.RowsAffected == 0 {
-			return "", "", saved.Error
-		}
-		return entry.Strategy, "", nil
-	}
 	if entry.CacheKey == "" {
 		// MySQL's affected-row count for a conflicting insert depends on
 		// connection options. Always acquire ownership with the update below.
@@ -104,7 +119,7 @@ func GetOrClaimToolCompatibility(ctx context.Context, key string, now, leaseUnti
 	}
 	id := common.GetUUID()
 	claimed := db.Model(&ToolCompatibility{}).Where("cache_key = ? AND expires_at <= ?", key, now).
-		Updates(map[string]any{"probe_id": id, "strategy": "", "expires_at": leaseUntil, "refresh_after": 0})
+		Updates(map[string]any{"probe_id": id, "strategy": "", "expires_at": leaseUntil, "refresh_after": 0, "degraded_at": 0, "recoveries": 0})
 	if claimed.Error != nil || claimed.RowsAffected == 0 {
 		return "", "", claimed.Error
 	}

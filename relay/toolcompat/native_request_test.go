@@ -111,3 +111,48 @@ func TestGeminiSnakeCaseToolDefinitions(t *testing.T) {
 	require.Len(t, chat.Tools, 1)
 	assert.JSONEq(t, `{"type":"object"}`, string(chat.Tools[0].Function.Parameters))
 }
+
+func TestGeminiAllowedNamesDoNotHideDuplicateFunctionDeclarations(t *testing.T) {
+	const wire = `{
+		"tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT"}}]},
+		         {"functionDeclarations":[{"name":"lookup","parameters":{"type":"OBJECT","required":["id"]}}]}],
+		"toolConfig":{"functionCallingConfig":{"mode":"ANY","allowedFunctionNames":["lookup"]}}
+	}`
+	chat, _ := NativeFunctions(types.RelayFormatGemini, []byte(wire), false)
+	require.NotNil(t, chat)
+	_, err := NewPolicy(chat)
+	var api *types.NewAPIError
+	require.ErrorAs(t, err, &api)
+	assert.Equal(t, 400, api.StatusCode)
+	assert.True(t, types.IsSkipRetryError(api))
+}
+
+func TestGeminiOverridesPreserveFunctionChoiceAliases(t *testing.T) {
+	const tools = `"tools":[{"functionDeclarations":[{"name":"read"},{"name":"write"}]}]`
+	for _, tc := range []struct {
+		name, config string
+		allowed      map[string]bool
+		required     bool
+	}{
+		{"disabled", `"tool_config":{"function_calling_config":{"mode":"NONE"}}`, map[string]bool{}, false},
+		{"required subset", `"toolConfig":{"function_calling_config":{"mode":"ANY","allowed_function_names":["read"]}}`, map[string]bool{"read": true}, true},
+		{"merged subset", `"toolConfig":{"functionCallingConfig":{"mode":"ANY"}},"tool_config":{"function_calling_config":{"allowed_function_names":["read"]}}`, map[string]bool{"read": true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := "{" + tools + "," + tc.config + "}"
+			chat, _ := NativeFunctions(types.RelayFormatGemini, []byte(wire), false)
+			require.NotNil(t, chat)
+			policy, err := NewPolicy(chat)
+			require.NoError(t, err)
+			assert.Equal(t, tc.required, policy.Required)
+			assert.Equal(t, tc.allowed, policy.Allowed)
+			assert.ErrorIs(t, policy.CheckNative("write", 1), ErrToolChoiceViolation)
+			assert.Empty(t, policy.Parse(`<tool_calls>[{"name":"write","arguments":{}}]</tool_calls>`))
+			prompt, err := policy.NativePrompt(types.RelayFormatGemini, wire, chat.Tools)
+			require.NoError(t, err)
+			assert.False(t, gjson.GetBytes(prompt, "toolConfig").Exists())
+			assert.False(t, gjson.GetBytes(prompt, "tool_config").Exists())
+			assert.NotContains(t, string(prompt), "write")
+		})
+	}
+}

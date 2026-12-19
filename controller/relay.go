@@ -250,7 +250,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		// A previous channel may have forced SSE for a non-streaming client.
-		// Resolve protection against the client's original mode on every route.
+		// Restore the client's original stream mode for the new attempt.
 		relayInfo.IsStream = clientIsStream
 		common.SetContextKey(c, constant.ContextKeyIsStream, clientIsStream)
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
@@ -271,16 +271,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				if overrideText, ok := service.ChannelErrorOverrideText(c); ok {
 					newAPIError.SetUserMessageOverride(overrideText)
 				}
-			}
-			break
-		}
-		channel, profile, policyErr := checkCapabilityAttempt(c, relayInfo, channel)
-		if policyErr != nil {
-			newAPIError = policyErr
-			if relayInfo.LastError != nil {
-				// An ineligible fallback must not mask the previous upstream
-				// failure or discard that channel's user-facing error override.
-				newAPIError = relayInfo.LastError
 			}
 			break
 		}
@@ -318,7 +308,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.StreamStatus = nil
 		relayInfo.ResetStreamOutcome()
 		relayInfo.ResetConversionDiagnostics()
-		newAPIError = relayAttempt(c, relayInfo, relayFormat, profile)
+		newAPIError = relayAttempt(c, relayInfo, relayFormat)
 		if riskgate.Rejected(c) {
 			newAPIError = nil
 			if relayInfo.Billing != nil {
@@ -398,12 +388,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		if relayInfo.StreamOutcome().ResponseFailure != "" || !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
 			break
 		}
-		if profile != nil {
-			// Re-evaluate the original conversation on the next channel, even
-			// when this attempt trimmed history or added a reminder.
-			relayInfo.Request, relayInfo.CapabilityInput = request, nil
-			relayInfo.SetEstimatePromptTokens(tokens)
-		}
 	}
 
 	useChannel := c.GetStringSlice("use_channel")
@@ -423,27 +407,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 }
 
-func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.RelayFormat, profile *model.ChannelCapability) *types.NewAPIError {
-	// An earlier failed attempt may have received HTTP 200 with an error body.
-	info.CapabilityProtocol = ""
-	ingress := capabilityProtocol(info)
-	owner := profile
-	if snapshot := capabilityRuntime.snapshot.Load(); owner == nil && snapshot != nil && ingress != "" {
-		channelID := c.GetInt("channel_id")
-		if snapshot.keyed[channelID] {
-			owner = snapshot.protocolOwner(channelID, info.OriginModelName, ingress, capabilityCredential(c))
-		} else {
-			owner = snapshot.protocolOwners[capabilityRoute{channel: channelID, model: info.OriginModelName}]
-		}
-	}
-	info.CapabilityTracking = owner != nil
-	var capture *capabilityResponse
-	if profile != nil && profile.BehaviorMode != "off" && info.CapabilityInput != nil {
-		capture = startCapabilityCapture(c, info, profile)
-		if capture != nil {
-			defer capture.release(c, info)
-		}
-	}
+func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.RelayFormat) *types.NewAPIError {
 	var err *types.NewAPIError
 	switch format {
 	case types.RelayFormatOpenAIRealtime:
@@ -464,21 +428,6 @@ func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.Rela
 		c.Set("relay_partial_output", outcome.PartialUsage != nil)
 		c.Set("relay_output_overrun", outcome.OutputOverrun)
 		c.Set("relay_gemini_output_tokens", outcome.GeminiOutputTokens)
-	}
-	if owner != nil && !riskgate.Rejected(c) {
-		var protocol *service.CapabilityProtocolEvent
-		if err == nil && !info.IsChannelTest {
-			protocol = successfulCapabilityProtocol(c, info, ingress, "relay")
-		}
-		toolRewrite := info.ChannelMeta != nil && info.ToolCompatibility != nil && !info.ToolCompatibility.NativeOnly
-		if toolRewrite {
-			capture = nil
-		}
-		if profile != nil && (info.CapabilityTracking || toolRewrite) {
-			observeCapabilityAttempt(c, info, profile, err, capture, protocol)
-		} else if protocol != nil && owner.ID != 0 {
-			queueProtocolObservation(owner, protocol)
-		}
 	}
 	return err
 }

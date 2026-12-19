@@ -23,11 +23,6 @@ import (
 )
 
 func ClaudeHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
-	return claudeHelper(c, info, nil)
-}
-
-func claudeHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCapabilityRequest) (newAPIError *types.NewAPIError) {
-
 	info.InitChannelMeta(c)
 
 	claudeReq, ok := info.Request.(*dto.ClaudeRequest)
@@ -154,10 +149,7 @@ func claudeHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 			return types.NewError(fmt.Errorf("expected OpenAI chat completions request, got %T", result.Value), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 
-		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, openAIRequest, probe)
-		if probe != nil {
-			return newApiErr
-		}
+		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, openAIRequest)
 		return finishGeneration(c, info, usage, newApiErr)
 	}
 
@@ -196,10 +188,8 @@ func claudeHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 			}
 		}
 
-		if probe == nil {
-			logger.LogDebug(c, "requestBody: %s", jsonData)
-		}
-		body, closer, err := info.NewObservedJSONBody(jsonData)
+		logger.LogDebug(c, "requestBody: %s", jsonData)
+		body, closer, err := info.NewOutboundJSONBody(jsonData)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
@@ -210,9 +200,6 @@ func claudeHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 	var httpResp *http.Response
-	if probe != nil {
-		return probe.capture(adaptor, requestBody)
-	}
 	resp, err := adaptor.DoRequest(c, info, requestBody)
 	if err != nil {
 		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
@@ -225,7 +212,7 @@ func claudeHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 		httpResp = resp.(*http.Response)
 		info.IsStream = info.IsStream || strings.HasPrefix(httpResp.Header.Get("Content-Type"), "text/event-stream")
 		if httpResp.StatusCode != http.StatusOK {
-			newAPIError = service.RelayErrorHandler(c.Request.Context(), httpResp, false)
+			newAPIError := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 			// reset status code 重置状态码
 			service.ResetStatusCode(newAPIError, statusCodeMappingStr)
 			return newAPIError

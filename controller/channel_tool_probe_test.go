@@ -16,6 +16,8 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -27,6 +29,88 @@ func makeChannelToolCheckDue(t *testing.T, ch *model.Channel) {
 	t.Helper()
 	require.NoError(t, model.DB.Table("channels").Where("id = ?", ch.Id).UpdateColumn("next_tool_check_at", 1).Error)
 	require.NoError(t, model.DB.First(ch, ch.Id).Error)
+}
+
+func TestChannelToolProbeTaskAuthorization(t *testing.T) {
+	monitor := operation_setting.GetMonitorSetting()
+	oldMode, oldInterval := monitor.ChannelTestMode, common.RequestInterval
+	monitor.ChannelTestMode, common.RequestInterval = operation_setting.ChannelTestModeScheduledAll, 0
+	t.Cleanup(func() { monitor.ChannelTestMode, common.RequestInterval = oldMode, oldInterval })
+
+	for _, tc := range []struct {
+		name       string
+		role       int
+		wantProbes int
+	}{
+		{"manual without sensitive write", common.RoleAdminUser, 0},
+		{"manual with sensitive write", common.RoleRootUser, 1},
+		{"scheduled", 0, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, user, token, _ := cancellationHostFixture(t, "openai")
+			setupToolProbeBudget(t)
+			require.NoError(t, db.AutoMigrate(&model.SystemTask{}, &model.SystemTaskLock{}))
+			// Batches use the root account for health logs, even when a less
+			// privileged administrator initiates a run.
+			require.NoError(t, db.Model(&user).Updates(map[string]any{
+				"role": common.RoleRootUser, "setting": `{"channel_notify_enabled":false}`,
+			}).Error)
+			model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
+			var tools, greetings atomic.Int32
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				data, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				if gjson.GetBytes(data, "tools.0.function.name").String() == "verify_tool" {
+					tools.Add(1)
+					w.WriteHeader(http.StatusTooManyRequests)
+					_, _ = io.WriteString(w, `{"error":{"message":"busy"}}`)
+					return
+				}
+				assert.Equal(t, "hi", gjson.GetBytes(data, "messages.0.content").String())
+				greetings.Add(1)
+				writeRecoverySuccess(w)
+			}))
+			t.Cleanup(upstream.Close)
+			ch := lifecycleHostChannel(t, db, upstream.URL, constant.ChannelTypeOpenAI)
+			ch.Models, ch.Group = "gpt-4o", "default"
+			ch.SetSetting(dto.ChannelSettings{ToolCallCompatibilityEnabled: true})
+			require.NoError(t, db.Save(&ch).Error)
+			makeChannelToolCheckDue(t, &ch)
+
+			handler := channelTestHandler{}
+			if tc.role == 0 {
+				_, err := model.CreateSystemTask(handler.Type(), handler.NewPayload(), nil)
+				require.NoError(t, err)
+			} else {
+				recorder := httptest.NewRecorder()
+				c, _ := gin.CreateTestContext(recorder)
+				c.Request = httptest.NewRequest(http.MethodGet, "/api/channel/test", nil)
+				c.Set("id", user.Id+1)
+				c.Set("role", tc.role)
+				TestAllChannels(c)
+				require.Equal(t, http.StatusOK, recorder.Code)
+				require.True(t, gjson.GetBytes(recorder.Body.Bytes(), "success").Bool())
+			}
+			task, err := model.GetActiveSystemTask(handler.Type())
+			require.NoError(t, err)
+			require.NotNil(t, task)
+			task, claimed, err := model.ClaimSystemTask(task.ID, task.Type, "test-runner", common.GetTimestamp()+60)
+			require.NoError(t, err)
+			require.True(t, claimed)
+			handler.Run(t.Context(), task, "test-runner")
+			finished, err := model.GetSystemTaskByTaskID(task.TaskID)
+			require.NoError(t, err)
+			require.NotNil(t, finished)
+			require.Equal(t, model.SystemTaskStatusSucceeded, finished.Status, finished.Error)
+			assert.EqualValues(t, 1, gjson.Get(finished.Result, "succeeded").Int())
+			assert.EqualValues(t, 1, greetings.Load(), "a refused tool challenge still permits the normal health check")
+			assert.EqualValues(t, tc.wantProbes, tools.Load())
+			probes, err := model.RecentToolProbes()
+			require.NoError(t, err)
+			assert.Len(t, probes, tc.wantProbes)
+			assertRecoveryNoWalletDebit(t, db, user, token)
+		})
+	}
 }
 
 func TestChannelToolProbeAndFirstRelay(t *testing.T) {

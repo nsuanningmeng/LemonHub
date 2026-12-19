@@ -86,6 +86,13 @@ type chatResponseEnvelope struct {
 	Usage any             `json:"usage"`
 }
 
+// A provider can report zero tokens. Only an absent, null or empty
+// measurement permits estimating the generated text locally.
+func (e *chatResponseEnvelope) hasTokenUsage() bool {
+	usage, _ := e.Usage.(map[string]any)
+	return usage["prompt_tokens"] != nil || usage["completion_tokens"] != nil || usage["total_tokens"] != nil
+}
+
 func (e *chatResponseEnvelope) streamError(errorEvent bool) *types.NewAPIError {
 	if embedded := ClassifyOpenAIEmbeddedError(e.Error); embedded != nil {
 		return embedded
@@ -99,80 +106,6 @@ func (e *chatResponseEnvelope) streamError(errorEvent bool) *types.NewAPIError {
 	return nil
 }
 
-func validChatFinish(reason string) bool {
-	return reason == "stop" || reason == "tool_calls" || reason == "function_call"
-}
-
-func validCapabilityChatChoice(reply *dto.OpenAITextResponse) bool {
-	if reply.Error != nil || len(reply.Choices) != 1 {
-		return false
-	}
-	choice := &reply.Choices[0]
-	return (choice.Role == "" || choice.Role == "assistant") && (choice.FinishReason == "" || validChatFinish(choice.FinishReason))
-}
-
-func validCapabilityChatReply(reply *dto.OpenAITextResponse, tool bool) bool {
-	if !validCapabilityChatChoice(reply) {
-		return false
-	}
-	if tool {
-		return true
-	}
-	switch content := reply.Choices[0].Content.(type) {
-	case string:
-		return relaycommon.HasAnswerText(content)
-	case []any:
-		for _, part := range content {
-			item, _ := part.(map[string]any)
-			text, _ := item["text"].(string)
-			if item["type"] == "text" && relaycommon.HasAnswerText(text) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// Use the upstream finish reason, since downstream conversion can generate a
-// terminal event even when the provider ended the stream prematurely.
-type chatCapabilityEvidence struct {
-	protocol         string
-	output, finished bool
-}
-
-func (e *chatCapabilityEvidence) observe(chunk *dto.ChatCompletionsStreamResponse) {
-	if e.protocol == "" {
-		return
-	}
-	if hasNonEmptyJSONValue(chunk.Error) {
-		e.protocol = ""
-		return
-	}
-	if len(chunk.Choices) == 0 {
-		return // Usage-only frame.
-	}
-	choice := &chunk.Choices[0]
-	if e.finished || len(chunk.Choices) != 1 || choice.Index != 0 || choice.Delta.Role != "" && choice.Delta.Role != "assistant" {
-		e.protocol = ""
-		return
-	}
-	if !e.output {
-		e.output = relaycommon.HasAnswerText(choice.Delta.GetContentString())
-		for i := range choice.Delta.ToolCalls {
-			if strings.TrimSpace(choice.Delta.ToolCalls[i].Function.Name) != "" {
-				e.output = true
-				break
-			}
-		}
-	}
-	if reason := choice.FinishReason; reason != nil && *reason != "" {
-		e.finished = validChatFinish(*reason)
-		if !e.finished {
-			e.protocol = ""
-		}
-	}
-}
-
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -181,8 +114,6 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	defer service.CloseResponseBodyGracefully(resp)
 
-	evidence := chatCapabilityEvidence{protocol: info.CapabilityProtocol}
-	info.CapabilityProtocol = ""
 	model := info.UpstreamModelName
 	var responseId string
 	var createAt int64 = 0
@@ -261,7 +192,6 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			fail(info.MarkResponseFailure("abnormal_end", nil))
 			return
 		}
-		evidence.observe(&chunk)
 		if chunk.Id != "" {
 			responseId = chunk.Id
 		}
@@ -274,7 +204,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		if chunk.GetSystemFingerprint() != "" {
 			systemFingerprint = chunk.GetSystemFingerprint()
 		}
-		if service.ValidUsage(chunk.Usage) {
+		if service.ValidUsage(chunk.Usage) || tools != nil && chunk.Usage != nil && envelope.hasTokenUsage() {
 			usage = chunk.Usage
 			containStreamUsage = true
 			usageStreamData = data
@@ -444,7 +374,12 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 	if !containStreamUsage {
 		usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
-		usage.CompletionTokens += toolCount * 7
+		// Compatibility counts the native tool name and arguments, or
+		// the original repair text, exactly once before rewriting.
+		if tools == nil && toolCount > 0 {
+			usage.CompletionTokens += toolCount * 7
+			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+		}
 	}
 	if usageStreamData == "" {
 		usageStreamData = lastObservedData
@@ -459,9 +394,6 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 	for _, name := range streamFunctionCallNames {
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
-	}
-	if evidence.output && evidence.finished {
-		info.CapabilityProtocol = evidence.protocol
 	}
 
 	return usage, nil
@@ -492,33 +424,77 @@ func collectStreamFunctionCallNames(data string, seen map[string]struct{}, names
 	}
 }
 
+// Use the same generated fields as the streaming estimator. Count the
+// upstream call itself, without its IDs or any synthetic repair frames.
+func chatCompletionText(message *dto.Message) string {
+	text := message.StringContent() + message.GetReasoningContent()
+	if len(message.ToolCalls) == 0 {
+		return text
+	}
+	var output strings.Builder
+	output.WriteString(text)
+	for _, call := range message.ParseToolCalls() {
+		output.WriteString(call.Function.Name)
+		output.WriteString(call.Function.Arguments)
+	}
+	return output.String()
+}
+
+// Both Chat and Responses (including conversions) can fail after the
+// upstream has generated a tool call. Never retry a partially read answer.
+func readOpenAIGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) ([]byte, *types.NewAPIError) {
+	body, err := io.ReadAll(resp.Body)
+	if err == nil {
+		return body, nil
+	}
+	if errors.Is(err, toolcompat.ErrResponseTooLarge) {
+		info.MarkResponseFailure("invalid_tool", nil)
+		return nil, toolcompat.ResponseError(err)
+	}
+	if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
+		return nil, types.NewErrorWithStatusCode(requestErr, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	}
+	if info.ChannelMeta != nil && info.ToolCompatibility != nil && len(body) > 0 {
+		return nil, info.MarkResponseFailure("abnormal_end", nil)
+	}
+	return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+}
+
+func generationError(info *relaycommon.RelayInfo, field any, body []byte) *types.NewAPIError {
+	embedded := ClassifyOpenAIEmbeddedError(field)
+	if embedded == nil || info.ChannelMeta == nil || info.ToolCompatibility == nil {
+		return embedded
+	}
+	if toolcompat.HasGenerationEvidence(body) {
+		return info.MarkResponseFailure("abnormal_end", nil)
+	}
+	switch embedded.StatusCode {
+	case http.StatusBadGateway, http.StatusBadRequest, http.StatusUnprocessableEntity:
+		if info.ToolCompatibility.EmbeddedError(body) {
+			info.MarkResponseFailure("invalid_tool", nil)
+		}
+	}
+	return embedded
+}
+
 func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		return nil, types.NewOpenAIError(errors.New("invalid response"), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
-	protocol := info.CapabilityProtocol
-	info.CapabilityProtocol = ""
 	tools := newChatTools(info, resp, false)
 	var simpleResponse dto.OpenAITextResponse
-	responseBody, err := io.ReadAll(resp.Body)
-	if errors.Is(err, errToolResponseTooLarge) {
-		info.MarkResponseFailure("invalid_tool", nil)
-		return nil, toolcompat.ResponseError(err)
-	}
-	if err != nil {
-		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
-			return nil, types.NewErrorWithStatusCode(requestErr, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
-		}
-		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	responseBody, readErr := readOpenAIGeneration(c, info, resp)
+	if readErr != nil {
+		return nil, readErr
 	}
 	logger.LogDebug(c, "upstream response body: %s", responseBody)
 	// Unmarshal to simpleResponse
 	if info.ChannelType == constant.ChannelTypeOpenRouter && info.ChannelOtherSettings.IsOpenRouterEnterprise() {
 		// 尝试解析为 openrouter enterprise
 		var enterpriseResponse openrouter.OpenRouterEnterpriseResponse
-		err = common.Unmarshal(responseBody, &enterpriseResponse)
+		err := common.Unmarshal(responseBody, &enterpriseResponse)
 		if err != nil {
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 		}
@@ -538,17 +514,14 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 	var envelope chatResponseEnvelope
 	if err := common.Unmarshal(responseBody, &envelope); err == nil {
-		if embedded := ClassifyOpenAIEmbeddedError(envelope.Error); embedded != nil {
-			if tools.embeddedError(embedded.StatusCode, responseBody, false) {
-				info.MarkResponseFailure("invalid_tool", nil)
-			}
+		if embedded := generationError(info, envelope.Error, responseBody); embedded != nil {
 			return nil, embedded
 		}
 	}
-	err = common.Unmarshal(responseBody, &simpleResponse)
+	err := common.Unmarshal(responseBody, &simpleResponse)
 	if err != nil {
 		if tools != nil {
-			return nil, types.NewOpenAIError(errToolResponseInvalid, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			return nil, info.MarkResponseFailure("invalid_tool", nil)
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
@@ -572,30 +545,17 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	usageModified := false
-	usageHasTokenFields := false
-	if rawUsage, ok := envelope.Usage.(map[string]any); ok {
-		for _, key := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
-			if value, present := rawUsage[key]; present && value != nil {
-				usageHasTokenFields = true
-				break
-			}
-		}
-	}
-	if !usageHasTokenFields && simpleResponse.Usage.PromptTokens == 0 {
+	if !envelope.hasTokenUsage() && simpleResponse.Usage.PromptTokens == 0 {
 		completionTokens := simpleResponse.Usage.CompletionTokens
 		if completionTokens == 0 {
 			for _, choice := range simpleResponse.Choices {
-				ctkm := service.CountTextToken(choice.Message.StringContent()+choice.Message.GetReasoningContent(), info.UpstreamModelName)
-				completionTokens += ctkm
+				completionTokens += service.CountTextToken(chatCompletionText(&choice.Message), info.UpstreamModelName)
 			}
 		}
 		simpleResponse.Usage = dto.Usage{
 			PromptTokens:     info.GetEstimatePromptTokens(),
 			CompletionTokens: completionTokens,
 			TotalTokens:      info.GetEstimatePromptTokens() + completionTokens,
-		}
-		if info.CapabilityInput != nil {
-			*info.CapabilityInput = -1
 		}
 		usageModified = true
 	}
@@ -610,13 +570,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	if apiErr := checkChatAnswer(info, &simpleResponse, responseBody); apiErr != nil {
 		return nil, apiErr
 	}
-	hasTool := false
 	for _, choice := range simpleResponse.Choices {
 		for _, tc := range choice.Message.ParseToolCalls() {
 			info.CountBillableToolCall(dto.BuildInCallFunctionCall, tc.Function.Name)
-			if protocol != "" && strings.TrimSpace(tc.Function.Name) != "" {
-				hasTool = true
-			}
 		}
 	}
 
@@ -661,9 +617,6 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		responseBody = geminiRespStr
 	}
 
-	if protocol != "" && validCapabilityChatReply(&simpleResponse, hasTool) {
-		info.CapabilityProtocol = protocol
-	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	return &simpleResponse.Usage, nil

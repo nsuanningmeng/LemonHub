@@ -18,10 +18,74 @@ import (
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
+
+func TestChannelCheckChatResponsesPolicy(t *testing.T) {
+	for _, tc := range []struct {
+		name, modelName, path   string
+		endpoint                constant.EndpointType
+		globalPass, channelPass bool
+		otherChannel            bool
+	}{
+		{name: "default chat uses configured responses route", modelName: "gpt-4o", path: "/v1/responses"},
+		{name: "explicit chat", modelName: "gpt-4o", endpoint: constant.EndpointTypeOpenAI, path: "/v1/chat/completions"},
+		{name: "channel passthrough", modelName: "gpt-4o", channelPass: true, path: "/v1/chat/completions"},
+		{name: "global passthrough", modelName: "gpt-4o", globalPass: true, path: "/v1/chat/completions"},
+		{name: "other channel", modelName: "gpt-4o", otherChannel: true, path: "/v1/chat/completions"},
+		{name: "embedding keeps its own route", modelName: "text-embedding-3", path: "/v1/embeddings"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, user, token, _ := cancellationHostFixture(t, "openai")
+			require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"gpt-4o":1,"text-embedding-3":1}`))
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != tc.path {
+					http.NotFound(w, r)
+					return
+				}
+				data, err := io.ReadAll(r.Body)
+				assert.NoError(t, err)
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/v1/responses":
+					assert.Equal(t, "private-alias", gjson.GetBytes(data, "model").String())
+					assert.Equal(t, "hi", gjson.GetBytes(data, "input.0.content").String())
+					_, _ = io.WriteString(w, `{"id":"resp_check","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"healthy"}]}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}`)
+				case "/v1/embeddings":
+					assert.Equal(t, "text-embedding-3", gjson.GetBytes(data, "model").String())
+					_, _ = io.WriteString(w, `{"object":"list","data":[{"object":"embedding","index":0,"embedding":[0.1]}],"usage":{"prompt_tokens":10,"total_tokens":10}}`)
+				default:
+					assert.Equal(t, "hi", gjson.GetBytes(data, "messages.0.content").String())
+					writeRecoverySuccess(w)
+				}
+			}))
+			t.Cleanup(upstream.Close)
+			ch := lifecycleHostChannel(t, db, upstream.URL, constant.ChannelTypeOpenAI)
+			ch.Models, ch.Group = tc.modelName, "default"
+			ch.ModelMapping = common.GetPointer(`{"gpt-4o":"private-alias"}`)
+			ch.SetSetting(dto.ChannelSettings{PassThroughBodyEnabled: tc.channelPass})
+			require.NoError(t, db.Save(&ch).Error)
+			selectedID := ch.Id
+			if tc.otherChannel {
+				selectedID++
+			}
+			settings := model_setting.GetGlobalSettings()
+			settings.PassThroughRequestEnabled = tc.globalPass
+			settings.ChatCompletionsToResponsesPolicy = model_setting.ChatCompletionsToResponsesPolicy{
+				Enabled: true, ChannelIDs: []int{selectedID}, ModelPatterns: []string{"^gpt-4o$", "^text-embedding-3$"},
+			}
+			result := testChannel(t.Context(), &ch, user.Id, "", string(tc.endpoint), false)
+			require.NoError(t, result.localErr)
+			require.Nil(t, result.newAPIError)
+			assertRecoveryNoWalletDebit(t, db, user, token)
+		})
+	}
+}
 
 // Exercise the same mapping and adaptor boundaries as the channel probe and relay.
 func convertChatCapabilityRequest(t *testing.T, request *dto.GeneralOpenAIRequest, channelType int, mappedModel string) []byte {

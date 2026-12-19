@@ -54,14 +54,17 @@ func TestChannelPriorityRoutePermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodPost, "/priority/reorder", authz.ChannelWrite, controller.ReorderChannelPriority)
 }
 
-func TestChannelCapabilityRoutePermissions(t *testing.T) {
-	assertChannelRoutePermission(t, http.MethodGet, "/capabilities", authz.ChannelSensitiveWrite, controller.ListChannelCapabilities)
-	assertChannelRoutePermission(t, http.MethodPut, "/capabilities/settings", authz.ChannelSensitiveWrite, controller.SaveCapabilitySettings)
-	assertChannelRoutePermission(t, http.MethodPost, "/capabilities", authz.ChannelSensitiveWrite, controller.CreateChannelCapability)
-	assertChannelRoutePermission(t, http.MethodPut, "/capabilities/:id", authz.ChannelSensitiveWrite, controller.UpdateChannelCapability)
-	assertChannelRoutePermission(t, http.MethodPost, "/capabilities/:id/probe", authz.ChannelSensitiveWrite, controller.ProbeChannelCapability)
-	assertChannelRoutePermission(t, http.MethodPost, "/capabilities/:id/reset", authz.ChannelSensitiveWrite, controller.ResetChannelCapability)
-	assertChannelRoutePermission(t, http.MethodGet, "/capabilities/tools/:channel_id", authz.ChannelSensitiveWrite, controller.ListChannelToolStrategies)
-	assertChannelRoutePermission(t, http.MethodPost, "/capabilities/tools/:channel_id", authz.ChannelSensitiveWrite, controller.SetChannelToolStrategy)
-	assertChannelRoutePermission(t, http.MethodDelete, "/capabilities/:id", authz.ChannelSensitiveWrite, controller.DeleteChannelCapability)
+func TestChannelToolCompatibilityRoutePermissions(t *testing.T) {
+	assertChannelRoutePermission(t, http.MethodGet, "/tool-compatibility", authz.ChannelSensitiveWrite, controller.GetToolCompatibility)
+	assertChannelRoutePermission(t, http.MethodPut, "/tool-compatibility/settings", authz.ChannelSensitiveWrite, controller.SaveToolProbeSettings)
+	assertChannelRoutePermission(t, http.MethodGet, "/tool-compatibility/strategies/:channel_id", authz.ChannelSensitiveWrite, controller.ListChannelToolStrategies)
+	assertChannelRoutePermission(t, http.MethodPost, "/tool-compatibility/strategies/:channel_id", authz.ChannelSensitiveWrite, controller.SetChannelToolStrategy)
+}
+
+func TestRetiredContextProbeRoutesAreNotRegistered(t *testing.T) {
+	engine := gin.New()
+	registerChannelRoutes(engine.Group("/api"))
+	for _, route := range engine.Routes() {
+		assert.NotContains(t, route.Path, "/channel/capabilities")
+	}
 }

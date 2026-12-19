@@ -21,6 +21,9 @@ import (
 // An item added event must stay with the text it describes until its type is
 // known. Releasing a normal answer also releases its original event metadata.
 type responseTools struct {
+	// Only client-executed tools are constrained by a function declaration.
+	functionsOnly bool
+
 	policy    *toolcompat.Policy
 	body      *toolcompat.ResponseBody
 	held      []responseToolEvent
@@ -72,10 +75,17 @@ func newResponseTools(info *relaycommon.RelayInfo, resp *http.Response, stream b
 	if !ok {
 		body = toolcompat.LimitResponse(resp, stream)
 	}
+	// History-only turns may inherit client tools from the provider. An
+	// explicit function contract, including tool_choice=none, is authoritative.
+	functionsOnly := info.ToolCompatibility.Allowed != nil
+	if req, ok := info.Request.(*dto.OpenAIResponsesRequest); ok && req != nil && len(info.ToolCompatibility.Allowed) == 0 {
+		functionsOnly = functionsOnly && (gjson.GetBytes(req.Tools, "0").Exists() || toolcompat.NoDeclaredTools(req))
+	}
 	return &responseTools{
 		policy: info.ToolCompatibility, index: -1, body: body,
 		native: make(map[int]string), arguments: make(map[int]*responseCallArguments), ids: make(map[string]int), seen: make(map[string]bool),
-		plain: info.ToolCompatibility.NativeOnly || len(info.ToolCompatibility.Allowed) == 0 && !info.ToolCompatibility.Required,
+		plain:         info.ToolCompatibility.NativeOnly || len(info.ToolCompatibility.Allowed) == 0 && !info.ToolCompatibility.Required,
+		functionsOnly: functionsOnly,
 	}
 }
 
@@ -422,14 +432,25 @@ func (t *responseTools) dropTruncatedCalls(resp *dto.OpenAIResponsesResponse, da
 		clear(t.ids)
 		t.unnamed = 0
 	}
+	return t.filterSnapshotCalls(resp, data, prefix, false)
+}
+
+// A failed turn must never deliver client calls, even if an individual item
+// says it completed. Keep hosted tool results, usage and provider extensions.
+func (t *responseTools) filterSnapshotCalls(resp *dto.OpenAIResponsesResponse, data, prefix string, failed bool) (string, error) {
+	if resp == nil || len(resp.Output) == 0 {
+		return data, nil
+	}
 	kept := resp.Output[:0]
-	for _, item := range resp.Output {
-		if item.Type == dto.BuildInCallFunctionCall && item.Status != "completed" {
-			if item.Name != "" {
+	removed := make([]bool, len(resp.Output))
+	for i, item := range resp.Output {
+		if failed && responsesClientCall(item.Type) || item.Type == dto.BuildInCallFunctionCall && item.Status != "completed" {
+			if !failed && item.Name != "" {
 				if err := t.policy.CheckNative(item.Name, 1); err != nil {
 					return "", err
 				}
 			}
+			removed[i] = true
 			continue
 		}
 		kept = append(kept, item)
@@ -442,12 +463,15 @@ func (t *responseTools) dropTruncatedCalls(resp *dto.OpenAIResponsesResponse, da
 		return "", nil
 	}
 	output := make([]string, 0, len(kept))
-	gjson.Get(data, prefix+"output").ForEach(func(_, item gjson.Result) bool {
-		if item.Get("type").Str != dto.BuildInCallFunctionCall || item.Get("status").Str == "completed" {
+	items := gjson.Get(data, prefix+"output").Array()
+	if len(items) != len(removed) {
+		return "", errToolResponseInvalid
+	}
+	for i, item := range items {
+		if !removed[i] {
 			output = append(output, item.Raw)
 		}
-		return true
-	})
+	}
 	return sjson.SetRaw(data, prefix+"output", "["+strings.Join(output, ",")+"]")
 }
 
@@ -458,6 +482,9 @@ func (t *responseTools) checkNativeSnapshot(resp *dto.OpenAIResponsesResponse, t
 		for i := range resp.Output {
 			item := &resp.Output[i]
 			if item.Type != dto.BuildInCallFunctionCall {
+				if t.functionsOnly && responsesClientCall(item.Type) {
+					return t.policy.InvalidCall()
+				}
 				continue
 			}
 			if err := t.observeCall(&i, item.ID, item.CallId, item.Name, "", item.ArgumentsString(), terminal); err != nil {
@@ -700,6 +727,21 @@ func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error
 }
 
 func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal, failed bool) ([]responseToolEvent, error) {
+	item := frame.event.Item
+	if t.functionsOnly && !failed {
+		kind := frame.event.Type
+		if kind == "response.custom_tool_call_input.delta" || kind == "response.custom_tool_call_input.done" {
+			return nil, t.policy.InvalidCall()
+		}
+		// Only output_item events pass the item through observeCall. A call
+		// attached to an unrelated event would otherwise skip validation.
+		if item != nil && responsesClientCall(item.Type) {
+			itemEvent := kind == dto.ResponsesOutputTypeItemAdded || kind == dto.ResponsesOutputTypeItemDone
+			if item.Type != dto.BuildInCallFunctionCall || !itemEvent || completed || otherTerminal {
+				return nil, t.policy.InvalidCall()
+			}
+		}
+	}
 	if completed || otherTerminal {
 		var err error
 		frame.data, err = t.dropTruncatedCalls(frame.event.Response, frame.data, "response.")
@@ -716,7 +758,19 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 		resp.Instructions = t.policy.OriginalInstructions
 	}
 	heldCalls := len(t.native) > 0
-	if completed {
+	if failed {
+		frame.data, err = t.filterSnapshotCalls(frame.event.Response, frame.data, "response.", true)
+		if err != nil {
+			return nil, err
+		}
+		if item != nil && responsesClientCall(item.Type) {
+			frame.event.Item = nil
+			frame.data, err = sjson.Delete(frame.data, "item")
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else if completed {
 		if err := t.complete(frame.event.Response, true); err != nil {
 			return nil, err
 		}
@@ -724,23 +778,9 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 			t.held = nil
 			return t.callEvents(frame)
 		}
-	} else if err := t.checkNativeSnapshot(frame.event.Response, otherTerminal || failed); err != nil {
-		if !failed {
-			return nil, err
-		}
-		// Keep the original upstream failure and usage, without exposing
-		// unvalidated calls from a failed snapshot or pending name fragments.
-		if heldCalls {
-			t.held = nil
-		}
-		if resp := frame.event.Response; resp != nil && len(resp.Output) > 0 {
-			resp.Output = nil
-			frame.data, err = sjson.SetRaw(data, "response.output", "[]")
-			if err != nil {
-				return nil, err
-			}
-		}
-	} else if !failed && !otherTerminal {
+	} else if err := t.checkNativeSnapshot(frame.event.Response, otherTerminal); err != nil {
+		return nil, err
+	} else if !otherTerminal {
 		message, err := t.observe(&frame.event)
 		if err != nil {
 			return nil, err

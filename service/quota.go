@@ -276,9 +276,6 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 	if !beginResponseSettlement(ctx, relayInfo) {
 		return
 	}
-	if relayInfo.CapabilityInput != nil {
-		captureCapabilityUsage(ctx, relayInfo, usage)
-	}
 
 	var tieredUsedVars map[string]bool
 	if snap := relayInfo.TieredBillingSnapshot; snap != nil {

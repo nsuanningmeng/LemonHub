@@ -41,7 +41,6 @@ import (
 )
 
 type testResult struct {
-	protocol    *service.CapabilityProtocolEvent
 	context     *gin.Context
 	localErr    error
 	newAPIError *types.NewAPIError
@@ -51,10 +50,9 @@ type testResult struct {
 	perfModel string
 	perfGroup string
 	// Only the probed model has measured throughput and first-response timing.
-	perfSample         perfmetrics.Sample
-	toolCheckOverhead  time.Duration
-	toolCheckAttempted bool
-	toolCheckUsed      bool
+	perfSample        perfmetrics.Sample
+	toolCheckOverhead time.Duration
+	toolCheckUsed     bool
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -105,7 +103,6 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 			if perfInfo.ChannelMeta != nil {
 				tr.toolCheckOverhead = perfInfo.ToolCheckOverhead
 				tr.toolCheckUsed = perfInfo.ToolCheckUsed
-				tr.toolCheckAttempted = perfInfo.ToolCheckAttempted
 			}
 		}
 	}()
@@ -142,46 +139,11 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 		}
 	}
 
-	if strings.TrimSpace(endpointType) == "" && probeIdentity == nil && !channel.ChannelInfo.IsMultiKey {
-		if snapshot := capabilityRuntime.snapshot.Load(); snapshot != nil {
-			event := snapshot.healthRoutes[capabilityHealthRoute{channel.Id, testModel, isStream}]
-			if event.At > 0 {
-				owner := snapshot.protocolOwners[capabilityRoute{channel: channel.Id, model: testModel}]
-				if owner != nil && owner.RouteHash == service.CapabilityRouteHash(channel, testModel) {
-					// Health checks call the adaptor directly and skip the relay's
-					// Chat/Claude-to-Responses conversion. Use the proven wire here.
-					ingress := event.Ingress
-					if event.UpstreamProtocol == "responses" && (ingress == "chat" || ingress == "claude") &&
-						!channel.GetSetting().PassThroughBodyEnabled && !model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
-						service.ShouldChatCompletionsUseResponsesGlobal(channel.Id, channel.Type, testModel) {
-						ingress = "responses"
-					}
-					switch ingress {
-					case "chat":
-						endpointType = string(constant.EndpointTypeOpenAI)
-					case "responses":
-						endpointType = string(constant.EndpointTypeOpenAIResponse)
-					case "claude":
-						endpointType = string(constant.EndpointTypeAnthropic)
-					case "gemini":
-						endpointType = string(constant.EndpointTypeGemini)
-					}
-				}
-			}
-		}
-	}
 	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
 
 	requestPath := "/v1/chat/completions"
 
-	// 如果指定了端点类型，使用指定的端点类型
-	if endpointType != "" {
-		if endpointInfo, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType)); ok {
-			requestPath = endpointInfo.Path
-		}
-	} else {
-		// 如果没有指定端点类型，使用原有的自动检测逻辑
-
+	if endpointType == "" {
 		if strings.Contains(strings.ToLower(testModel), "rerank") {
 			requestPath = "/v1/rerank"
 		} else if strings.Contains(strings.ToLower(testModel), "embedding") ||
@@ -197,6 +159,18 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 			requestPath = "/v1/images/generations"
 		}
 
+		// Health checks call the adaptor directly. Match the relay's static
+		// Chat to Responses policy using the client-facing model before mapping.
+		if requestPath == "/v1/chat/completions" && !model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+			service.ShouldChatCompletionsUseResponsesGlobal(channel.Id, channel.Type, testModel) &&
+			!channel.GetSetting().PassThroughBodyEnabled {
+			endpointType = string(constant.EndpointTypeOpenAIResponse)
+		}
+	}
+	if endpointType != "" {
+		if endpointInfo, ok := common.GetDefaultEndpointInfo(constant.EndpointType(endpointType)); ok {
+			requestPath = endpointInfo.Path
+		}
 	}
 	// Gemini 原生流式通过 URL action（:streamGenerateContent）表达而非请求体字段，
 	// GeminiChatRequest.IsStream 依据请求 URL 判定，合成请求路径需与生产入口保持一致
@@ -299,7 +273,6 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 	}
 
 	info.IsChannelTest = true
-	ingress := capabilityProtocol(info)
 	info.InitChannelMeta(c)
 
 	// Expose the relay info so the deferred read can report the resolved
@@ -490,7 +463,7 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 
 	// The channel snapshot already contains the next opportunity. Ordinary
 	// checks bypass body inspection, strategy lookups and probe admission.
-	if info.ChannelSetting.ToolCallCompatibilityEnabled && probeIdentity == nil && ctx.Value(capabilityHealthPermission{}) != false &&
+	if info.ChannelSetting.ToolCallCompatibilityEnabled && probeIdentity == nil && ctx.Value(toolCheckPermission{}) != false &&
 		channel.Status == common.ChannelStatusEnabled && channel.ResponseTime < 8000 && channel.NextToolCheckAt <= time.Now().Unix() &&
 		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
@@ -599,7 +572,6 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 		localErr:    nil,
 		newAPIError: nil,
 		perfSample:  perfSample,
-		protocol:    successfulCapabilityProtocol(c, info, ingress, "health_check"),
 	}
 }
 
@@ -953,16 +925,14 @@ func TestChannel(c *gin.Context) {
 		requestCtx = c.Request.Context()
 	}
 	allowed := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
-	requestCtx = context.WithValue(requestCtx, capabilityHealthPermission{}, allowed)
+	requestCtx = context.WithValue(requestCtx, toolCheckPermission{}, allowed)
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
-	var eligibleForProbe bool
 	milliseconds := (time.Since(tik) - result.toolCheckOverhead).Milliseconds()
 	if channel.Status == common.ChannelStatusEnabled && requestCtx.Err() == nil && (result.localErr == nil || result.newAPIError != nil) {
 		currentChannel, err := model.GetChannelById(channel.Id, false)
 		if err != nil {
 			common.SysError(fmt.Sprintf("failed to refresh channel #%d for test metrics: %v", channel.Id, err))
 		} else {
-			eligibleForProbe = currentChannel.Status == common.ChannelStatusEnabled
 			for _, sample := range buildChannelTestPerfSamples(currentChannel, result, milliseconds, result.newAPIError) {
 				perfmetrics.Record(sample)
 			}
@@ -996,9 +966,6 @@ func TestChannel(c *gin.Context) {
 		"message": "",
 		"time":    consumedTime,
 	})
-	if eligibleForProbe && allowed {
-		offerSuccessfulChannelCheck(requestCtx, channel, result)
-	}
 }
 
 // channelTestSummary records the outcome of one channel test cycle so the
@@ -1147,9 +1114,6 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 	}
 
 	channel.UpdateResponseTime(milliseconds)
-	if isChannelEnabled && currentChannel.Status == common.ChannelStatusEnabled && result.localErr == nil && newAPIError == nil && ctx.Value(capabilityHealthPermission{}) == true {
-		offerSuccessfulChannelCheck(ctx, channel, result)
-	}
 	return summary
 }
 
@@ -1364,9 +1328,9 @@ func selectChannelsForAutomaticTest(channels []*model.Channel, mode string) []*m
 // rejected so the caller does not mistake a scheduled run for this manual one.
 func TestAllChannels(c *gin.Context) {
 	task, created, err := service.EnqueueSystemTask(model.SystemTaskTypeChannelTest, channelTestTaskPayload{
-		Mode:                 operation_setting.ChannelTestModeScheduledAll,
-		Notify:               true,
-		AllowCapabilityProbe: authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite),
+		Mode:           operation_setting.ChannelTestModeScheduledAll,
+		Notify:         true,
+		AllowToolProbe: authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite),
 	})
 	if err != nil {
 		common.ApiError(c, err)

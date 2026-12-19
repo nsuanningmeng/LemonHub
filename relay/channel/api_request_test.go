@@ -1,12 +1,17 @@
 package channel
 
 import (
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -178,4 +183,51 @@ func TestProcessHeaderOverride_PassHeadersTemplateSetsRuntimeHeaders(t *testing.
 	require.Equal(t, "Codex CLI", upstreamReq.Header.Get("Originator"))
 	require.Equal(t, "sess-123", upstreamReq.Header.Get("Session_id"))
 	require.Empty(t, upstreamReq.Header.Get("X-Codex-Beta-Features"))
+}
+
+func TestDoApiRequestForwardsConfiguredHeaders(t *testing.T) {
+	service.InitHttpClient()
+	const path = "/v1/chat/completions"
+	for _, tc := range []struct {
+		name             string
+		headers, runtime map[string]any
+		route            string
+		health           bool
+	}{
+		{name: "static", headers: map[string]any{"X-Route": "{api_key}"}, route: "configured"},
+		{name: "changed runtime", headers: map[string]any{"X-Route": "fixed"}, runtime: map[string]any{"x-route": "runtime"}, route: "runtime"},
+		{name: "client header", headers: map[string]any{"X-Route": " {client_header:X-Route} "}, route: "external"},
+		{name: "pass all", headers: map[string]any{"*": true}, route: "external"},
+		{name: "regular expression", headers: map[string]any{"regex:(?i)^x-route$": true}, route: "external"},
+		{name: "health ignores client header", headers: map[string]any{"*": true}, health: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				assert.Equal(t, tc.route, r.Header.Get("X-Route"))
+				assert.Equal(t, path, r.URL.RequestURI())
+				_, _ = io.WriteString(w, "reply")
+			}))
+			defer server.Close()
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, path, nil)
+			c.Request.Header.Set("X-Route", "external")
+
+			info := &relaycommon.RelayInfo{
+				IsChannelTest:             tc.health,
+				RuntimeHeadersOverride:    tc.runtime,
+				UseRuntimeHeadersOverride: tc.runtime != nil,
+				ChannelMeta:               &relaycommon.ChannelMeta{ApiKey: "configured", HeadersOverride: tc.headers},
+			}
+			target := server.URL + path
+			resp, err := DoApiRequest(contextHTTPAdaptor{target: target}, c, info, strings.NewReader("{}"))
+			require.NoError(t, err)
+			raw, err := io.ReadAll(resp.Body)
+			require.NoError(t, resp.Body.Close())
+			require.NoError(t, err)
+			assert.Equal(t, "reply", string(raw))
+			assert.EqualValues(t, 1, calls.Load())
+		})
+	}
 }

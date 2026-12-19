@@ -62,9 +62,11 @@ func SetChannelToolStrategy(ctx context.Context, channelID int, edit ToolStrateg
 		}
 		if (edit.ExpectedStrategy != nil && *edit.ExpectedStrategy != row.Strategy) ||
 			(edit.ExpectedLocked != nil && *edit.ExpectedLocked != row.Locked) {
-			return ErrCapabilityChanged
+			return ErrToolProbeChanged
 		}
-		updates := map[string]any{"probe_id": "", "refresh_after": 0, "recheck_after": 0}
+		// Fence current probe owners without waiving the interval between
+		// recovery checks when the administrator resumes automatic learning.
+		updates := map[string]any{"probe_id": "", "refresh_after": 0}
 		switch edit.Strategy {
 		case "reset":
 			return tx.Delete(&row).Error
@@ -114,11 +116,15 @@ func RecordToolObservation(ctx context.Context, target ToolCompatibility, expect
 		if expected == "" || expected == "unknown" {
 			expected = "native"
 		}
-		if current.Locked || current.ExpiresAt > now && current.Strategy != "" && current.Strategy != "unknown" && current.Strategy != expected {
+		retained := current.retainsDowngrade(now)
+		if current.Locked || (current.ExpiresAt > now || retained) && current.Strategy != "" && current.Strategy != "unknown" && current.Strategy != expected {
 			return nil
 		}
 		updates := map[string]any{"channel_id": target.ChannelID, "key_fingerprint": target.KeyFingerprint, "upstream_model": target.UpstreamModel, "upstream_protocol": target.UpstreamProtocol, "stream": target.Stream, "context_floor": target.ContextFloor, "observed_at": now}
-		if current.ExpiresAt <= now || current.Strategy == "unknown" || current.Strategy == "" {
+		if current.ExpiresAt <= now && !retained && current.DegradedAt > 0 {
+			updates["degraded_at"], updates["recoveries"] = 0, 0
+		}
+		if current.ExpiresAt <= now && !retained || current.Strategy == "unknown" || current.Strategy == "" {
 			// A cold automatic challenge cannot verify mandatory calls. Fence
 			// its owner immediately on clear evidence to avoid spending another
 			// challenge and losing the trial to an inconclusive result.

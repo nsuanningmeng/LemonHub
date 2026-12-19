@@ -180,7 +180,11 @@ func TestGeminiCallsWaitForValidatedStreamEnd(t *testing.T) {
 	const duplicate = `{"candidates":[{"content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{},"id":"first"}}]},"finishReason":"STOP"}]}`
 	for _, format := range []types.RelayFormat{types.RelayFormatGemini, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatClaude} {
 		t.Run(string(format), func(t *testing.T) {
-			for _, data := range [][]string{{call}, {call, duplicate}, {call, stop, `{"error":{"code":502}}`}, {call, strings.Replace(stop, "STOP", "SAFETY", 1)}} {
+			safety := strings.Replace(stop, "STOP", "SAFETY", 1)
+			for _, data := range [][]string{
+				{call}, {call, duplicate}, {call, stop, `{"error":{"code":502}}`}, {call, safety},
+				{call, stop, safety}, {call, stop, `{"promptFeedback":{"blockReason":"SAFETY"}}`},
+			} {
 				policy := &toolcompat.Policy{Allowed: map[string]bool{"lookup": true}, Parallel: true, NativeOnly: true}
 				body, usage, apiErr := geminiToolReply(t, format, policy, true, data...)
 				require.NotNil(t, apiErr)

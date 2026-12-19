@@ -65,8 +65,6 @@ type Channel struct {
 
 	// cache info
 	Keys []string `json:"-" gorm:"-"`
-	// Only a detached capability alternative refers back to its live cursor.
-	capabilitySource *Channel
 }
 
 type ChannelInfo struct {
@@ -246,9 +244,6 @@ func (channel *Channel) AutoDisabledKeyProbeIdentities() []string {
 }
 
 func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
-	if channel.capabilitySource != nil {
-		return channel.selectCapabilityKey()
-	}
 	// If not in multi-key mode, return the original key string directly.
 	if !channel.ChannelInfo.IsMultiKey {
 		return channel.Key, 0, nil
@@ -264,14 +259,8 @@ func (channel *Channel) GetNextEnabledKey() (string, int, *types.NewAPIError) {
 	lock := GetChannelPollingLock(channel.Id)
 	lock.Lock()
 	defer lock.Unlock()
-	return channel.nextEnabledKeyLocked(keys, nil)
-}
 
-func (channel *Channel) nextEnabledKeyLocked(keys []string, channelInfo *ChannelInfo) (string, int, *types.NewAPIError) {
 	statusList := channel.ChannelInfo.MultiKeyStatusList
-	if channelInfo != nil {
-		statusList = channelInfo.MultiKeyStatusList
-	}
 	// helper to get key status, default to enabled when missing
 	getStatus := func(idx int) int {
 		if statusList == nil {
@@ -303,14 +292,9 @@ func (channel *Channel) nextEnabledKeyLocked(keys []string, channelInfo *Channel
 		selectedIdx := enabledIdx[rand.Intn(len(enabledIdx))]
 		return keys[selectedIdx], selectedIdx, nil
 	case constant.MultiKeyModePolling:
-		// Use channel-specific lock to ensure thread-safe polling
-
-		if channelInfo == nil {
-			var err error
-			channelInfo, err = CacheGetChannelInfo(channel.Id)
-			if err != nil {
-				return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
-			}
+		channelInfo, err := CacheGetChannelInfo(channel.Id)
+		if err != nil {
+			return "", 0, types.NewError(err, types.ErrorCodeGetChannelFailed, types.ErrOptionWithSkipRetry())
 		}
 		defer func() {
 			if common.DebugEnabled {

@@ -38,7 +38,7 @@ import { Route as RankingsIndexRouteImport } from './routes/rankings/index'
 import { Route as SetupIndexRouteImport } from './routes/setup/index'
 import { Route as authUserResetRouteImport } from './routes/(auth)/user/reset'
 import { Route as AuthenticatedChannelsIndexRouteImport } from './routes/_authenticated/channels/index'
-import { Route as AuthenticatedChannelsCapabilitiesRouteImport } from './routes/_authenticated/channels/capabilities'
+import { Route as AuthenticatedChannelsToolCompatibilityRouteImport } from './routes/_authenticated/channels/tool-compatibility'
 import { Route as AuthenticatedChatChatIdRouteImport } from './routes/_authenticated/chat/$chatId'
 import { Route as AuthenticatedConsoleTicketsRouteImport } from './routes/_authenticated/console/tickets'
 import { Route as AuthenticatedConsoleTicketsAdminRouteImport } from './routes/_authenticated/console/tickets-admin'
@@ -225,10 +225,10 @@ const AuthenticatedChannelsIndexRoute =
     path: '/channels/',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
-const AuthenticatedChannelsCapabilitiesRoute =
-  AuthenticatedChannelsCapabilitiesRouteImport.update({
-    id: '/channels/capabilities',
-    path: '/channels/capabilities',
+const AuthenticatedChannelsToolCompatibilityRoute =
+  AuthenticatedChannelsToolCompatibilityRouteImport.update({
+    id: '/channels/tool-compatibility',
+    path: '/channels/tool-compatibility',
     getParentRoute: () => AuthenticatedRouteRoute,
   } as any)
 const AuthenticatedChatChatIdRoute = AuthenticatedChatChatIdRouteImport.update({
@@ -495,7 +495,7 @@ export interface FileRoutesByFullPath {
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
   '/user/reset': typeof authUserResetRoute
-  '/channels/capabilities': typeof AuthenticatedChannelsCapabilitiesRoute
+  '/channels/tool-compatibility': typeof AuthenticatedChannelsToolCompatibilityRoute
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/console/tickets': typeof AuthenticatedConsoleTicketsRoute
   '/console/tickets-admin': typeof AuthenticatedConsoleTicketsAdminRoute
@@ -564,7 +564,7 @@ export interface FileRoutesByTo {
   '/rankings': typeof RankingsIndexRoute
   '/setup': typeof SetupIndexRoute
   '/user/reset': typeof authUserResetRoute
-  '/channels/capabilities': typeof AuthenticatedChannelsCapabilitiesRoute
+  '/channels/tool-compatibility': typeof AuthenticatedChannelsToolCompatibilityRoute
   '/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/console/tickets': typeof AuthenticatedConsoleTicketsRoute
   '/console/tickets-admin': typeof AuthenticatedConsoleTicketsAdminRoute
@@ -637,7 +637,7 @@ export interface FileRoutesById {
   '/rankings/': typeof RankingsIndexRoute
   '/setup/': typeof SetupIndexRoute
   '/(auth)/user/reset': typeof authUserResetRoute
-  '/_authenticated/channels/capabilities': typeof AuthenticatedChannelsCapabilitiesRoute
+  '/_authenticated/channels/tool-compatibility': typeof AuthenticatedChannelsToolCompatibilityRoute
   '/_authenticated/chat/$chatId': typeof AuthenticatedChatChatIdRoute
   '/_authenticated/console/tickets': typeof AuthenticatedConsoleTicketsRoute
   '/_authenticated/console/tickets-admin': typeof AuthenticatedConsoleTicketsAdminRoute
@@ -709,7 +709,7 @@ export interface FileRouteTypes {
     | '/rankings/'
     | '/setup/'
     | '/user/reset'
-    | '/channels/capabilities'
+    | '/channels/tool-compatibility'
     | '/chat/$chatId'
     | '/console/tickets'
     | '/console/tickets-admin'
@@ -778,7 +778,7 @@ export interface FileRouteTypes {
     | '/rankings'
     | '/setup'
     | '/user/reset'
-    | '/channels/capabilities'
+    | '/channels/tool-compatibility'
     | '/chat/$chatId'
     | '/console/tickets'
     | '/console/tickets-admin'
@@ -850,7 +850,7 @@ export interface FileRouteTypes {
     | '/rankings/'
     | '/setup/'
     | '/(auth)/user/reset'
-    | '/_authenticated/channels/capabilities'
+    | '/_authenticated/channels/tool-compatibility'
     | '/_authenticated/chat/$chatId'
     | '/_authenticated/console/tickets'
     | '/_authenticated/console/tickets-admin'
@@ -1121,11 +1121,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AuthenticatedChannelsIndexRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
-    '/_authenticated/channels/capabilities': {
-      id: '/_authenticated/channels/capabilities'
-      path: '/channels/capabilities'
-      fullPath: '/channels/capabilities'
-      preLoaderRoute: typeof AuthenticatedChannelsCapabilitiesRouteImport
+    '/_authenticated/channels/tool-compatibility': {
+      id: '/_authenticated/channels/tool-compatibility'
+      path: '/channels/tool-compatibility'
+      fullPath: '/channels/tool-compatibility'
+      preLoaderRoute: typeof AuthenticatedChannelsToolCompatibilityRouteImport
       parentRoute: typeof AuthenticatedRouteRoute
     }
     '/_authenticated/chat/$chatId': {
@@ -1497,7 +1497,7 @@ const AuthenticatedSystemSettingsRouteRouteWithChildren =
 interface AuthenticatedRouteRouteChildren {
   AuthenticatedSystemSettingsRouteRoute: typeof AuthenticatedSystemSettingsRouteRouteWithChildren
   AuthenticatedChat2linkRoute: typeof AuthenticatedChat2linkRoute
-  AuthenticatedChannelsCapabilitiesRoute: typeof AuthenticatedChannelsCapabilitiesRoute
+  AuthenticatedChannelsToolCompatibilityRoute: typeof AuthenticatedChannelsToolCompatibilityRoute
   AuthenticatedChatChatIdRoute: typeof AuthenticatedChatChatIdRoute
   AuthenticatedConsoleTicketsRoute: typeof AuthenticatedConsoleTicketsRoute
   AuthenticatedConsoleTicketsAdminRoute: typeof AuthenticatedConsoleTicketsAdminRoute
@@ -1529,8 +1529,8 @@ const AuthenticatedRouteRouteChildren: AuthenticatedRouteRouteChildren = {
   AuthenticatedSystemSettingsRouteRoute:
     AuthenticatedSystemSettingsRouteRouteWithChildren,
   AuthenticatedChat2linkRoute: AuthenticatedChat2linkRoute,
-  AuthenticatedChannelsCapabilitiesRoute:
-    AuthenticatedChannelsCapabilitiesRoute,
+  AuthenticatedChannelsToolCompatibilityRoute:
+    AuthenticatedChannelsToolCompatibilityRoute,
   AuthenticatedChatChatIdRoute: AuthenticatedChatChatIdRoute,
   AuthenticatedConsoleTicketsRoute: AuthenticatedConsoleTicketsRoute,
   AuthenticatedConsoleTicketsAdminRoute: AuthenticatedConsoleTicketsAdminRoute,

@@ -805,9 +805,6 @@ func AddChannel(c *gin.Context) {
 	results := make([]gin.H, 0, len(inputIndices))
 	for i, channel := range channels {
 		ids[i] = channel.Id
-		if channel.Type == constant.ChannelTypeGemini {
-			notifyGeminiChannel(channel.Id, nil)
-		}
 		for _, inputIndex := range channelInputIndices[i] {
 			results = append(results, gin.H{"input_index": inputIndex, "channel_id": channel.Id})
 		}
@@ -1088,11 +1085,11 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	canViewSecrets := riskAdminAllowed(c, authz.ChannelSecretView)
+	sameType := channel.Type == 0 || channel.Type == originChannel.Type
 	// A legacy Gemini channel can expose a virtual default alongside redacted
 	// fields. Treat an exact echo of that view as omitted, so a routine edit
 	// neither requires sensitive access nor writes stale settings.
-	if channel.Setting != nil && originChannel.Type == constant.ChannelTypeGemini &&
-		(channel.Type == 0 || channel.Type == originChannel.Type) &&
+	if channel.Setting != nil && sameType && originChannel.Type == constant.ChannelTypeGemini &&
 		!riskAdminAllowed(c, authz.ChannelSensitiveWrite) &&
 		equalStringPtr(channel.Setting, channelForResponse(originChannel, canViewSecrets).Setting) {
 		channel.Setting = nil
@@ -1122,11 +1119,11 @@ func UpdateChannel(c *gin.Context) {
 	}
 
 	originSettings := originChannel.GetSetting()
-	// Older clients replace the setting object without the new switch. An
-	// omitted field must not turn a deliberately disabled Gemini channel on.
-	if channel.Setting != nil && originChannel.Type == constant.ChannelTypeGemini &&
-		(channel.Type == 0 || channel.Type == originChannel.Type) && !originSettings.ToolCallCompatibilityEnabled {
-		channel.Setting = settingWithToolCompatibilityDefault(channel.Setting, false)
+	// Older clients replace the setting object without the tool switch.
+	// Preserve a Gemini opt-out or another provider's opt-in on the same type.
+	defaultToolCompatibility := originChannel.Type == constant.ChannelTypeGemini
+	if channel.Setting != nil && sameType && originSettings.ToolCallCompatibilityEnabled != defaultToolCompatibility {
+		channel.Setting = settingWithToolCompatibilityDefault(channel.Setting, originSettings.ToolCallCompatibilityEnabled)
 	}
 
 	// 使用统一的校验函数
@@ -1259,9 +1256,6 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	model.InitChannelCache()
-	if channel.Type == constant.ChannelTypeGemini || originChannel.Type == constant.ChannelTypeGemini {
-		notifyGeminiChannel(channel.Id, nil)
-	}
 	if proxyChanged {
 		service.InvalidateProxyClient(originProxy)
 	}
@@ -1675,9 +1669,6 @@ func CopyChannel(c *gin.Context) {
 	}
 	clone = copies[0]
 	model.InitChannelCache()
-	if clone.Type == constant.ChannelTypeGemini {
-		notifyGeminiChannel(clone.Id, nil)
-	}
 	recordManageAudit(c, "channel.copy", map[string]interface{}{
 		"sourceId":             id,
 		"content_risk_enabled": clone.ContentRiskEnabled,

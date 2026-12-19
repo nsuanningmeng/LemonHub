@@ -313,3 +313,52 @@ func TestToolCompatibilityRecoveryRequiresSeparatedSuccesses(t *testing.T) {
 		assert.Equal(t, 2, probes)
 	})
 }
+
+func TestToolCompatibilityMissedRecheckWithoutDetector(t *testing.T) {
+	key := toolCompatibilityKey(t)
+	now := time.Now().Unix()
+	require.NoError(t, model.DB.Create(&[]model.ToolCompatibility{
+		{CacheKey: key, ChannelID: 355, Strategy: "prompt", ExpiresAt: now - 60, DegradedAt: now - 8*86400, Recoveries: 1},
+		{CacheKey: key + "-long", ChannelID: 355, Strategy: "prompt", ExpiresAt: now - 60, DegradedAt: now - 8*86400, ContextFloor: 8192},
+		{CacheKey: key + "-retired", ChannelID: 355, Strategy: "repair", ExpiresAt: now - 31*86400, DegradedAt: now - 38*86400},
+	}).Error)
+	// History and long-context requests can look up a base route without
+	// preparing any detector. An overdue recheck must still honor the downgrade.
+	got, hit, err := CachedToolStrategy(t.Context(), key, 1024, nil)
+	require.NoError(t, err)
+	assert.True(t, hit)
+	assert.Equal(t, ToolPrompt, got)
+	row, err := model.GetToolCompatibility(t.Context(), key)
+	require.NoError(t, err)
+	assert.Greater(t, row.ExpiresAt, now)
+	assert.Equal(t, 1, row.Recoveries)
+	for _, expired := range []string{key + "-long", key + "-retired"} {
+		_, hit, err := CachedToolStrategy(t.Context(), expired, 1024, nil)
+		require.NoError(t, err)
+		assert.False(t, hit)
+	}
+}
+
+func TestToolCompatibilityNativeOverrideDoesNotContinuouslyProbe(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := toolCompatibilityKey(t)
+		now := time.Now().Unix()
+		require.NoError(t, model.DB.Create(&model.ToolCompatibility{
+			CacheKey: key, ChannelID: 355, Strategy: "repair", ExpiresAt: now + 7*86400, DegradedAt: now - 2*86400,
+		}).Error)
+		for _, strategy := range []string{"native", "auto"} {
+			require.NoError(t, model.SetChannelToolStrategy(t.Context(), 355, model.ToolStrategyEdit{CacheKey: key, Strategy: strategy}))
+		}
+		var probes int
+		for range 2 {
+			got, hit, err := CachedToolStrategy(t.Context(), key, 1024, func() func(context.Context) ToolStrategy {
+				return func(context.Context) ToolStrategy { probes++; return ToolNative }
+			})
+			require.NoError(t, err)
+			require.True(t, hit)
+			require.Equal(t, ToolNative, got)
+			synctest.Wait()
+		}
+		assert.Zero(t, probes, "the native override is already active and does not need recovery checks")
+	})
+}

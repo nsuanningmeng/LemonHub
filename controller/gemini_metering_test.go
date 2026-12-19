@@ -3,6 +3,7 @@ package controller
 import (
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"sync/atomic"
 	"testing"
 
@@ -26,7 +27,8 @@ func TestGeminiOutputOverrunIsAuditedWithoutChangingFlatRate(t *testing.T) {
 	require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o":0.09}`))
 
 	var requests atomic.Int32
-	f := setupCapabilityFixture(t, func(w http.ResponseWriter, r *http.Request) {
+	db, caller, key, _ := mediaConversionBillingFixture(t)
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		assert.Contains(t, r.URL.Path, "/models/gemini-4-carbon:streamGenerateContent")
 		body, err := io.ReadAll(r.Body)
@@ -38,16 +40,17 @@ func TestGeminiOutputOverrunIsAuditedWithoutChangingFlatRate(t *testing.T) {
 data: {"candidates":[{"content":{"parts":[{"text":"S=? H=? M=? T=ABCDEF12"}]},"finishReason":"STOP"}],"usageMetadata":{"candidatesTokenCount":652,"thoughtsTokenCount":632,"totalTokenCount":45454}}
 
 `)
-	})
-	f.user.Quota, f.token.RemainQuota = 100000, 100000
-	f.channel.Type = constant.ChannelTypeGemini
-	f.channel.ModelMapping = common.GetPointer(`{"gpt-4o":"gemini-4-carbon"}`)
-	require.NoError(t, model.DB.Save(&f.channel).Error)
-	require.NoError(t, model.DB.Save(&f.user).Error)
-	require.NoError(t, model.DB.Save(&f.token).Error)
+	}))
+	t.Cleanup(upstream.Close)
+	route := lifecycleHostChannel(t, db, upstream.URL, constant.ChannelTypeGemini)
+	caller.Quota, key.RemainQuota = 100000, 100000
+	route.ModelMapping = common.GetPointer(`{"gpt-4o":"gemini-4-carbon"}`)
+	require.NoError(t, model.DB.Save(&route).Error)
+	require.NoError(t, model.DB.Save(&caller).Error)
+	require.NoError(t, model.DB.Save(&key).Error)
 
 	body := `{"model":"gpt-4o","messages":[{"role":"user","content":"question"}],"stream":true,"stream_options":{"include_usage":true},"max_tokens":768}`
-	rec, _ := runProtocolConversionRelay(t, f.user, f.token, f.channel, "/v1/chat/completions", body, types.RelayFormatOpenAI)
+	rec, _ := runProtocolConversionRelay(t, caller, key, route, "/v1/chat/completions", body, types.RelayFormatOpenAI)
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.EqualValues(t, 1, requests.Load())
 	assert.Contains(t, rec.Body.String(), `"completion_tokens":1284`)
@@ -63,7 +66,7 @@ data: {"candidates":[{"content":{"parts":[{"text":"S=? H=? M=? T=ABCDEF12"}]},"f
 	assert.True(t, gjson.Get(logs[0].Other, "admin_info.output_limit_exceeded").Bool())
 	assert.JSONEq(t, `{"limit":768,"prompt":44170,"tool_prompt":0,"candidates":652,"thoughts":632,"total":45454,"completion":1284,"thoughts_in_candidates":false}`, gjson.Get(logs[0].Other, "admin_info.gemini_output_tokens").Raw)
 	assert.NotContains(t, logs[0].Other, "PRIVATE_THOUGHT")
-	userLogs, _, err := model.GetUserLogs(f.user.Id, model.LogTypeConsume, 0, 0, "", "", 0, 10, "", "", "")
+	userLogs, _, err := model.GetUserLogs(caller.Id, model.LogTypeConsume, 0, 0, "", "", 0, 10, "", "", "")
 	require.NoError(t, err)
 	require.Len(t, userLogs, 1)
 	assert.NotContains(t, userLogs[0].Other, "gemini_output_tokens")
@@ -72,11 +75,11 @@ data: {"candidates":[{"content":{"parts":[{"text":"S=? H=? M=? T=ABCDEF12"}]},"f
 	var user model.User
 	var token model.Token
 	var channel model.Channel
-	require.NoError(t, model.DB.First(&user, f.user.Id).Error)
-	require.NoError(t, model.DB.First(&token, f.token.Id).Error)
-	require.NoError(t, model.DB.First(&channel, f.channel.Id).Error)
-	assert.Equal(t, f.user.Quota-45000, user.Quota)
-	assert.Equal(t, f.token.RemainQuota-45000, token.RemainQuota)
+	require.NoError(t, model.DB.First(&user, caller.Id).Error)
+	require.NoError(t, model.DB.First(&token, key.Id).Error)
+	require.NoError(t, model.DB.First(&channel, route.Id).Error)
+	assert.Equal(t, caller.Quota-45000, user.Quota)
+	assert.Equal(t, key.RemainQuota-45000, token.RemainQuota)
 	assert.EqualValues(t, 45000, token.UsedQuota)
 	assert.EqualValues(t, 45000, user.UsedQuota)
 	assert.EqualValues(t, 45000, channel.UsedQuota)

@@ -3,8 +3,8 @@ package openai
 import (
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
+	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -24,16 +24,10 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
-	protocol := info.CapabilityProtocol
-	info.CapabilityProtocol = ""
 	tools := newChatTools(info, resp, false)
-	body, err := io.ReadAll(resp.Body)
-	if errors.Is(err, errToolResponseTooLarge) {
-		info.MarkResponseFailure("invalid_tool", nil)
-		return nil, toolcompat.ResponseError(err)
-	}
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
+	body, readErr := readOpenAIGeneration(c, info, resp)
+	if readErr != nil {
+		return nil, readErr
 	}
 
 	if tools != nil {
@@ -45,14 +39,11 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	var chatResp dto.OpenAITextResponse
 	if err := common.Unmarshal(body, &chatResp); err != nil {
 		if tools != nil {
-			return nil, types.NewOpenAIError(errToolResponseInvalid, types.ErrorCodeBadResponseBody, http.StatusBadGateway)
+			return nil, info.MarkResponseFailure("invalid_tool", nil)
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if embedded := ClassifyOpenAIEmbeddedError(chatResp.Error); embedded != nil {
-		if tools.embeddedError(embedded.StatusCode, body, false) {
-			info.MarkResponseFailure("invalid_tool", nil)
-		}
+	if embedded := generationError(info, chatResp.Error, body); embedded != nil {
 		return nil, embedded
 	}
 	if _, err := tools.response(&chatResp, body); err != nil {
@@ -76,22 +67,14 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(fmt.Errorf("expected OpenAI responses response, got %T", convertResult.Value), types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	usage := convertResult.Usage
-	usageHasTokenFields := false
 	var envelope chatResponseEnvelope
-	if common.Unmarshal(body, &envelope) == nil {
-		if rawUsage, ok := envelope.Usage.(map[string]any); ok {
-			for _, key := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
-				if value, present := rawUsage[key]; present && value != nil {
-					usageHasTokenFields = true
-					break
-				}
-			}
-		}
-	}
-	if !usageHasTokenFields && (usage == nil || usage.TotalTokens == 0) {
+	hasTokenUsage := common.Unmarshal(body, &envelope) == nil && envelope.hasTokenUsage()
+	if !hasTokenUsage && (usage == nil || usage.TotalTokens == 0) {
 		text := service.ExtractOutputTextFromResponses(responsesResp)
 		if tools != nil && tools.sourceText != "" {
 			text = tools.sourceText
+		} else if len(chatResp.Choices) != 0 && len(chatResp.Choices[0].Message.ToolCalls) > 0 {
+			text = chatCompletionText(&chatResp.Choices[0].Message)
 		}
 		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 		responsesResp.Usage = relayconvert.UsageFromChatUsage(usage)
@@ -103,11 +86,6 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	tools.countEmulatedCalls(info)
-	// Conversion normalizes the role and unknown finish reasons. Verify the
-	// original choice as well as the delivered answer.
-	if protocol != "" && validCapabilityChatChoice(&chatResp) && validCapabilityResponsesReply(responsesResp, false) {
-		info.CapabilityProtocol = protocol
-	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 	return usage, nil
 }
@@ -118,8 +96,6 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
-	evidence := chatCapabilityEvidence{protocol: info.CapabilityProtocol}
-	info.CapabilityProtocol = ""
 	responseID := helper.GetResponseID(c)
 	state, err := relayconvert.NewResponseStreamState(types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, relayconvert.ResponseStreamOptions{
 		ID:    responseID,
@@ -133,6 +109,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	var progress chatProgress
 	observedGeneration := false
 	usageObserved := false
+	var toolTranscript strings.Builder
 	writeFailed := false
 	var quality answerQuality
 	var pending chatCallBuffer
@@ -161,6 +138,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 
 	tools := newChatTools(info, resp, true)
+	mayCallTools := tools != nil || !noFunctionTools(info)
 	sendChunk := func(chunk *dto.ChatCompletionsStreamResponse) bool {
 		chunk.Model = info.PublicResponseModelName(chunk.Model)
 		results, err := relayconvert.ConvertStreamResponseChunk(c, info, state, chunk)
@@ -204,14 +182,6 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				sr.Stop(apiErr)
 				return
 			}
-			if rawUsage, ok := envelope.Usage.(map[string]any); ok {
-				for _, key := range []string{"prompt_tokens", "completion_tokens", "total_tokens"} {
-					if value, present := rawUsage[key]; present && value != nil {
-						usageObserved = true
-						break
-					}
-				}
-			}
 		}
 		if streamErr != nil || writeFailed {
 			sr.Stop(streamErr)
@@ -228,7 +198,6 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			sr.Stop(nil)
 			return
 		}
-		evidence.observe(&chunk)
 		if err := tools.observe(&chunk); err != nil {
 			fail(err)
 			return
@@ -244,8 +213,23 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				observedGeneration = true
 			}
 		}
-		if usageObserved && chunk.Usage != nil {
+		if chunk.Usage != nil && envelope.hasTokenUsage() {
+			usageObserved = true
 			state.SetUsage(chunk.Usage)
+			toolTranscript.Reset()
+		}
+		// Responses retains only assistant text for estimation. Record
+		// original Chat deltas before repair, never the synthesized calls.
+		if mayCallTools && !usageObserved {
+			// Without a policy, observe does not enforce the transcript
+			// limit. Fall back to the converter's text on oversized turns.
+			if tools == nil && len(data) > maxChatToolBytes-toolTranscript.Len() {
+				mayCallTools = false
+				toolTranscript.Reset()
+			} else if err := ProcessStreamResponse(chunk, &toolTranscript, nil); err != nil {
+				fail(err)
+				return
+			}
 		}
 		if c.Request.Context().Err() != nil {
 			info.MarkDownstreamCancelled()
@@ -323,8 +307,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	usage := state.Usage()
 	if !usageObserved || usage == nil {
 		text := state.UsageText()
-		if tools != nil && tools.sourceText != "" {
-			text = tools.sourceText
+		// Estimate only the delivered text when a held call was discarded.
+		if quality.tool && toolTranscript.Len() > 0 && validChatTerminal && streamErr == nil && !writeFailed && !info.StreamOutcome().UpstreamFailed {
+			text = toolTranscript.String()
 		}
 		usage = service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens())
 		state.SetUsage(usage)
@@ -399,8 +384,5 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	}
 	tools.countEmulatedCalls(info)
-	if evidence.output && evidence.finished {
-		info.CapabilityProtocol = evidence.protocol
-	}
 	return usage, nil
 }

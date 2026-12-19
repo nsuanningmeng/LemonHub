@@ -342,8 +342,9 @@ func TestRelayResponsesReasoningUsagePresenceAndNonstreamInvalidTools(t *testing
 		{"standard_positive", `{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15,"reasoning_tokens":398,"completion_tokens_details":{"reasoning_tokens":3,"text_tokens":2}}`, 3, 10, 5, 30},
 		{"details_absent", `{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}`, 0, 10, 2, 18},
 		{"authoritative_all_zero", `{"prompt_tokens":0,"completion_tokens":0,"total_tokens":0,"completion_tokens_details":{"reasoning_tokens":0}}`, 0, 0, 0, 0},
-		{"fallback_null", `null`, 0, 0, 3, 12},
-		{"fallback_empty", `{}`, 0, 0, 3, 12},
+		// The original completion includes known answer, lookup and its JSON arguments.
+		{"fallback_null", `null`, 0, 0, 8, 32},
+		{"fallback_empty", `{}`, 0, 0, 8, 32},
 	}
 	for _, preference := range []string{"wallet_only", "subscription_only"} {
 		for _, stream := range []bool{false, true} {

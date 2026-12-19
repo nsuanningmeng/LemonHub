@@ -40,7 +40,7 @@ func TestResponsesHistoryThroughGeminiConversion(t *testing.T) {
 			AppendRequestConversionFromRequest(info, converted.Value)
 			wire, err := common.Marshal(converted.Value)
 			require.NoError(t, err)
-			body, closer, err := info.NewObservedJSONBody(wire)
+			body, closer, err := info.NewOutboundJSONBody(wire)
 			require.NoError(t, err)
 			defer closer.Close()
 			require.NotNil(t, info.ToolChatRequest)

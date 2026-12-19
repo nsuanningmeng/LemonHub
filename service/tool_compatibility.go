@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"golang.org/x/sync/semaphore"
 )
@@ -21,6 +22,12 @@ const (
 )
 
 var ErrToolProbeBusy = errors.New("tool compatibility probes are at capacity")
+
+// ToolKeyFingerprint identifies the credential even when channel keys are
+// reordered. Keep the original HMAC challenge for persisted tool strategies.
+func ToolKeyFingerprint(key string) string {
+	return common.GenerateHMACWithKey([]byte(key), "LemonHub/channel-capability/v1")[:24]
+}
 
 type toolProbeCall struct {
 	done     chan struct{}

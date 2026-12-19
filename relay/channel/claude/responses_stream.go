@@ -81,7 +81,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			c.Set("relay_stream_error_emitted", true)
 		}
 	}
-	var evidence claudeCapabilityStream
+	var quality claudeAnswerQuality
 	compatErr := scanClaudeStream(c, resp, info, claudeInfo, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)
@@ -103,14 +103,14 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(streamErr)
 			return
 		}
-		evidence.observe(&event)
-		if evidence.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
+		quality.observeStream(info, claudeInfo, &event, data)
+		if quality.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
 			streamErr = info.MarkResponseFailure("invalid_tool", nil)
 			sr.Stop(streamErr)
 			return
 		}
 		if event.Type == "message_stop" {
-			if reason := evidence.failure(); reason != "" {
+			if reason := quality.failure(); reason != "" {
 				streamErr = info.MarkResponseFailure(reason, nil)
 				sr.Stop(streamErr)
 				return
@@ -173,24 +173,21 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	})
 	if streamErr == nil && c.Request.Context().Err() != nil && !info.StreamOutcome().UpstreamFailed {
 		info.MarkDownstreamCancelled()
-		if !evidence.visible && !evidence.tool && !evidence.thinking && claudeInfo.Usage.CompletionTokens == 0 {
+		if !quality.visible && !quality.tool && !quality.thinking && claudeInfo.Usage.CompletionTokens == 0 {
 			info.MarkCancelledWithoutBillableOutput()
 		} else {
-			finalizeClaudeUsage(c, info, claudeInfo)
+			quality.finalizeUsage(c, info, claudeInfo)
 		}
 		return claudeInfo.Usage, nil
 	}
 	if streamErr == nil && compatErr != nil {
-		evidence.interrupt(c, info, claudeInfo, "invalid_tool")
+		quality.interrupt(c, info, claudeInfo, "invalid_tool")
 		streamErr = compatErr
-	}
-	if info.CapabilityProtocol != "" && (streamErr != nil || !evidence.complete()) {
-		info.CapabilityProtocol = ""
 	}
 	if streamErr != nil {
 		original := streamErr
 		if helper.StreamDataWritten(c) {
-			evidence.interrupt(c, info, claudeInfo, "stream_error")
+			quality.interrupt(c, info, claudeInfo, "stream_error")
 		}
 		abort()
 		return nil, original
@@ -204,9 +201,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	}
 	if c.Request.Context().Err() != nil || !sawStart || !sawStop || abnormalEnd {
 		abort()
-		return nil, evidence.interrupt(c, info, claudeInfo, "abnormal_end")
+		return nil, quality.interrupt(c, info, claudeInfo, "abnormal_end")
 	}
-	HandleStreamFinalResponse(c, info, claudeInfo)
+	quality.finishStream(c, info, claudeInfo)
 	state.SetUsage(relayconvert.UsageFromClaudeUsage(claudeInfo.Usage))
 	results, err := relayconvert.FinalizeStreamResponse(c, info, state)
 	if err != nil {

@@ -3,6 +3,7 @@ package toolcompat
 import (
 	"errors"
 	"math"
+	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -67,6 +68,64 @@ func (p *Policy) validArguments(name string, args gjson.Result) bool {
 	return matchesParameters(args, gjson.ParseBytes(schema), &remaining)
 }
 
+type argumentNumber struct {
+	digits   string
+	exponent int64
+}
+
+// Compare the original JSON digits. A float64 can round a fraction to an
+// integer or equate two different IDs. Never expand a supplied exponent.
+func parameterNumber(value gjson.Result) argumentNumber {
+	if value.Type != gjson.Number || math.IsInf(value.Num, 0) {
+		return argumentNumber{}
+	}
+	digits := strings.TrimPrefix(value.Raw, "-")
+	var exponent int64
+	if i := strings.IndexAny(digits, "eE"); i >= 0 {
+		var err error
+		exponent, err = strconv.ParseInt(digits[i+1:], 10, 32)
+		if err != nil {
+			return argumentNumber{}
+		}
+		digits = digits[:i]
+	}
+	if whole, fraction, ok := strings.Cut(digits, "."); ok {
+		exponent -= int64(len(fraction))
+		digits = whole + fraction
+	}
+	digits = strings.TrimLeft(digits, "0")
+	if digits == "" {
+		return argumentNumber{digits: "0"}
+	}
+	significant := strings.TrimRight(digits, "0")
+	exponent += int64(len(digits) - len(significant))
+	if strings.HasPrefix(value.Raw, "-") {
+		significant = "-" + significant
+	}
+	return argumentNumber{digits: significant, exponent: exponent}
+}
+
+func matchesParameterType(value gjson.Result, number argumentNumber, kind string) bool {
+	switch strings.ToLower(kind) {
+	case "object":
+		return value.IsObject()
+	case "array":
+		return value.IsArray()
+	case "string":
+		return value.Type == gjson.String
+	case "integer":
+		return number.digits != "" && number.exponent >= 0
+	case "number":
+		return number.digits != ""
+	case "boolean":
+		return value.Type == gjson.True || value.Type == gjson.False
+	case "null":
+		return value.Type == gjson.Null
+	default:
+		return true
+	}
+}
+
 // Check common, unambiguous constraints across Chat and Gemini schemas.
 // No external reference resolution, regular expressions or recursive schemas.
 // Bound total scans even for many array elements sharing a large item schema.
@@ -78,35 +137,41 @@ func matchesParameters(value, schema gjson.Result, remaining *int) bool {
 	if value.Type == gjson.Null && schema.Get("nullable").Bool() {
 		return true
 	}
-	if enum := schema.Get("enum"); enum.IsArray() && value.Type == gjson.String {
+	number := parameterNumber(value)
+	kind := schema.Get("type")
+	if kind.IsArray() {
 		match := false
-		enum.ForEach(func(_, v gjson.Result) bool {
-			match = v.Type == gjson.String && v.Str == value.Str
+		kind.ForEach(func(_, option gjson.Result) bool {
+			match = matchesParameterType(value, number, option.Str)
 			return !match
 		})
 		if !match {
 			return false
 		}
+	} else if !matchesParameterType(value, number, kind.Str) {
+		return false
 	}
-	switch strings.ToLower(schema.Get("type").Str) {
-	case "object":
-		if !value.IsObject() {
+	if enum := schema.Get("enum"); enum.IsArray() {
+		match := false
+		enum.ForEach(func(_, v gjson.Result) bool {
+			if value.Type != v.Type {
+				return true
+			}
+			switch value.Type {
+			case gjson.Number:
+				match = number.digits != "" && number == parameterNumber(v)
+			case gjson.String:
+				match = v.Str == value.Str
+			default:
+				// JSON null and booleans have distinct types. Deep equality
+				// for object and array enums is left to the application.
+				match = true
+			}
+			return !match
+		})
+		if !match {
 			return false
 		}
-	case "array":
-		if !value.IsArray() {
-			return false
-		}
-	case "string":
-		return value.Type == gjson.String
-	case "integer":
-		return value.Type == gjson.Number && !math.IsInf(value.Num, 0) && value.Num == math.Trunc(value.Num)
-	case "number":
-		return value.Type == gjson.Number && !math.IsInf(value.Num, 0)
-	case "boolean":
-		return value.Type == gjson.True || value.Type == gjson.False
-	case "null":
-		return value.Type == gjson.Null
 	}
 	valid := true
 	if value.IsArray() {

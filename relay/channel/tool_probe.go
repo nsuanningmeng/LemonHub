@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"strings"
 	"time"
@@ -106,7 +107,7 @@ func (p toolProbe) route(key string) model.ToolCompatibility {
 	case types.RelayFormatClaude:
 		protocol = "claude"
 	}
-	return model.ToolCompatibility{CacheKey: key, ChannelID: p.info.ChannelId, KeyFingerprint: service.CapabilityKeyFingerprint(p.info.ApiKey), UpstreamProtocol: protocol, UpstreamModel: strings.Clone(p.model), Stream: p.stream}
+	return model.ToolCompatibility{CacheKey: key, ChannelID: p.info.ChannelId, KeyFingerprint: service.ToolKeyFingerprint(p.info.ApiKey), UpstreamProtocol: protocol, UpstreamModel: strings.Clone(p.model), Stream: p.stream}
 }
 
 func (p toolProbe) run(ctx context.Context, promptOnly bool) (strategy service.ToolStrategy) {
@@ -120,7 +121,7 @@ func (p toolProbe) run(ctx context.Context, promptOnly bool) (strategy service.T
 	defer cancel()
 	measured, estimate := 0, 1024
 	var previous model.ToolCompatibility
-	var reservation model.CapabilityProbe
+	var reservation model.ToolProbe
 	overrun, verifyRequired := false, false
 	if p.target.CacheKey != "" {
 		// One reservation spans both possible sends, including a challenge
@@ -223,6 +224,10 @@ func (p toolProbe) run(ctx context.Context, promptOnly bool) (strategy service.T
 		}
 		if p.target.CacheKey != "" {
 			tokens, excess := toolProbeUsage(wire.String(), estimate)
+			if p.stream && !conclusive {
+				// A partial stream can contain interim cumulative usage.
+				tokens = max(tokens, estimate)
+			}
 			// Absence of metering may be deliberate. Keep a conservative
 			// per-attempt estimate even if the first reply was measured.
 			measured += tokens - estimate
@@ -287,9 +292,6 @@ func (p toolProbe) send(ctx context.Context, probe *dto.GeneralOpenAIRequest) (*
 		return nil, err
 	}
 	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelSetting: p.info.ChannelSetting}, IsChannelTest: true}
-	if p.check != nil {
-		p.info.ToolCheckAttempted = true
-	}
 	return doRequest(&gin.Context{Request: req}, req, info)
 }
 
@@ -369,7 +371,7 @@ func (p toolProbe) readReply(resp *http.Response) (dto.ToolCallResponse, string,
 	}
 
 	var text, args, name strings.Builder
-	var finished bool
+	var generated, finished bool
 	// Stop at [DONE] even if the provider keeps the connection open.
 	scanner := bufio.NewScanner(buffered)
 	scanner.Buffer(nil, maxProbeBytes)
@@ -392,8 +394,12 @@ func (p toolProbe) readReply(resp *http.Response) (dto.ToolCallResponse, string,
 			return call, "", false
 		}
 		if len(chunk.Error) != 0 && string(chunk.Error) != "null" {
+			if generated {
+				return dto.ToolCallResponse{}, "", false
+			}
 			return dto.ToolCallResponse{}, "", toolcompat.ClassifyRejection(http.StatusBadRequest, []byte(data)) == toolcompat.RejectFunctions
 		}
+		generated = generated || toolcompat.HasGenerationEvidence([]byte(data))
 		for _, choice := range chunk.Choices {
 			if choice.Index != 0 || finished {
 				return call, "", false
@@ -425,12 +431,32 @@ func (p toolProbe) readReply(resp *http.Response) (dto.ToolCallResponse, string,
 	return call, text.String(), finished && reader.N > 0 && scanner.Err() == nil && (text.Len() != 0 || name.Len() != 0)
 }
 
+// gjson.Int can wrap on counts larger than int64. Cap the positive value
+// before conversion at the largest configurable daily verification budget.
+func toolProbeTokenCount(value gjson.Result) int {
+	if value.Type != gjson.Number && value.Type != gjson.String {
+		return 0
+	}
+	count := value.Float()
+	if count <= 0 || math.IsNaN(count) {
+		return 0
+	}
+	return common.QuotaFromFloat(min(100000000, math.Ceil(count)))
+}
+
 // Capture only cumulative totals; never sum repeated SSE usage snapshots.
 // Candidate and thought counts can overlap on Gemini-compatible providers.
 func toolProbeUsage(body string, estimate int) (int, bool) {
-	var input, output, total, candidates, thoughts, prompt, toolInput int64
-	const limit = 100000000
-	consume := func(root gjson.Result) {
+	var input, output, total, candidates, thoughts, prompt, toolInput int
+	var directInput, cacheWrite, cacheRead int
+	complete := true
+	consume := func(raw string) {
+		// A truncated envelope may still expose some counts. Keep them as a
+		// lower bound, without releasing the rest of the attempt's estimate.
+		if !gjson.Valid(raw) {
+			complete = false
+		}
+		root := gjson.Parse(raw)
 		usage := root.Get("usage")
 		if !usage.IsObject() {
 			usage = root.Get("data.usage")
@@ -444,24 +470,37 @@ func toolProbeUsage(body string, estimate int) (int, bool) {
 		if !usage.IsObject() {
 			usage = root.Get("message.usage")
 		}
-		input = min(limit, max(input, usage.Get("prompt_tokens").Int(), usage.Get("input_tokens").Int()))
-		prompt = min(limit, max(prompt, usage.Get("promptTokenCount").Int()))
-		toolInput = min(limit, max(toolInput, usage.Get("toolUsePromptTokenCount").Int()))
-		output = min(limit, max(output, usage.Get("completion_tokens").Int(), usage.Get("output_tokens").Int()))
-		total = min(limit, max(total, usage.Get("total_tokens").Int(), usage.Get("totalTokenCount").Int()))
-		candidates = min(limit, max(candidates, usage.Get("candidatesTokenCount").Int()))
-		thoughts = min(limit, max(thoughts, usage.Get("thoughtsTokenCount").Int()))
+		input = max(input, toolProbeTokenCount(usage.Get("prompt_tokens")))
+		directInput = max(directInput, toolProbeTokenCount(usage.Get("input_tokens")))
+		cacheWrite = max(cacheWrite, toolProbeTokenCount(usage.Get("cache_creation_input_tokens")))
+		cacheRead = max(cacheRead, toolProbeTokenCount(usage.Get("cache_read_input_tokens")))
+		prompt = max(prompt, toolProbeTokenCount(usage.Get("promptTokenCount")))
+		toolInput = max(toolInput, toolProbeTokenCount(usage.Get("toolUsePromptTokenCount")))
+		output = max(output, toolProbeTokenCount(usage.Get("completion_tokens")), toolProbeTokenCount(usage.Get("output_tokens")))
+		// OpenAI includes reasoning in output. It is a lower bound when
+		// the aggregate is missing or smaller than its own breakdown.
+		output = max(output, toolProbeTokenCount(usage.Get("reasoning_tokens")),
+			toolProbeTokenCount(usage.Get("completion_tokens_details.reasoning_tokens")),
+			toolProbeTokenCount(usage.Get("output_tokens_details.reasoning_tokens")))
+		total = max(total, toolProbeTokenCount(usage.Get("total_tokens")), toolProbeTokenCount(usage.Get("totalTokenCount")))
+		candidates = max(candidates, toolProbeTokenCount(usage.Get("candidatesTokenCount")))
+		thoughts = max(thoughts, toolProbeTokenCount(usage.Get("thoughtsTokenCount")))
 	}
 	if strings.HasPrefix(strings.TrimSpace(body), "{") {
-		consume(gjson.Parse(body))
+		consume(body)
 	} else {
 		for line := range strings.Lines(body) {
 			if data, ok := strings.CutPrefix(line, "data:"); ok {
-				consume(gjson.Parse(data))
+				data = strings.TrimSpace(data)
+				if data == "[DONE]" {
+					break
+				}
+				consume(data)
 			}
 		}
 	}
-	input = max(input, prompt+toolInput)
+	// Claude reports cached input separately from input_tokens.
+	input = max(input, directInput+cacheWrite+cacheRead, prompt+toolInput)
 	if prompt > 0 && candidates >= thoughts && prompt+toolInput+candidates == total {
 		output = max(output, candidates)
 	} else {
@@ -469,8 +508,8 @@ func toolProbeUsage(body string, estimate int) (int, bool) {
 	}
 	used := max(total, input+output)
 	excess := output > 128 || input > toolInput && total-input > 128
-	if input <= toolInput || output <= 0 {
-		return max(estimate, int(used)), excess
+	if !complete || input <= toolInput || output <= 0 {
+		return max(estimate, used), excess
 	}
-	return int(used), excess
+	return used, excess
 }

@@ -469,3 +469,90 @@ data: [DONE]
 	assert.Equal(t, 1, strings.Count(result, `"total_tokens":3`))
 	assert.Contains(t, result, "/think")
 }
+
+func TestChatToolCompatibilityRefusalNeverReleasesNativeCall(t *testing.T) {
+	const call = `{"tool_calls":[{"id":"blocked-id","type":"function","function":{"name":"weather","arguments":"{}"}}]}`
+	for _, stream := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		c, info := streamFrameFixture(t, w)
+		info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}}
+		info.IsStream = stream
+		handle := OpenaiHandler
+		body := `{"choices":[{"message":{"refusal":"denied",` + call[1:] + `,"finish_reason":"stop"}]}`
+		if stream {
+			handle = OaiStreamHandler
+			body = `data: {"choices":[{"delta":` + call + `}]}` + "\n\n" + `data: {"choices":[{"delta":{"refusal":"denied"},"finish_reason":"stop"}]}` + "\n\ndata: [DONE]\n\n"
+		}
+		_, err := handle(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+		require.Nil(t, err)
+		assert.Contains(t, w.Body.String(), "denied")
+		assert.NotContains(t, w.Body.String(), "blocked-id")
+	}
+}
+
+func TestNativeToolCompletionUsageAndMalformedMetering(t *testing.T) {
+	const choices = `"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}]`
+	for _, tc := range []struct{ name, field string }{
+		{"absent", ""},
+		{"explicit zero", `,"usage":{"prompt_tokens":3,"completion_tokens":0,"total_tokens":3}`},
+		{"malformed", `,"usage":{"completion_tokens":"bad"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, converted := range []bool{false, true} {
+				w := httptest.NewRecorder()
+				c, info := streamFrameFixture(t, w)
+				info.IsStream = false
+				info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}, NativeOnly: true}
+				body := "{" + choices + tc.field + "}"
+				handler := OpenaiHandler
+				if converted {
+					info.RelayFormat = types.RelayFormatOpenAIResponses
+					handler = OaiChatToResponsesHandler
+				}
+				usage, err := handler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+				if tc.name == "malformed" {
+					require.NotNil(t, err)
+					assert.Equal(t, http.StatusBadGateway, err.StatusCode)
+					assert.Equal(t, "invalid_tool", info.StreamOutcome().ResponseFailure)
+					assert.Nil(t, usage)
+					assert.Empty(t, w.Body.String())
+					continue
+				}
+				require.Nil(t, err)
+				require.NotNil(t, usage)
+				expected := 0
+				if tc.field == "" {
+					expected = service.CountTextToken(`weather{"city":"Paris"}`, info.UpstreamModelName)
+					require.Positive(t, expected)
+				}
+				assert.Equal(t, expected, usage.CompletionTokens)
+				assert.Equal(t, 3+expected, usage.TotalTokens)
+				if !converted {
+					assert.EqualValues(t, expected, gjson.Get(w.Body.String(), "usage.completion_tokens").Int())
+				}
+			}
+		})
+	}
+}
+
+func TestResponsesNativeToolUsageOnChatConversion(t *testing.T) {
+	const snapshot = `{"status":"completed","output":[{"type":"function_call","id":"fc_native","call_id":"native","name":"weather","arguments":"{\"city\":\"Paris\"}"}]}`
+	for _, buffered := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		c, info := streamFrameFixture(t, w)
+		info.IsStream = false
+		info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}, NativeOnly: true}
+		handler := OaiResponsesToChatHandler
+		body := snapshot
+		if buffered {
+			handler = OaiResponsesToChatBufferedStreamHandler
+			body = `data: {"type":"response.completed","response":` + snapshot + "}\n\n"
+		}
+		usage, err := handler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+		require.Nil(t, err)
+		require.NotNil(t, usage)
+		assert.Equal(t, service.CountTextToken(`{"city":"Paris"}`, info.UpstreamModelName), usage.CompletionTokens)
+		assert.Equal(t, 3+usage.CompletionTokens, usage.TotalTokens)
+		assert.Contains(t, w.Body.String(), "Paris")
+	}
+}
