@@ -9,7 +9,6 @@ import (
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
-	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
@@ -38,6 +37,7 @@ type geminiToolChoice struct {
 	text      strings.Builder
 	signature json.RawMessage
 	native    int
+	ids       map[string]bool
 	plain     bool
 	refused   bool
 	finished  bool
@@ -244,18 +244,42 @@ func (t *geminiTools) candidate(raw gjson.Result, candidate *dto.GeminiChatCandi
 			return "", errGeminiToolResponse
 		}
 		if call := part.FunctionCall; call != nil {
+			// A truncated or rejected tool call cannot be forwarded, but
+			// says nothing about support for this function or schema.
+			if choice.refused || reason == "MAX_TOKENS" || reason == "CONTINUATION" {
+				return "", errGeminiToolResponse
+			}
 			rawCall, ok := channel.GeminiPartFunctionCall(item)
 			choice.native++
-			if !ok || choice.native > 128 || !geminiToolObject(rawCall) || strings.TrimSpace(call.FunctionName) == "" {
+			if !ok || !geminiToolObject(rawCall) {
 				return "", errGeminiToolResponse
+			}
+			if choice.native > 128 || part.Thought || strings.TrimSpace(call.FunctionName) == "" ||
+				candidate.Content.Role != "" && candidate.Content.Role != "model" {
+				return "", t.policy.InvalidCall()
+			}
+			if id := rawCall.Get("id"); id.Exists() {
+				if id.Type != gjson.String || len(id.Str) > 512 || strings.TrimSpace(id.Str) == "" ||
+					strings.HasPrefix(id.Str, toolcompat.EmulatedCallIDPrefix) || choice.ids[id.Str] {
+					return "", t.policy.InvalidCall()
+				}
+				if choice.ids == nil {
+					choice.ids = make(map[string]bool)
+				}
+				choice.ids[strings.Clone(id.Str)] = true
 			}
 			if err := t.policy.CheckNative(call.FunctionName, choice.native); err != nil {
 				return "", err
 			}
 			// Converted clients need the original JSON to preserve large IDs.
-			if args := rawCall.Get("args"); args.IsObject() {
-				call.Arguments = json.RawMessage(args.Raw)
+			args := rawCall.Get("args").Raw
+			if args == "" {
+				args = "{}"
 			}
+			if err := t.policy.CheckArguments(call.FunctionName, args); err != nil {
+				return "", err
+			}
+			call.Arguments = json.RawMessage(args)
 		}
 		if item.Get("refusal").Type != gjson.Null {
 			choice.refused = true
@@ -299,6 +323,14 @@ func (t *geminiTools) candidate(raw gjson.Result, candidate *dto.GeminiChatCandi
 			choice.plain = true
 		}
 	}
+	if choice.native > 0 && (choice.refused || choice.finished && reason != "STOP") {
+		switch reason {
+		case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE":
+			return "", t.policy.InvalidCall()
+		default:
+			return "", errGeminiToolResponse
+		}
+	}
 	if !choice.refused && choice.native == 0 && (!choice.plain || t.policy.Required) {
 		if !choice.finished && stream {
 			if !visible {
@@ -311,7 +343,7 @@ func (t *geminiTools) candidate(raw gjson.Result, candidate *dto.GeminiChatCandi
 		}
 		if reason == "STOP" {
 			text := choice.text.String()
-			if choice.plain {
+			if choice.plain && !t.policy.NativeOnly {
 				text = ""
 			}
 			calls, err := t.policy.ResolveText(text)
@@ -433,6 +465,18 @@ func (t *geminiTools) tail(callback func(string, *dto.GeminiChatResponse) bool) 
 	return nil
 }
 
+func (t *geminiTools) confirmNative() {
+	if t.blocked {
+		return
+	}
+	for _, choice := range t.choices {
+		if choice.native > 0 && choice.finished && !choice.refused {
+			t.policy.ValidCall()
+			return
+		}
+	}
+}
+
 type geminiGeneration struct {
 	body     []byte
 	response dto.GeminiChatResponse
@@ -445,27 +489,55 @@ func readGeminiGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 	defer service.CloseResponseBodyGracefully(resp)
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		if errors.Is(err, toolcompat.ErrResponseTooLarge) {
-			return nil, toolcompat.ResponseError(err)
+		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
+			return nil, types.NewErrorWithStatusCode(err, types.ErrorCodeBadResponseBody, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 		}
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		info.CapabilityProtocol = ""
+		return nil, info.MarkResponseFailure("abnormal_end", nil)
 	}
 	tools := newGeminiTools(info)
-	if tools == nil {
-		logger.LogDebug(c, "Gemini response body: %s", body)
+	if relaycommon.CapabilityResponseHasError(body) {
+		info.CapabilityProtocol = ""
+		if tools != nil && tools.policy.EmbeddedError(body) {
+			return nil, info.MarkResponseFailure("invalid_tool", nil)
+		}
+		return nil, info.MarkResponseFailure("stream_error", nil)
 	}
 	output := &geminiGeneration{}
 	if err := tools.decode(body, &output.response); err != nil {
-		if tools != nil {
-			return nil, toolcompat.ResponseError(err)
-		}
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+		info.CapabilityProtocol = ""
+		return nil, info.MarkResponseFailure("abnormal_end", nil)
 	}
-	confirmGeminiProtocol(info, &output.response, body)
-	output.usage = buildUsageFromGeminiResponse(c, info, &output.response)
+	confirmGeminiProtocol(info, &output.response)
+	delivery := newGeminiDelivery(info)
+	output.usage.PromptTokens = info.GetEstimatePromptTokens()
+	if metadata := normalizeGeminiGenerationUsage(output.response.GetUsageMetadata()); metadata != nil {
+		output.usage = buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
+		delivery.checkLimit(info, &output.usage)
+	}
+	var estimate geminiOutputEstimate
+	if output.usage.CompletionTokens == 0 {
+		estimate.observe(info, &output.response)
+	}
 	output.body, err = tools.adapt(body, &output.response, false)
 	if err != nil {
-		return output, toolcompat.ResponseError(err)
+		info.CapabilityProtocol = ""
+		return nil, info.MarkResponseFailure("invalid_tool", nil)
+	}
+	failure := delivery.observe(info, &output.response, false)
+	if failure == "invalid_tool" && tools != nil {
+		tools.policy.InvalidCall()
+	}
+	if failure == "" {
+		failure = delivery.failure(false)
+	}
+	if failure != "" {
+		info.CapabilityProtocol = ""
+		return nil, info.MarkResponseFailure(failure, nil)
+	}
+	estimate.fillMissingCompletion(c, info, &output.usage)
+	if tools != nil && !delivery.limited && !delivery.blocked {
+		tools.confirmNative()
 	}
 	return output, nil
 }

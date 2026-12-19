@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -30,6 +29,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	tools := newChatTools(info, resp, false)
 	body, err := io.ReadAll(resp.Body)
 	if errors.Is(err, errToolResponseTooLarge) {
+		info.MarkResponseFailure("invalid_tool", nil)
 		return nil, toolcompat.ResponseError(err)
 	}
 	if err != nil {
@@ -38,6 +38,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	if tools != nil {
 		if err := tools.frame(string(body), "message"); err != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
 	}
@@ -48,17 +49,18 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
-	if tools != nil {
-		if embedded := ClassifyOpenAIEmbeddedError(chatResp.Error); embedded != nil {
-			tools.embeddedError(embedded.StatusCode, body)
-			return nil, embedded
+	if embedded := ClassifyOpenAIEmbeddedError(chatResp.Error); embedded != nil {
+		if tools.embeddedError(embedded.StatusCode, body) {
+			info.MarkResponseFailure("invalid_tool", nil)
 		}
-	}
-	if oaiError := chatResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+		return nil, embedded
 	}
 	if _, err := tools.response(&chatResp, body); err != nil {
+		info.MarkResponseFailure("invalid_tool", nil)
 		return nil, toolcompat.ResponseError(err)
+	}
+	if apiErr := checkChatAnswer(info, &chatResp, body); apiErr != nil {
+		return nil, apiErr
 	}
 	chatResp.Model = info.PublicResponseModelName(chatResp.Model)
 
@@ -128,10 +130,13 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	var streamErr *types.NewAPIError
 	forwardedSemantic := false
-	choiceFinished := make(map[int]bool)
+	var progress chatProgress
 	observedGeneration := false
 	usageObserved := false
 	writeFailed := false
+	var quality answerQuality
+	var pending chatCallBuffer
+	var failureReason string
 
 	sendEvent := func(event relayconvert.ChatToResponsesStreamEvent) bool {
 		data, err := common.Marshal(event.Payload)
@@ -179,6 +184,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, tools.hasStreamOutput, func(data string, sr *helper.StreamResult) {
 		fail := func(err error) {
+			failureReason = "invalid_tool"
 			streamErr = toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse)
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 			sr.Stop(streamErr)
@@ -190,7 +196,9 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		var envelope chatResponseEnvelope
 		if err := common.UnmarshalJsonStr(data, &envelope); err == nil {
 			if apiErr := ClassifyOpenAIEmbeddedError(envelope.Error); apiErr != nil {
-				tools.embeddedError(apiErr.StatusCode, common.StringToByteSlice(data))
+				if tools.embeddedError(apiErr.StatusCode, common.StringToByteSlice(data)) {
+					failureReason = "invalid_tool"
+				}
 				streamErr = apiErr
 				info.MarkUpstreamFailureStatus(apiErr.StatusCode)
 				sr.Stop(apiErr)
@@ -225,13 +233,13 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			fail(err)
 			return
 		}
+		if !progress.observe(&chunk) {
+			failureReason = "abnormal_end"
+			streamErr = info.MarkResponseFailure(failureReason, nil)
+			sr.Stop(streamErr)
+			return
+		}
 		for _, choice := range chunk.Choices {
-			if _, seen := choiceFinished[choice.Index]; !seen {
-				choiceFinished[choice.Index] = false
-			}
-			if choice.FinishReason != nil && strings.TrimSpace(*choice.FinishReason) != "" {
-				choiceFinished[choice.Index] = true
-			}
 			if choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != "" || len(choice.Delta.ToolCalls) != 0 {
 				observedGeneration = true
 			}
@@ -255,22 +263,36 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				return
 			}
 		}
+		if held, err := pending.hold(&chunk, data, false, info); err != nil {
+			fail(err)
+			return
+		} else if held {
+			return
+		}
+		next := quality
+		next.observeChat(&chunk, data, info)
+		if next.tool && noFunctionTools(info) {
+			fail(toolcompat.ErrToolChoiceViolation)
+			return
+		}
+		if next.failed {
+			failureReason = "stream_error"
+			streamErr = info.MarkResponseFailure(failureReason, nil)
+			sr.Stop(streamErr)
+			return
+		}
 		if !sendChunk(&chunk) {
 			sr.Stop(streamErr)
+			return
 		}
+		quality = next
 	})
 	if tools != nil && tools.body.Overflowed() {
+		failureReason = "invalid_tool"
 		streamErr = toolcompat.ResponseErrorWithCode(errToolResponseTooLarge, types.ErrorCodeBadResponse)
 		info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 	}
-	allChoicesFinished := len(choiceFinished) != 0
-	for _, finished := range choiceFinished {
-		if !finished {
-			allChoicesFinished = false
-			break
-		}
-	}
-	validChatTerminal := allChoicesFinished || (info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone)
+	validChatTerminal := progress.complete() || (info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone)
 	// A completed Chat choice/[DONE] can precede a harmless transport reset.
 	// Callback failures and actual timeout/panic/ping failures still win.
 	if !validChatTerminal || (info.StreamStatus != nil && info.StreamStatus.EndReason != relaycommon.StreamEndReasonEOF && info.StreamStatus.EndReason != relaycommon.StreamEndReasonDone && info.StreamStatus.EndReason != relaycommon.StreamEndReasonScannerErr) {
@@ -278,10 +300,23 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	if validChatTerminal && streamErr == nil && !info.StreamOutcome().UpstreamFailed {
 		if tail, err := tools.tail(true); err != nil {
+			failureReason = "invalid_tool"
 			streamErr = toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse)
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
-		} else if tail == nil || sendChunk(tail) {
-			info.MarkUpstreamCompleted()
+		} else if err := pending.stripTruncatedCalls(tools); err != nil {
+			failureReason = "invalid_tool"
+			streamErr = info.MarkResponseFailure(failureReason, nil)
+		} else {
+			for i := range pending.frames {
+				frame := &pending.frames[i]
+				if !sendChunk(&frame.chunk) {
+					break
+				}
+				quality.observeChat(&frame.chunk, frame.raw, info)
+			}
+			if tail != nil && streamErr == nil && !writeFailed && sendChunk(tail) {
+				quality.observeChat(tail, "", info)
+			}
 		}
 	}
 
@@ -305,8 +340,14 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return usage, streamErr
 	}
 
-	// EOF without a source completion is an interrupted stream. Keep this
-	// endpoint's existing observed-usage settlement while emitting failure once.
+	// Abort only once. Keep the historical observed-usage path for a
+	// delivered partial answer. Empty output must enter the refund path.
+	if streamErr == nil && !info.StreamOutcome().UpstreamFailed && validChatTerminal {
+		failureReason = quality.failure()
+		if failureReason != "" {
+			streamErr = info.MarkResponseFailure(failureReason, nil)
+		}
+	}
 	interrupted := streamErr != nil || info.StreamOutcome().UpstreamFailed || !validChatTerminal
 	if interrupted {
 		info.MarkUpstreamFailure()
@@ -324,8 +365,21 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				}
 			}
 		}
+		if failureReason == "" {
+			failureReason = "abnormal_end"
+			if streamErr != nil {
+				failureReason = "stream_error"
+			}
+		}
+		if streamErr != nil && !forwardedSemantic && failureReason == "stream_error" {
+			return nil, streamErr
+		}
+		failure := info.MarkResponseFailure(failureReason, quality.partial(usage))
 		if streamErr != nil {
 			return nil, streamErr
+		}
+		if quality.partial(usage) == nil {
+			return nil, failure
 		}
 		return usage, nil
 	}

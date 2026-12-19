@@ -162,7 +162,7 @@ return 1`
 		return err
 	}
 	if result == -1 {
-		return fmt.Errorf("%w: user %d quota mutation in progress", ErrQuotaCacheUnavailable, user.Id)
+		return errQuotaMutationPending
 	}
 	if result == 0 {
 		return ErrUserAuthCachePending

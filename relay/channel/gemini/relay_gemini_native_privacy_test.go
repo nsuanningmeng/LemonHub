@@ -30,7 +30,7 @@ func TestNativeGeminiModelMappingIsHiddenInResponses(t *testing.T) {
 	oldStreamingTimeout := constant.StreamingTimeout
 	constant.StreamingTimeout = 300
 	t.Cleanup(func() { constant.StreamingTimeout = oldStreamingTimeout })
-	payload := `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2},"modelVersion":"private-upstream-model"}`
+	payload := `{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2},"modelVersion":"private-upstream-model"}`
 
 	t.Run("non-stream", func(t *testing.T) {
 		recorder := httptest.NewRecorder()

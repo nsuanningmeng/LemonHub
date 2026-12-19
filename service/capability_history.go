@@ -21,6 +21,7 @@ type BehaviorSample struct {
 	Tokens         int
 	At             int64
 	Skipped        bool
+	Stream         bool
 }
 
 type BehaviorBand struct {
@@ -150,7 +151,7 @@ func LearnCapabilityBehavior(p *model.ChannelCapability, samples []BehaviorSampl
 	for _, id := range h.Recent {
 		seen[id.ID] = true
 	}
-	fresh := make(map[string]string)
+	fresh := make(map[string]BehaviorSample)
 	for _, sample := range samples {
 		day := sample.At / 86400
 		if sample.At <= 0 || sample.At > now || day < now/86400-6 {
@@ -202,7 +203,7 @@ func LearnCapabilityBehavior(p *model.ChannelCapability, samples []BehaviorSampl
 		}
 		b.Samples++
 		if sample.At >= now-86400 && sample.At > p.LastProbeAt {
-			fresh[key] = sample.KeyFingerprint
+			fresh[key] = sample
 		}
 		if reason >= 0 {
 			b.Failures++
@@ -217,7 +218,8 @@ func LearnCapabilityBehavior(p *model.ChannelCapability, samples []BehaviorSampl
 	// The final sample needed for confidence can itself be a pass. Require
 	// a recent failure from that same band, even across different flushes.
 	summary, pair := h.assess()
-	key, observed := fresh[pair.group]
+	evidence, observed := fresh[pair.group]
+	key := evidence.KeyFingerprint
 	target := 0
 	if summary.State == "degraded" && h.AlertGroup == "" && observed &&
 		pair.lastFailure >= now-86400 && pair.lastFailure > p.LastProbeAt {
@@ -234,6 +236,11 @@ func LearnCapabilityBehavior(p *model.ChannelCapability, samples []BehaviorSampl
 	p.BehaviorData = string(data)
 	if target > 0 {
 		p.BehaviorKey = key
+		if !p.Locked {
+			p.DeclineTokens, p.DeclineUntil, p.DeclineKey, p.DeclineStream = target, now+7*86400, key, evidence.Stream
+		}
+	} else if !p.Locked && h.AlertGroup == "" {
+		p.DeclineTokens, p.DeclineUntil, p.DeclineKey, p.DeclineStream = 0, 0, "", false
 	}
 	return target
 }

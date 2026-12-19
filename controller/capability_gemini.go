@@ -185,7 +185,7 @@ func (d *geminiCapabilityDiscovery) register(ctx context.Context, channels []*mo
 						current.RunningUntil > time.Now().Unix() {
 						return model.ErrCapabilityChanged
 					}
-					resetCapabilityRoute(current, hash, upstream)
+					current.ResetRoute(hash, upstream)
 					current.ConfigVersion++
 					return nil
 				})
@@ -199,8 +199,8 @@ func (d *geminiCapabilityDiscovery) register(ctx context.Context, channels []*mo
 			}
 			p := model.ChannelCapability{
 				ChannelID: ch.Id, Model: name, UpstreamModel: upstream, RouteHash: hash, Protocol: "gemini",
-				GeminiDefault: true, ConfigVersion: 1, State: "unknown", Strategy: "monitor", BehaviorMode: "auto",
-				AutoProbe: true, InitialProbeMode: "health_check", ProbeTarget: 8192,
+				GeminiDefault: true, ConfigVersion: 1, State: "unknown", Strategy: "auto", BehaviorMode: "auto",
+				AutoProbe: true, InitialProbeMode: "health_check", ProbeTarget: model.GeminiProbeTarget,
 			}
 			p.Identity = capabilityIdentity(&p)
 			if !known[p.Identity] {
@@ -228,7 +228,7 @@ func (s *capabilityPolicies) geminiConversion(route capabilityRoute) *model.Chan
 	}
 	return &model.ChannelCapability{
 		ChannelID: native.ChannelID, Model: native.Model, Protocol: route.protocol, UpstreamModel: native.UpstreamModel,
-		RouteHash: native.RouteHash, ConfigVersion: 1, State: "unknown", Strategy: "monitor", BehaviorMode: "auto",
+		RouteHash: native.RouteHash, ConfigVersion: 1, State: "unknown", Strategy: "auto", BehaviorMode: "auto",
 		GeminiDefault: true, GeminiChannel: true, InitialProbeMode: "health_check", ProbeTarget: native.ProbeTarget,
 	}
 }
@@ -289,4 +289,51 @@ func (s *capabilityPolicies) registerGeminiObservations(ctx context.Context, pen
 			batches[registered.ID] = append(batches[registered.ID], obs)
 		}
 	}
+}
+
+// Ingress behavior, quality and probe history remain separate. Only share the
+// bound in the read snapshot after this ingress has itself reached the same
+// wire, using the same mapped model, route and credential. Never persist a
+// synthesized pass, spend or protocol event in another profile.
+func shareGeminiProbeEvidence(profiles []model.ChannelCapability, now time.Time) {
+	native := make(map[capabilityRoute]*model.ChannelCapability)
+	for i := range profiles {
+		p := &profiles[i]
+		if p.GeminiDefault && p.GeminiChannel && p.Protocol == "gemini" && p.State != "stale" && p.ProbeProtocol != "" && p.ReliableTokens > 0 {
+			native[capabilityRoute{channel: p.ChannelID, model: p.Model}] = p
+		}
+	}
+	for i := range profiles {
+		p := &profiles[i]
+		if !p.GeminiDefault || !p.GeminiChannel || p.Protocol == "gemini" || p.State == "stale" || p.Locked || p.ProbeProtocol != "" {
+			continue
+		}
+		source := native[capabilityRoute{channel: p.ChannelID, model: p.Model}]
+		if source == nil || source.RouteHash != p.RouteHash || source.UpstreamModel != p.UpstreamModel {
+			continue
+		}
+		for _, event := range service.CapabilityProtocolCandidates(*p, nil, now) {
+			if event.KeyFingerprint != source.ProbeKey {
+				continue
+			}
+			if !event.Unsupported && event.UpstreamProtocol == source.ProbeProtocol && event.Ingress == p.Protocol && event.Source == "relay" {
+				p.ProbeKey, p.ProbeProtocol = source.ProbeKey, source.ProbeProtocol
+				p.ProbeBoundary, p.ProbeMisses, p.ReliableTokens = source.ProbeBoundary, source.ProbeMisses, source.ReliableTokens
+			}
+			break
+		}
+	}
+}
+
+func (s *capabilityPolicies) observeGeminiDemand(p *model.ChannelCapability, wire, credential string, demand int, at int64) {
+	native := s.profiles[capabilityRoute{channel: p.ChannelID, model: p.Model, protocol: "gemini"}]
+	if native == nil || !native.GeminiDefault || native.Locked || native.RouteHash != p.RouteHash || native.UpstreamModel != p.UpstreamModel ||
+		native.ProbeProtocol != "" && native.ProbeProtocol != wire || native.ProbeProtocol == "" && wire != "gemini" ||
+		native.ProbeKey != "" && native.ProbeKey != credential {
+		return
+	}
+	if demand <= native.DemandTokens || native.DemandTokens >= native.ProbeTarget {
+		return
+	}
+	queueCapabilityObservation(service.CapabilityObservation{ProfileID: native.ID, Version: native.ConfigVersion, At: at, DemandOnly: true, Estimated: demand})
 }

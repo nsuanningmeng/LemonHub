@@ -41,7 +41,7 @@ var toolStrategies = struct {
 	invalidating: make(map[string]*toolStrategyRead),
 }
 
-func forgetToolStrategy(key string) {
+func ForgetToolStrategy(key string) {
 	toolStrategies.Lock()
 	toolStrategies.entries.Delete(key)
 	toolStrategies.Unlock()
@@ -176,7 +176,8 @@ func CachedToolStrategy(ctx context.Context, key string, requestBytes int64, pre
 
 func toolRefreshDue(entry model.ToolCompatibility, now time.Time) bool {
 	return entry.ProbeID == "" && entry.Strategy != "" && ToolStrategy(entry.Strategy) != ToolUnknown &&
-		entry.ExpiresAt > now.Unix() && entry.ExpiresAt <= now.Add(toolRefreshWindow).Unix() &&
+		entry.ExpiresAt > now.Unix() && !entry.Locked && entry.ContextFloor == 0 &&
+		(entry.DegradedAt > 0 || entry.ExpiresAt <= now.Add(toolRefreshWindow).Unix()) &&
 		entry.RecheckAfter <= now.Unix() && entry.RefreshAfter <= now.Unix()
 }
 
@@ -248,7 +249,7 @@ func TryChannelToolProbe(ctx context.Context, channelID int, nextCheckAt int64, 
 		}
 	}
 	cancelClaim()
-	defer forgetToolStrategy(key)
+	defer ForgetToolStrategy(key)
 
 	probeCtx, cancelProbe := context.WithTimeout(ctx, 8*time.Second)
 	strategy, err := runToolProbe(probeCtx, detect)
@@ -315,7 +316,7 @@ func refreshToolStrategy(entry model.ToolCompatibility, prepare func() func(cont
 				common.SysError("tool compatibility refresh failed")
 			}
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 190*time.Second)
 		defer cancel()
 		claimed, err := model.ClaimToolCompatibilityRefresh(ctx, entry.CacheKey, entry.Strategy, entry.ExpiresAt, now.Unix(), refreshAfter)
 		if err != nil || !claimed {
@@ -328,7 +329,7 @@ func refreshToolStrategy(entry model.ToolCompatibility, prepare func() func(cont
 		}
 		saved, _ := model.FinishToolCompatibilityRefresh(ctx, entry.CacheKey, entry.Strategy, entry.ExpiresAt, refreshAfter, string(strategy), time.Now().Add(toolStrategyTTL).Unix())
 		if saved {
-			forgetToolStrategy(entry.CacheKey)
+			ForgetToolStrategy(entry.CacheKey)
 		}
 	}()
 }
@@ -406,8 +407,14 @@ func startDetachedToolProbe(key string, call *toolProbeCall, prepare func() func
 				common.SysError("background tool probe failed")
 			}
 		}()
-		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		ctx, cancel := context.WithTimeout(context.Background(), 190*time.Second)
 		defer cancel()
-		call.strategy, call.err = resolveLeasedToolProbe(ctx, key, detect)
+		call.strategy, call.err = resolveLeasedToolProbe(ctx, key, detect, false)
 	}()
+}
+
+// A lock also forbids automatic prompt verification after a 400/422.
+func ToolStrategyLocked(ctx context.Context, key string, weight int64) bool {
+	entry, err := readToolStrategy(ctx, key, weight, false)
+	return err != nil || entry.Locked
 }

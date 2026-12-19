@@ -37,7 +37,7 @@ func streamFrameFixture(t *testing.T, writer http.ResponseWriter) (*gin.Context,
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 	c, _ := gin.CreateTestContext(writer)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions, IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "gpt-test", SupportStreamOptions: true}, ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{}}
+	info := &relaycommon.RelayInfo{RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions, IsStream: true, DisablePing: true, ChannelMeta: &relaycommon.ChannelMeta{ChannelType: constant.ChannelTypeOpenAI, UpstreamModelName: "test-model", SupportStreamOptions: true}, ClaudeConvertInfo: &relaycommon.ClaudeConvertInfo{}}
 	info.SetEstimatePromptTokens(3)
 	return c, info
 }
@@ -84,7 +84,7 @@ func TestOpenAIStreamCombinedUsageRetainsEverySemanticFrame(t *testing.T) {
 				c, info := streamFrameFixture(t, rec)
 				info.ShouldIncludeUsage = include
 				frame := `{"id":"x","model":"gpt-test","choices":[{"index":1,"delta":` + delta + `}],"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16}}`
-				usage, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + frame + "\n\ndata: [DONE]\n\n"))})
+				usage, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + frame + "\n\ndata: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))})
 				require.Nil(t, apiErr)
 				require.NotNil(t, usage)
 				assert.Equal(t, 16, usage.TotalTokens)
@@ -158,7 +158,14 @@ func TestOpenAIStreamFinishAndPureUsagePolicy(t *testing.T) {
 		t.Run(reason, func(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, info := streamFrameFixture(t, rec)
-			frame := `{"choices":[{"index":0,"delta":{},"finish_reason":"` + reason + `"}],"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16}}`
+			delta := `{"content":"answer"}`
+			if reason == "tool_calls" {
+				delta = `{"tool_calls":[{"id":"c","function":{"name":"lookup","arguments":"{}"}}]}`
+			}
+			if reason == "length" || reason == "content_filter" {
+				delta = "{}"
+			}
+			frame := `{"choices":[{"index":0,"delta":` + delta + `,"finish_reason":"` + reason + `"}],"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16}}`
 			tail := `{"choices":[],"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16}}`
 			usage, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + frame + "\n\ndata: " + tail + "\n\ndata: [DONE]\n\n"))})
 			require.Nil(t, apiErr)
@@ -264,7 +271,7 @@ func TestOpenAIStreamUnknownTopLevelUsageFramePreserved(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c, info := streamFrameFixture(t, rec)
 	frame := `{"choices":[],"vendor_top":{"keep":true},"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16}}`
-	usage, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + frame + "\n\ndata: [DONE]\n\n"))})
+	usage, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + frame + "\n\ndata: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))})
 	require.Nil(t, apiErr)
 	assert.Equal(t, 16, usage.TotalTokens)
 	assert.Contains(t, rec.Body.String(), `"vendor_top":{"keep":true}`)
@@ -277,10 +284,10 @@ func TestOpenAIStreamEmptyErrorEnvelopeIsNotSemanticUsageOutput(t *testing.T) {
 			rec := httptest.NewRecorder()
 			c, info := streamFrameFixture(t, rec)
 			frame := `{"choices":[],"error":` + empty + `,"usage":{"prompt_tokens":11,"completion_tokens":5,"total_tokens":16}}`
-			usage, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + frame + "\n\ndata: [DONE]\n\n"))})
+			usage, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + frame + "\n\ndata: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n"))})
 			require.Nil(t, apiErr)
 			assert.Equal(t, 16, usage.TotalTokens)
-			assert.Equal(t, "data: [DONE]\n\n", rec.Body.String())
+			assert.Equal(t, "data: {\"choices\":[{\"index\":1,\"delta\":{\"content\":\"answer\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", rec.Body.String())
 		})
 	}
 }

@@ -40,7 +40,7 @@ func toolCompatibilityTestDB(t *testing.T) *gorm.DB {
 	before := model.DB
 	model.DB = db
 	t.Cleanup(func() { model.DB = before; assert.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	return db
 }
 
@@ -250,7 +250,6 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 
 func TestChannelToolCheckPreservesExplicitLimitsAndCustomMessages(t *testing.T) {
 	db := toolCompatibilityTestDB(t)
-	require.NoError(t, db.AutoMigrate(&model.Channel{}))
 	for _, tc := range []struct {
 		name, content, limit, override string
 		wantProbe                      bool
@@ -261,7 +260,8 @@ func TestChannelToolCheckPreservesExplicitLimitsAndCustomMessages(t *testing.T) 
 		{name: "same explicit completion limit", content: `"hi"`, limit: "max_completion_tokens", override: `{"operations":[{"mode":"set","path":"max_completion_tokens","value":16}]}`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			ch := model.Channel{Status: common.ChannelStatusEnabled}
+			ch := model.Channel{Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeMistral}
+			ch.SetSetting(dto.ChannelSettings{ToolCallCompatibilityEnabled: true})
 			require.NoError(t, db.Create(&ch).Error)
 			due := time.Now().Add(-time.Minute).Unix()
 			ok, err := model.ScheduleChannelToolCheck(t.Context(), ch.Id, 0, due)
@@ -447,4 +447,144 @@ func TestToolProbeEnterpriseAndMalformedReplies(t *testing.T) {
 			}
 		})
 	}
+}
+
+func setupToolProbeBudget(t *testing.T) {
+	t.Helper()
+	require.NoError(t, model.DB.AutoMigrate(&model.ToolCompatibility{}, &model.CapabilitySettings{}, &model.CapabilityProbe{}, &model.ChannelCapability{}, &model.Channel{}))
+	for _, id := range []int{1, 355} {
+		ch := model.Channel{Id: id, Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeOpenAI}
+		ch.SetSetting(dto.ChannelSettings{ToolCallCompatibilityEnabled: true})
+		require.NoError(t, model.DB.Create(&ch).Error)
+	}
+	require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true, ProbesEnabled: true, DailyTokens: 65536, ChannelDailyTokens: 16384, CooldownHours: 24}))
+}
+
+func TestToolCompatibilityLongFailureOnlyChangesMatchingRoute(t *testing.T) {
+	toolCompatibilityTestDB(t)
+	require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true}))
+	var turns atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		turns.Add(1)
+		body, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		assert.NotContains(t, string(body), "verify_tool")
+		if !gjson.GetBytes(body, "tools").Exists() {
+			assert.Contains(t, gjson.GetBytes(body, "messages.0.content").Str, "weather")
+			_, _ = io.WriteString(w, "prompt")
+			return
+		}
+		_, _ = io.WriteString(w, "native")
+	}))
+	defer upstream.Close()
+	for _, tc := range []struct {
+		tokens     int
+		credential string
+		stream     bool
+		want       string
+		failure    bool
+	}{
+		{636, "first", true, "native", false},
+		{11007, "first", true, "native", true},
+		{11007, "first", true, "native", true},
+		{11007, "first", true, "prompt", false},
+		{637, "first", true, "native", false},
+		{11007, "second", true, "native", false},
+		{11007, "first", false, "native", false},
+	} {
+		data := []byte(fmt.Sprintf(`{"model":"mapped","messages":[{"role":"user","content":"Paris?"}],"tools":[{"type":"function","function":{"name":"weather"}}],"tool_choice":"required","stream":%t}`, tc.stream))
+		var chat dto.GeneralOpenAIRequest
+		require.NoError(t, common.Unmarshal(data, &chat))
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+		info := &relaycommon.RelayInfo{IsStream: tc.stream, Request: &chat, RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions,
+			ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 355, ChannelType: constant.ChannelTypeOpenAI, ApiType: constant.APITypeOpenAI, ApiKey: tc.credential, ChannelSetting: dto.ChannelSettings{ToolCallCompatibilityEnabled: true}}}
+		info.SetEstimatePromptTokens(tc.tokens)
+		relaycommon.AppendRequestConversionFromRequest(info, &chat)
+		resp, err := DoApiRequest(contextHTTPAdaptor{target: upstream.URL}, c, info, bytes.NewReader(data))
+		require.NoError(t, err)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		require.NoError(t, resp.Body.Close())
+		assert.Equal(t, tc.want, string(body))
+		require.NotNil(t, info.ToolCompatibility)
+		if tc.failure {
+			_, err = info.ToolCompatibility.ResolveText("ordinary answer")
+			require.Error(t, err)
+		}
+	}
+	assert.EqualValues(t, 7, turns.Load())
+	var strategy model.ToolCompatibility
+	require.NoError(t, model.DB.Where("strategy = ?", "prompt").Take(&strategy).Error)
+	assert.Equal(t, 8192, strategy.ContextFloor)
+	assert.True(t, strategy.Stream)
+	assert.Equal(t, "mapped", strategy.UpstreamModel)
+}
+
+func TestToolProbeCostOverrunStopsBeforeSecondSend(t *testing.T) {
+	db := toolCompatibilityTestDB(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		_, _ = io.WriteString(w, `{
+			"choices":[{"message":{"content":"ignoring tools"},"finish_reason":"stop"}],
+			"usage":{"prompt_tokens":64,"completion_tokens":1056,"total_tokens":1120}
+		}`)
+	}))
+	defer upstream.Close()
+	probe := toolProbe{adaptor: contextHTTPAdaptor{target: upstream.URL}, info: &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 355}}, url: upstream.URL, model: "mapped"}
+	probe.target = probe.route("cost-overrun")
+	assert.Equal(t, service.ToolUnknown, probe.detect(t.Context()))
+	assert.EqualValues(t, 1, calls.Load())
+	var record model.CapabilityProbe
+	require.NoError(t, db.First(&record).Error)
+	assert.Equal(t, "output_overrun", record.Result)
+	assert.Equal(t, 1120, record.Tokens)
+}
+
+func TestToolProbeRecoveryUsesMandatoryChoiceAndCountsAbortedAttempt(t *testing.T) {
+	db := toolCompatibilityTestDB(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		if calls.Add(1) == 1 {
+			assert.Equal(t, "required", gjson.GetBytes(raw, "tool_choice").Str)
+			_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"No call"},"finish_reason":"stop"}],"usage":{"prompt_tokens":988,"completion_tokens":12,"total_tokens":1000}}`)
+			return
+		}
+		assert.False(t, gjson.GetBytes(raw, "tool_choice").Exists())
+		panic(http.ErrAbortHandler)
+	}))
+	defer upstream.Close()
+	probe := toolProbe{adaptor: contextHTTPAdaptor{target: upstream.URL}, info: &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 355}}, url: upstream.URL, model: "mapped"}
+	probe.target = probe.route("recovery")
+	previous := probe.target
+	previous.DegradedAt, previous.Strategy = time.Now().Unix(), "prompt"
+	require.NoError(t, db.Create(&previous).Error)
+	assert.Equal(t, service.ToolUnknown, probe.detect(t.Context()))
+	assert.EqualValues(t, 2, calls.Load())
+	var record model.CapabilityProbe
+	require.NoError(t, db.First(&record).Error)
+	assert.Equal(t, "unknown", record.Result)
+	assert.Equal(t, 1000+record.ReservedTokens/2, record.Tokens)
+}
+
+func TestToolProbeStopsWhenAdministratorLocksBeforeFallback(t *testing.T) {
+	db := toolCompatibilityTestDB(t)
+	var calls atomic.Int32
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.NoError(t, model.SetChannelToolStrategy(r.Context(), 355, model.ToolStrategyEdit{CacheKey: "learning", Strategy: "native"}))
+		_, _ = io.WriteString(w, `{"choices":[{"message":{"content":"No call"},"finish_reason":"stop"}],"usage":{"prompt_tokens":22,"completion_tokens":2}}`)
+	}))
+	defer upstream.Close()
+	probe := toolProbe{adaptor: contextHTTPAdaptor{target: upstream.URL}, info: &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 355}}, url: upstream.URL, model: "mapped"}
+	probe.target = probe.route("learning")
+	require.NoError(t, db.Create(&probe.target).Error)
+	assert.Equal(t, service.ToolUnknown, probe.detect(t.Context()))
+	assert.EqualValues(t, 1, calls.Load())
+	var record model.CapabilityProbe
+	require.NoError(t, db.First(&record).Error)
+	assert.Equal(t, 24, record.Tokens)
 }

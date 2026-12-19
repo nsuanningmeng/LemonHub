@@ -107,7 +107,6 @@ func TestGeminiToolCompatibilityPreservesUntouchedReplies(t *testing.T) {
 		{"cited text", `{"content":{"parts":[` + call + `]},"finishReason":"STOP","citationMetadata":{"citationSources":[{"uri":"https://example.org"}]}}`},
 		{"grounded text", `{"content":{"parts":[` + call + `]},"finishReason":"STOP","groundingMetadata":{"groundingSupports":[{"segment":{"startIndex":0}}]}}`},
 		{"refused", `{"content":{"parts":[` + call + `]},"finishReason":"STOP","refusal":"blocked"}`},
-		{"thought", `{"content":{"parts":[{"thought":true,"text":"<tool_calls>[{\"name\":\"lookup\",\"arguments\":{}}]</tool_calls>"}]},"finishReason":"STOP"}`},
 		{"mixed text", `{"content":{"parts":[{"text":"example "},` + call + `]},"finishReason":"STOP"}`},
 		{"code", `{"content":{"parts":[` + call + `,{"executableCode":{"code":"x"}}]},"finishReason":"STOP"}`},
 		{"no stop", `{"content":{"parts":[` + call + `]}}`},
@@ -133,6 +132,7 @@ func TestGeminiToolCompatibilityErrors(t *testing.T) {
 	}{
 		{"required unverified", `{"candidates":[{"content":{"parts":[{"text":"plain"}]},"finishReason":"STOP"}]}`, toolcompat.Policy{Required: true}, true},
 		{"forbidden native", `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"private","args":{}}}]},"finishReason":"STOP"}]}`, toolcompat.Policy{Allowed: map[string]bool{}}, true},
+		{"truncated arguments", `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"run","args":"incomplete"}}]},"finishReason":"MAX_TOKENS"}]}`, toolcompat.Policy{Allowed: map[string]bool{"run": true}}, false},
 		{"parallel forbidden", `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"run","args":{}}},{"functionCall":{"name":"run","args":{}}}]},"finishReason":"STOP"}]}`, toolcompat.Policy{Allowed: map[string]bool{"run": true}}, true},
 		{"ambiguous key", `{"candidates":[{"content":{"parts":[{"text":"private","text":"foo"}]},"finishReason":"STOP"}]}`, toolcompat.Policy{}, false},
 		{"ambiguous call aliases", `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"run","args":{}},"function_call":{"name":"private","args":{}}}]},"finishReason":"STOP"}]}`, toolcompat.Policy{Allowed: map[string]bool{"run": true}}, false},
@@ -233,8 +233,8 @@ func TestGeminiToolCompatibilityRequiresUnfilteredStop(t *testing.T) {
 		required  bool
 		wantError bool
 	}{
-		{name: "truncated"},
-		{name: "transport done", end: "[DONE]"},
+		{name: "truncated", wantError: true},
+		{name: "transport done", end: "[DONE]", wantError: true},
 		{name: "filtered", end: `{"candidates":[{"finishReason":"SAFETY"}]}`},
 		{name: "refusal", end: `{"candidates":[{"finishReason":"STOP","refusal":"blocked"}]}`},
 		{name: "mixed text", end: `{"candidates":[{"content":{"parts":[{"text":" is an example"}]},"finishReason":"STOP"}]}`},
@@ -250,7 +250,12 @@ func TestGeminiToolCompatibilityRequiresUnfilteredStop(t *testing.T) {
 			if tc.wantError {
 				require.NotNil(t, apiErr)
 				assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
-				assert.Empty(t, body)
+				if tc.name == "truncated" || tc.name == "transport done" {
+					assert.NotContains(t, body, "functionCall")
+					assert.Equal(t, text, gjson.Get(strings.TrimPrefix(body, "data: "), "candidates.0.content.parts.0.text").String())
+				} else {
+					assert.Empty(t, body)
+				}
 				return
 			}
 			require.Nil(t, apiErr)

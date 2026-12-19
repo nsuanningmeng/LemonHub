@@ -60,5 +60,8 @@ func TestChannelCapabilityRoutePermissions(t *testing.T) {
 	assertChannelRoutePermission(t, http.MethodPost, "/capabilities", authz.ChannelSensitiveWrite, controller.CreateChannelCapability)
 	assertChannelRoutePermission(t, http.MethodPut, "/capabilities/:id", authz.ChannelSensitiveWrite, controller.UpdateChannelCapability)
 	assertChannelRoutePermission(t, http.MethodPost, "/capabilities/:id/probe", authz.ChannelSensitiveWrite, controller.ProbeChannelCapability)
+	assertChannelRoutePermission(t, http.MethodPost, "/capabilities/:id/reset", authz.ChannelSensitiveWrite, controller.ResetChannelCapability)
+	assertChannelRoutePermission(t, http.MethodGet, "/capabilities/tools/:channel_id", authz.ChannelSensitiveWrite, controller.ListChannelToolStrategies)
+	assertChannelRoutePermission(t, http.MethodPost, "/capabilities/tools/:channel_id", authz.ChannelSensitiveWrite, controller.SetChannelToolStrategy)
 	assertChannelRoutePermission(t, http.MethodDelete, "/capabilities/:id", authz.ChannelSensitiveWrite, controller.DeleteChannelCapability)
 }

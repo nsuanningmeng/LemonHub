@@ -43,7 +43,7 @@ func TestChannelToolProbeAndFirstRelay(t *testing.T) {
 		{name: "streaming repair", endpoint: constant.EndpointTypeOpenAI, stream: true, nativeResponse: "text", wantTest: []string{"native probe"}, wantRelay: []string{"native"}},
 		{name: "tools rejected", nativeResponse: "error", wantTest: []string{"native probe", "prompt probe"}, wantRelay: []string{"prompt"}},
 		{name: "tools silently ignored", nativeResponse: "ignore", wantTest: []string{"native probe", "prompt probe"}, wantRelay: []string{"request"}},
-		{name: "inconclusive check leaves detection to the caller", transient: true, nativeResponse: "tool_calls", wantTest: []string{"unavailable", "hi"}, wantRelay: []string{"native probe", "native"}},
+		{name: "inconclusive check respects the paid cooldown", transient: true, nativeResponse: "tool_calls", wantTest: []string{"unavailable", "hi"}, wantRelay: []string{"native"}},
 		{name: "disabled", disabled: true, wantTest: []string{"hi"}},
 		{name: "passthrough", passthrough: true, wantTest: []string{"hi"}},
 		{name: "global passthrough", globalPass: true, wantTest: []string{"hi"}},
@@ -53,7 +53,7 @@ func TestChannelToolProbeAndFirstRelay(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, user, token, _ := cancellationHostFixture(t, "openai")
-			require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+			setupToolProbeBudget(t)
 			model_setting.GetGlobalSettings().PassThroughRequestEnabled = tc.globalPass
 			mock := &toolCompatibilityUpstream{t: t, nativeResponse: tc.nativeResponse, stream: tc.stream}
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -159,7 +159,7 @@ func TestChannelToolProbeAndFirstRelay(t *testing.T) {
 
 func TestChannelToolProbeAutomaticCheckIsolatesHealthAndStreamMode(t *testing.T) {
 	db, user, _, _ := cancellationHostFixture(t, "openai")
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	previous := common.AutomaticDisableChannelEnabled
 	common.AutomaticDisableChannelEnabled = true
 	t.Cleanup(func() { common.AutomaticDisableChannelEnabled = previous })
@@ -237,7 +237,7 @@ func TestChannelToolProbeAutomaticCheckIsolatesHealthAndStreamMode(t *testing.T)
 
 func TestGeminiDefaultToolCheckSharedWithNativeTraffic(t *testing.T) {
 	db, user, token, _ := cancellationHostFixture(t, "openai")
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	var probes, normal, actual atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

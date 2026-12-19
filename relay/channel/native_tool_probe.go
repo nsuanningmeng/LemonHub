@@ -57,6 +57,9 @@ func (p toolProbe) nativePayload(probe *dto.GeneralOpenAIRequest) ([]byte, error
 		if len(probe.Tools) != 0 {
 			fn := probe.Tools[0].Function
 			fields["tools"] = []map[string]any{{"type": "function", "name": fn.Name, "description": fn.Description, "parameters": fn.Parameters}}
+			if probe.ToolChoice == "required" {
+				fields["tool_choice"] = "required"
+			}
 		}
 	case types.RelayFormatClaude:
 		fields["max_tokens"] = limit
@@ -67,6 +70,9 @@ func (p toolProbe) nativePayload(probe *dto.GeneralOpenAIRequest) ([]byte, error
 		if len(probe.Tools) != 0 {
 			fn := probe.Tools[0].Function
 			fields["tools"] = []dto.Tool{{Name: fn.Name, Description: fn.Description, InputSchema: fn.Parameters}}
+			if probe.ToolChoice == "required" {
+				fields["tool_choice"] = map[string]string{"type": "any"}
+			}
 		}
 	case types.RelayFormatGemini:
 		// Model and streaming mode are encoded in the Gemini URL.
@@ -101,6 +107,9 @@ func (p toolProbe) nativePayload(probe *dto.GeneralOpenAIRequest) ([]byte, error
 			fields["tools"] = []dto.GeminiChatTool{{FunctionDeclarations: []dto.GeminiFunctionDeclaration{
 				{Name: fn.Name, Description: fn.Description, Parameters: fn.Parameters},
 			}}}
+			if probe.ToolChoice == "required" {
+				fields["toolConfig"] = map[string]any{"functionCallingConfig": map[string]string{"mode": "ANY"}}
+			}
 		}
 	default:
 		return nil, errors.New("unsupported native tool probe format")

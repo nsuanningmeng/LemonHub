@@ -96,10 +96,12 @@ func changeSubscriptionBilling(p SubscriptionBillingParams, operation string) (*
 		}
 		if p.TokenId > 0 {
 			var identityToken Token
-			if err := tx.Select("id", "user_id", "site_id", "key").Where("id = ?", p.TokenId).First(&identityToken).Error; err != nil {
+			// The original pre-consume can outlive a soft-deleted token. It
+			// must still settle or refund, without permitting new reservations.
+			if err := tx.Unscoped().Select("id", "user_id", "site_id", "key", "deleted_at").Where("id = ?", p.TokenId).First(&identityToken).Error; err != nil {
 				return err
 			}
-			if identityToken.UserId != p.UserId || identityToken.SiteId != identityUser.SiteId || identityToken.Key != p.TokenKey {
+			if identityToken.UserId != p.UserId || identityToken.SiteId != identityUser.SiteId || identityToken.Key != p.TokenKey || (operation == "reserve" && identityToken.DeletedAt.Valid) {
 				return ErrSubscriptionBillingConflict
 			}
 		}
@@ -186,10 +188,10 @@ func changeSubscriptionBilling(p SubscriptionBillingParams, operation string) (*
 		var token Token
 		tokenDelta := 0
 		if p.TokenId > 0 {
-			if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", p.TokenId, p.UserId).First(&token).Error; err != nil {
+			if err := lockForUpdate(tx.Unscoped()).Where("id = ? AND user_id = ?", p.TokenId, p.UserId).First(&token).Error; err != nil {
 				return err
 			}
-			if token.Key != p.TokenKey {
+			if token.Key != p.TokenKey || token.SiteId != identityUser.SiteId || (operation == "reserve" && token.DeletedAt.Valid) {
 				return ErrSubscriptionBillingConflict
 			}
 			tokenDelta = actual - p.TokenConsumedQuota
@@ -218,7 +220,7 @@ func changeSubscriptionBilling(p SubscriptionBillingParams, operation string) (*
 			kind  string
 			delta int64
 		}{{taskBillingCacheUser, -walletDelta}, {taskBillingCacheToken, -int64(tokenDelta)}} {
-			if target.delta == 0 {
+			if target.delta == 0 || (target.kind == taskBillingCacheToken && token.DeletedAt.Valid) {
 				continue
 			}
 			mutation, err := prepared.begin(target.kind, target.delta, p.RequestId, operation == "reserve" && target.kind == taskBillingCacheToken && !token.UnlimitedQuota)
@@ -240,7 +242,7 @@ func changeSubscriptionBilling(p SubscriptionBillingParams, operation string) (*
 			}
 		}
 		if tokenDelta != 0 {
-			if err := tx.Model(&Token{}).Where("id = ?", token.Id).Updates(map[string]any{"remain_quota": token.RemainQuota - tokenDelta, "used_quota": token.UsedQuota + tokenDelta, "accessed_time": common.GetTimestamp()}).Error; err != nil {
+			if err := tx.Unscoped().Model(&Token{}).Where("id = ?", token.Id).Updates(map[string]any{"remain_quota": token.RemainQuota - tokenDelta, "used_quota": token.UsedQuota + tokenDelta, "accessed_time": common.GetTimestamp()}).Error; err != nil {
 				return err
 			}
 		}

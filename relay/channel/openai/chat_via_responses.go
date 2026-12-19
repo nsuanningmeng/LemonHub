@@ -20,7 +20,40 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
+
+// A provider cancellation has no successful Chat terminal. Its snapshot
+// can include text or calls that were never forwarded to the client.
+func cancelledResponsesSnapshot(eventType string, response *dto.OpenAIResponsesResponse) bool {
+	if eventType == "response.cancelled" || eventType == "response.canceled" {
+		return true
+	}
+	if response == nil {
+		return false
+	}
+	status := strings.TrimSpace(gjson.ParseBytes(response.Status).Str)
+	return strings.EqualFold(status, "cancelled") || strings.EqualFold(status, "canceled")
+}
+
+// The streaming converter renders only output_text from terminal snapshots.
+// Preserve refusals and text aliases accepted by compatible gateways.
+func normalizeResponsesMessageText(resp *dto.OpenAIResponsesResponse) {
+	for i := range resp.Output {
+		item := &resp.Output[i]
+		if item.Type != "message" {
+			continue
+		}
+		for j := range item.Content {
+			part := &item.Content[j]
+			if part.Refusal != "" && (part.Text == "" || part.Type == "refusal") {
+				part.Text, part.Type = part.Refusal, "output_text"
+			} else if (part.Type == "" || part.Type == "text") && part.Text != "" {
+				part.Type = "output_text"
+			}
+		}
+	}
+}
 
 func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
@@ -33,6 +66,7 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	var responsesResp dto.OpenAIResponsesResponse
 	body, err := io.ReadAll(resp.Body)
 	if errors.Is(err, toolcompat.ErrResponseTooLarge) {
+		info.MarkResponseFailure("invalid_tool", nil)
 		return nil, toolcompat.ResponseError(err)
 	}
 	if err != nil {
@@ -44,35 +78,47 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	if tools != nil {
 		if err := tools.validate(string(body), false); err != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
 	}
 	if err := common.Unmarshal(body, &responsesResp); err != nil {
 		if tools != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(errToolResponseInvalid)
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 
 	observed := responsesUsageAccumulator{info: info}
-	if tools != nil {
-		if responsesResp.Error != nil {
-			tools.policy.EmbeddedError(body)
-			if apiErr := ClassifyOpenAIEmbeddedError(responsesResp.Error); apiErr != nil {
-				return nil, apiErr
-			}
+	if apiErr := ClassifyOpenAIEmbeddedError(responsesResp.Error); apiErr != nil {
+		if tools != nil && tools.policy.EmbeddedError(body) {
+			info.MarkResponseFailure("invalid_tool", nil)
 		}
+		return nil, apiErr
+	}
+	if cancelledResponsesSnapshot("", &responsesResp) {
+		info.CapabilityProtocol = ""
+		return nil, info.MarkResponseFailure("abnormal_end", nil)
+	}
+	if tools != nil {
 		observed.observeResponse(&responsesResp)
-		if err := tools.complete(&responsesResp, false); err != nil {
+		_, err = tools.dropTruncatedCalls(&responsesResp, "", "")
+		if err == nil {
+			err = tools.complete(&responsesResp, false)
+		}
+		if err != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
 	}
 	if info.CapabilityProtocol != "" && !validCapabilityResponsesReply(&responsesResp, false) {
 		info.CapabilityProtocol = ""
 	}
-	if oaiError := responsesResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	if apiErr := checkResponsesAnswer(info, &responsesResp, true); apiErr != nil {
+		return nil, apiErr
 	}
+	normalizeResponsesMessageText(&responsesResp)
 	responsesResp.Model = info.PublicResponseModelName(responsesResp.Model)
 
 	chatResult, err := relayconvert.ConvertResponse(c, info, types.RelayFormatOpenAI, &responsesResp)
@@ -147,6 +193,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		var streamResp dto.ResponsesStreamResponse
 		if err := tools.decodeEvent(data, &streamResp); err != nil {
 			if tools != nil {
+				info.MarkResponseFailure("invalid_tool", nil)
 				return nil, toolcompat.ResponseError(err)
 			}
 			logger.LogError(c, "failed to unmarshal buffered responses stream event: "+err.Error())
@@ -161,15 +208,23 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 				evidence.observe(&streamResp, streamResp.Type == "response.completed" || streamResp.Type == "response.done")
 			}
 		}
+		completed, other, failed := responsesStreamTerminal(&streamResp, data)
+		if failed {
+			if tools != nil {
+				tools.embeddedError(data)
+			}
+			info.MarkResponseFailure("stream_error", nil)
+			return nil, responsesStreamUpstreamError(data)
+		}
+		if other && cancelledResponsesSnapshot(streamResp.Type, streamResp.Response) {
+			info.CapabilityProtocol = ""
+			return nil, info.MarkResponseFailure("abnormal_end", nil)
+		}
 		if tools != nil {
 			observed.observe(&streamResp)
-			completed, other, failed := responsesStreamTerminal(&streamResp, data)
-			if failed {
-				tools.embeddedError(data)
-				return nil, responsesStreamUpstreamError(data)
-			}
 			frames, err := tools.events(responseToolEvent{event: streamResp, data: data}, completed, other, false)
 			if err != nil {
+				info.MarkResponseFailure("invalid_tool", nil)
 				return nil, toolcompat.ResponseError(err)
 			}
 			for i := range frames {
@@ -178,31 +233,15 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		} else {
 			accumulator.ProcessEvent(&streamResp)
 		}
-		switch streamResp.Type {
-		case "response.completed", "response.done", "response.incomplete":
+		if completed || other {
 			finalResponse = streamResp.Response
-			if streamResp.Type == "response.incomplete" {
-				if finalResponse == nil {
-					finalResponse = &dto.OpenAIResponsesResponse{}
-				}
-				if len(finalResponse.Status) == 0 {
-					finalResponse.Status = []byte(`"incomplete"`)
-				}
+			if streamResp.Type == "response.incomplete" && finalResponse != nil && len(finalResponse.Status) == 0 {
+				finalResponse.Status = []byte(`"incomplete"`)
 			}
-		case "response.failed", "response.error":
-			if streamResp.Response != nil {
-				if oaiErr := streamResp.Response.GetOpenAIError(); oaiErr != nil && oaiErr.Type != "" {
-					streamErr = types.WithOpenAIError(*oaiErr, http.StatusInternalServerError)
-					break
-				}
-			}
-			streamErr = types.NewOpenAIError(fmt.Errorf("responses stream error: %s", streamResp.Type), types.ErrorCodeBadResponse, http.StatusInternalServerError)
-		}
-		if streamErr != nil || finalResponse != nil {
 			break
 		}
 	}
-	// A synthesized response after EOF is valid for compatibility only.
+	// Transport EOF or [DONE] alone must never synthesize completion.
 	if info.CapabilityProtocol != "" && !evidence.complete {
 		info.CapabilityProtocol = ""
 	}
@@ -215,19 +254,15 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 	if err := scanner.Err(); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
-	if finalResponse == nil && tools != nil && (len(tools.held) > 0 || tools.policy.Required) {
-		return nil, toolcompat.ResponseError(errToolResponseInvalid)
-	}
 	if finalResponse == nil {
-		finalResponse = &dto.OpenAIResponsesResponse{
-			ID:        helper.GetResponseID(c),
-			CreatedAt: dto.IntValue(time.Now().Unix()),
-			Model:     info.PublicResponseModelName(info.UpstreamModelName),
-			Status:    []byte(`"completed"`),
-		}
+		return nil, info.MarkResponseFailure("abnormal_end", nil)
 	}
 	finalResponse.Model = info.PublicResponseModelName(finalResponse.Model)
 	accumulator.SupplementResponseOutput(finalResponse)
+	normalizeResponsesMessageText(finalResponse)
+	if apiErr := checkResponsesAnswer(info, finalResponse, true); apiErr != nil {
+		return nil, apiErr
+	}
 
 	chatResult, err := relayconvert.ConvertResponse(c, info, types.RelayFormatOpenAI, finalResponse)
 	if err != nil {
@@ -290,6 +325,8 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	streamErr := (*types.NewAPIError)(nil)
 	accumulator := responsesUsageAccumulator{info: info}
 	var evidence responsesCapabilityEvidence
+	quality := answerQuality{convertedResponses: true}
+	var failureReason string
 
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo == nil {
 		info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
@@ -358,6 +395,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		if err := tools.decodeEvent(data, &streamResp); err != nil {
 			streamErr = types.NewOpenAIError(fmt.Errorf("invalid upstream Responses stream event"), types.ErrorCodeBadResponse, http.StatusBadGateway)
 			if tools != nil {
+				failureReason = "invalid_tool"
 				streamErr = toolcompat.ResponseError(err)
 			}
 			info.MarkUpstreamFailureStatus(streamErr.StatusCode)
@@ -372,10 +410,22 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			info.MarkDownstreamCancelled()
 			return
 		}
+		if otherTerminal && cancelledResponsesSnapshot(streamResp.Type, streamResp.Response) {
+			// Preserve measured usage for a delivered partial answer without
+			// estimating tokens from an undelivered cancellation snapshot.
+			if streamResp.Response != nil && streamResp.Response.Usage != nil {
+				accumulator.observeResponse(&dto.OpenAIResponsesResponse{Usage: streamResp.Response.Usage})
+			}
+			info.MarkOtherUpstreamTerminal()
+			failureReason = "abnormal_end"
+			streamErr = info.MarkResponseFailure(failureReason, nil)
+			sr.Stop(streamErr)
+			return
+		}
 		accumulator.observe(&streamResp)
 		if failed {
-			if tools != nil {
-				tools.embeddedError(data)
+			if tools != nil && tools.embeddedError(data) {
+				failureReason = "invalid_tool"
 			}
 			streamErr = responsesStreamUpstreamError(data)
 			info.MarkUpstreamFailureStatus(streamErr.StatusCode)
@@ -387,8 +437,32 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			var err error
 			frames, err = tools.events(frames[0], completed, otherTerminal, false)
 			if err != nil {
+				failureReason = "invalid_tool"
 				streamErr = toolcompat.ResponseError(err)
 				info.MarkUpstreamFailureStatus(streamErr.StatusCode)
+				sr.Stop(streamErr)
+				return
+			}
+		}
+		next := quality
+		if completed && tools != nil && len(tools.native) > 0 {
+			// A completed event may omit output after all call deltas were sent.
+			next.tool, next.finished = true, true
+		}
+		for i := range frames {
+			event := &frames[i].event
+			next.observeEvent(event)
+			if undeclaredResponseCall(info, event) {
+				failureReason = "invalid_tool"
+				streamErr = info.MarkResponseFailure(failureReason, nil)
+				sr.Stop(streamErr)
+				return
+			}
+		}
+		if completed || otherTerminal {
+			if reason := next.failure(); reason != "" {
+				failureReason = reason
+				streamErr = info.MarkResponseFailure(reason, nil)
 				sr.Stop(streamErr)
 				return
 			}
@@ -405,9 +479,16 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			streamErr = responsesStreamWriteError(c, c.Request.Context().Err())
 			return
 		}
+		if info.RelayFormat == types.RelayFormatGemini && (completed || otherTerminal) {
+			frames = tools.geminiEvents(frames)
+		}
 		for i := range frames {
 			streamResp := frames[i].event
+			if streamResp.Type == "response.refusal.delta" {
+				streamResp.Type = "response.output_text.delta"
+			}
 			if streamResp.Response != nil {
+				normalizeResponsesMessageText(streamResp.Response)
 				streamResp.Response.Model = info.PublicResponseModelName(streamResp.Response.Model)
 			}
 
@@ -429,6 +510,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 				}
 			}
 		}
+		quality = next
 		if c.Request.Context().Err() != nil {
 			info.MarkDownstreamCancelled()
 		}
@@ -439,13 +521,21 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	observeResponsesStreamEnd(c, info)
 	if tools != nil && info.StreamStatus != nil && errors.Is(info.StreamStatus.EndError, toolcompat.ErrResponseTooLarge) {
+		info.MarkResponseFailure("invalid_tool", quality.partial(accumulator.finish()))
 		return nil, toolcompat.ResponseError(toolcompat.ErrResponseTooLarge)
 	}
 	if tools != nil && !info.StreamOutcome().UpstreamCompleted && !info.StreamOutcome().OtherUpstreamTerminal && !info.StreamOutcome().UpstreamFailed && c.Request.Context().Err() == nil && (tools.policy.Required || len(tools.held) > 0) {
 		info.MarkUpstreamFailureStatus(http.StatusBadGateway)
+		info.MarkResponseFailure("invalid_tool", quality.partial(accumulator.finish()))
 		return nil, toolcompat.ResponseError(errToolResponseInvalid)
 	}
 	if info.StreamOutcome().UpstreamFailed {
+		if failureReason == "" {
+			failureReason = "stream_error"
+		}
+		if failureReason == "invalid_tool" || helper.StreamDataWritten(c) || quality.visible || quality.thinking {
+			info.MarkResponseFailure(failureReason, quality.partial(accumulator.finish()))
+		}
 		if streamErr != nil {
 			return nil, streamErr
 		}
@@ -458,6 +548,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		return usage, nil
 	}
 	usage := accumulator.finish()
+	if outcome := info.StreamOutcome(); !outcome.UpstreamCompleted && !outcome.OtherUpstreamTerminal {
+		return nil, info.MarkResponseFailure("abnormal_end", quality.partial(usage))
+	}
 	state.SetUsage(usage)
 	if c.Request.Context().Err() != nil {
 		return responsesConvertedWriteFailure(c, &accumulator, c.Request.Context().Err())

@@ -79,6 +79,7 @@ func adaptClaudeTools(policy *toolcompat.Policy, response *dto.ClaudeResponse, r
 		return nil, errClaudeToolResponse
 	}
 	var native int
+	seen := make(map[string]bool)
 	var text string
 	refused := root.Get("refusal").Type != gjson.Null
 	canParse := response.Type == "message" && (response.Role == "" || response.Role == "assistant") &&
@@ -86,6 +87,33 @@ func adaptClaudeTools(policy *toolcompat.Policy, response *dto.ClaudeResponse, r
 	blocks := root.Get("content").Array()
 	if len(blocks) != len(response.Content) {
 		return nil, errClaudeToolResponse
+	}
+	// Claude can truncate a tool_use block before its JSON is complete.
+	// Preserve ordinary output and the explicit limit, never expose a partial call.
+	if claudeIncomplete(response.StopReason) || response.StopReason == "content_filter" {
+		content := response.Content[:0]
+		var wire []json.RawMessage
+		for i, block := range response.Content {
+			if !unambiguousClaudeObject(blocks[i]) {
+				return nil, errClaudeToolResponse
+			}
+			if block.Type != "tool_use" {
+				content = append(content, block)
+				wire = append(wire, json.RawMessage(blocks[i].Raw))
+			}
+		}
+		if len(content) == len(response.Content) {
+			return data, nil
+		}
+		response.Content = content
+		if len(wire) == 0 {
+			return sjson.SetRawBytes(data, "content", []byte("[]"))
+		}
+		encoded, err := common.Marshal(wire)
+		if err != nil {
+			return nil, err
+		}
+		return sjson.SetRawBytes(data, "content", encoded)
 	}
 	for i, block := range response.Content {
 		if !unambiguousClaudeObject(blocks[i]) {
@@ -102,9 +130,15 @@ func adaptClaudeTools(policy *toolcompat.Policy, response *dto.ClaudeResponse, r
 				return nil, err
 			}
 			// Preserve argument integers in converted Chat and Responses replies.
-			if input := blocks[i].Get("input"); input.IsObject() {
-				response.Content[i].Input = json.RawMessage(input.Raw)
+			if strings.TrimSpace(block.Id) == "" || len(block.Id) > 512 || strings.HasPrefix(block.Id, toolcompat.EmulatedCallIDPrefix) || seen[block.Id] {
+				return nil, policy.InvalidCall()
 			}
+			seen[block.Id] = true
+			input := blocks[i].Get("input")
+			if err := policy.CheckArguments(block.Name, input.Raw); err != nil {
+				return nil, err
+			}
+			response.Content[i].Input = json.RawMessage(input.Raw)
 		case "thinking", "redacted_thinking":
 		case "text":
 			canParse = canParse && i == len(blocks)-1 && plainClaudeText(blocks[i])
@@ -113,7 +147,13 @@ func adaptClaudeTools(policy *toolcompat.Policy, response *dto.ClaudeResponse, r
 			canParse = false
 		}
 	}
-	if native > 0 || refused || (response.StopReason != "end_turn" && response.StopReason != "tool_use") {
+	if native > 0 {
+		if !refused && (response.StopReason == "tool_use" || response.StopReason == "end_turn") {
+			policy.ValidCall()
+		}
+		return data, nil
+	}
+	if refused || (response.StopReason != "end_turn" && response.StopReason != "tool_use") {
 		return data, nil
 	}
 	if !canParse {
@@ -153,17 +193,25 @@ func adaptClaudeTools(policy *toolcompat.Policy, response *dto.ClaudeResponse, r
 // Keep only a single possible text block. Plain auto output is released as
 // soon as its prefix rules out a call. Never synthesize before message_stop.
 type claudeToolStream struct {
-	policy           *toolcompat.Policy
-	started, stopped bool
-	index, native    int
-	block            string
-	plain            bool
-	refused          bool
-	text             strings.Builder
-	pending          []string
-	wire             int
-	terminal         string
+	policy             *toolcompat.Policy
+	started, stopped   bool
+	index, native      int
+	block              string
+	plain              bool
+	refused            bool
+	text               strings.Builder
+	pending            []string
+	wire               int
+	terminal           string
+	ids                map[string]bool
+	name, initialInput string
+	arguments          strings.Builder
+	callFrames         []string
+	calls              []claudeNativeCall
+	callBytes          int
 }
+
+type claudeNativeCall struct{ name, arguments string }
 
 func (s *claudeToolStream) releaseText(data string) []string {
 	s.plain = true
@@ -180,7 +228,9 @@ func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converte
 	}
 	kind := root.Get("type").Str
 	if root.Get("error").Type != gjson.Null || kind == "error" {
-		s.policy.EmbeddedError([]byte(data))
+		if s.policy.EmbeddedError(common.StringToByteSlice(data)) {
+			return nil, errClaudeToolResponse
+		}
 		if root.Get("error.type").Str == "" && root.Get("error").Type != gjson.String {
 			return nil, errClaudeToolResponse
 		}
@@ -227,6 +277,19 @@ func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converte
 			if err := s.policy.CheckNative(block.Get("name").Str, s.native); err != nil {
 				return nil, err
 			}
+			id := block.Get("id").Str
+			if s.ids == nil {
+				s.ids = make(map[string]bool)
+			}
+			if strings.TrimSpace(id) == "" || len(id) > 512 || strings.HasPrefix(id, toolcompat.EmulatedCallIDPrefix) || s.ids[id] {
+				return nil, s.policy.InvalidCall()
+			}
+			s.ids[id] = true
+			s.name = block.Get("name").Str
+			s.initialInput = block.Get("input").Raw
+			if s.initialInput != "" && !block.Get("input").IsObject() {
+				return nil, s.policy.InvalidCall()
+			}
 			s.plain = true
 		case "thinking", "redacted_thinking":
 		case "text":
@@ -246,6 +309,9 @@ func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converte
 			return nil, errClaudeToolResponse
 		}
 		s.refused = s.refused || delta.Get("refusal").Type != gjson.Null
+		if s.block == "tool_use" && delta.Get("type").Str != "input_json_delta" {
+			return nil, s.policy.InvalidCall()
+		}
 		switch delta.Get("type").Str {
 		case "text_delta":
 			if s.block != "text" || delta.Get("text").Type != gjson.String {
@@ -257,6 +323,11 @@ func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converte
 			if s.block != "tool_use" || delta.Get("partial_json").Type != gjson.String {
 				return nil, errClaudeToolResponse
 			}
+			fragment := delta.Get("partial_json").Str
+			if len(fragment) > toolcompat.MaxCallBytes-s.arguments.Len() {
+				return nil, toolcompat.ErrResponseTooLarge
+			}
+			s.arguments.WriteString(fragment)
 		default:
 			s.plain = s.plain || s.block == "text"
 		}
@@ -265,6 +336,18 @@ func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converte
 			return nil, errClaudeToolResponse
 		}
 		s.index++
+		if s.block == "tool_use" {
+			args := s.initialInput
+			if s.arguments.Len() > 0 {
+				if args != "" && (len(args) < 2 || strings.TrimSpace(args[1:len(args)-1]) != "") {
+					return nil, s.policy.InvalidCall()
+				}
+				args = s.arguments.String()
+			}
+			s.calls = append(s.calls, claudeNativeCall{s.name, args})
+			s.arguments.Reset()
+			s.name, s.initialInput = "", ""
+		}
 		s.block = ""
 	case "message_delta":
 		if s.block != "" || !unambiguousClaudeObject(root.Get("delta")) || root.Get("delta.stop_reason").Str == "" {
@@ -280,6 +363,16 @@ func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converte
 		return s.finish(data, info, converted)
 	default:
 		s.plain = true
+	}
+	// Native argument deltas are not a valid call until assembled. Hold
+	// all subsequent events until message_stop also confirms the turn ended.
+	if s.native > 0 {
+		if len(s.callFrames) >= 16384 || len(data) > (8<<20)-s.callBytes {
+			return nil, toolcompat.ErrResponseTooLarge
+		}
+		s.callFrames = append(s.callFrames, data)
+		s.callBytes += len(data)
+		return nil, nil
 	}
 	if s.plain || s.refused {
 		return s.releaseText(data), nil
@@ -307,8 +400,22 @@ func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converte
 func (s *claudeToolStream) finish(stop string, info *ClaudeResponseInfo, converted bool) ([]string, error) {
 	terminal := gjson.Parse(s.terminal)
 	reason := terminal.Get("delta.stop_reason").Str
+	if s.native > 0 {
+		if claudeIncomplete(reason) || reason == "content_filter" {
+			return append(s.pending, s.terminal, stop), nil
+		}
+		for _, call := range s.calls {
+			if err := s.policy.CheckArguments(call.name, call.arguments); err != nil {
+				return nil, err
+			}
+		}
+		if !s.refused && (reason == "tool_use" || reason == "end_turn") {
+			s.policy.ValidCall()
+		}
+		return append(append(s.pending, s.callFrames...), s.terminal, stop), nil
+	}
 	var calls []dto.ToolCallResponse
-	if s.native == 0 && !s.refused && (reason == "end_turn" || reason == "tool_use") && terminal.Get("delta.refusal").Type == gjson.Null {
+	if !s.refused && (reason == "end_turn" || reason == "tool_use") && terminal.Get("delta.refusal").Type == gjson.Null {
 		text := s.text.String()
 		if reason != "end_turn" {
 			text = ""

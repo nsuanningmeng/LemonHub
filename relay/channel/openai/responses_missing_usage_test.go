@@ -20,6 +20,11 @@ import (
 
 func runResponsesUsageStream(t *testing.T, events ...string) (*dto.Usage, *relaycommon.RelayInfo, *gin.Context, string) {
 	t.Helper()
+	return runResponsesStream(t, false, events...)
+}
+
+func runResponsesStream(t *testing.T, wantFailure bool, events ...string) (*dto.Usage, *relaycommon.RelayInfo, *gin.Context, string) {
+	t.Helper()
 	oldMode, oldTimeout := gin.Mode(), constant.StreamingTimeout
 	gin.SetMode(gin.TestMode)
 	constant.StreamingTimeout = 30
@@ -38,14 +43,24 @@ func runResponsesUsageStream(t *testing.T, events ...string) (*dto.Usage, *relay
 	}
 	resp := &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(body.String()))}
 	usage, apiErr := OaiResponsesStreamHandler(c, info, resp)
-	require.Nil(t, apiErr)
-	require.NotNil(t, usage)
+	if wantFailure {
+		require.NotNil(t, apiErr)
+		assert.Nil(t, usage)
+		assert.Nil(t, info.StreamOutcome().PartialUsage)
+	} else {
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+	}
 	return usage, info, c, w.Body.String()
 }
 
 func TestResponsesMissingUsageGeneratedDeltas(t *testing.T) {
 	for _, eventType := range []string{"response.output_text.delta", "response.function_call_arguments.delta", "response.reasoning_text.delta", "response.reasoning_summary_text.delta", "response.refusal.delta"} {
 		t.Run(eventType, func(t *testing.T) {
+			if eventType != "response.output_text.delta" && eventType != "response.refusal.delta" {
+				runResponsesStream(t, true, `{"type":"`+eventType+`","output_index":0,"delta":"generated output"}`)
+				return
+			}
 			usage, _, _, _ := runResponsesUsageStream(t, `{"type":"`+eventType+`","output_index":0,"delta":"generated output"}`)
 			assert.Equal(t, 37, usage.PromptTokens)
 			assert.Equal(t, service.CountTextToken("generated output", "test-model"), usage.CompletionTokens)
@@ -57,7 +72,7 @@ func TestResponsesMissingUsageGeneratedDeltas(t *testing.T) {
 func TestResponsesOpeningUsagePlaceholderDoesNotSuppressMissingTerminalEstimate(t *testing.T) {
 	usage, _, _, _ := runResponsesUsageStream(t,
 		`{"type":"response.created","response":{"status":"in_progress","usage":{"input_tokens":0,"output_tokens":0,"total_tokens":0}}}`,
-		`{"type":"response.function_call_arguments.delta","delta":"generated output"}`,
+		`{"type":"response.output_text.delta","delta":"generated output"}`,
 	)
 	assert.Equal(t, 37, usage.PromptTokens)
 	assert.Equal(t, service.CountTextToken("generated output", "test-model"), usage.CompletionTokens)
@@ -72,8 +87,7 @@ func TestResponsesMissingUsageRequiresGenerationEvidence(t *testing.T) {
 		"unknown event":    {`{"type":"extension.ping"}`},
 	} {
 		t.Run(name, func(t *testing.T) {
-			usage, _, _, _ := runResponsesUsageStream(t, events...)
-			assert.Zero(t, usage.TotalTokens)
+			runResponsesStream(t, true, events...)
 		})
 	}
 }
@@ -100,12 +114,12 @@ func TestResponsesRealUsageOverridesEstimatesIncludingZero(t *testing.T) {
 }
 
 func TestResponsesTerminalOutputEstimatedWithoutDoubleCounting(t *testing.T) {
-	item := `{"type":"function_call","id":"call-1","arguments":"generated output"}`
+	item := `{"type":"function_call","id":"call-1","call_id":"c","name":"find","arguments":"{}"}`
 	for name, events := range map[string][]string{
 		"terminal only":  {`{"type":"response.completed","response":{"output":[` + item + `]}}`},
 		"item done only": {`{"type":"response.output_item.done","output_index":0,"item":` + item + `}`},
 		"delta item terminal": {
-			`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"call-1","delta":"generated output"}`,
+			`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"call-1","delta":"{}"}`,
 			`{"type":"response.output_item.done","output_index":0,"item":` + item + `}`,
 			`{"type":"response.completed","response":{"output":[` + item + `]}}`,
 		},
@@ -113,7 +127,7 @@ func TestResponsesTerminalOutputEstimatedWithoutDoubleCounting(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			usage, _, _, _ := runResponsesUsageStream(t, events...)
 			assert.Equal(t, 37, usage.PromptTokens)
-			assert.Equal(t, service.CountTextToken("generated output", "test-model"), usage.CompletionTokens)
+			assert.Equal(t, service.CountTextToken("{}", "test-model"), usage.CompletionTokens)
 		})
 	}
 }
@@ -127,7 +141,7 @@ func TestResponsesMissingUsageFailureKeepsObservedGeneration(t *testing.T) {
 	} {
 		t.Run(terminal, func(t *testing.T) {
 			usage, _, c, _ := runResponsesUsageStream(t,
-				`{"type":"response.function_call_arguments.delta","delta":"generated output"}`, terminal,
+				`{"type":"response.output_text.delta","delta":"generated output"}`, terminal,
 			)
 			assert.True(t, common.GetContextKeyBool(c, constant.ContextKeyResponseFailed))
 			assert.Equal(t, 37, usage.PromptTokens)
@@ -150,7 +164,7 @@ func TestResponsesIncompleteRemainsTerminalAndPartialEOFIsFailure(t *testing.T) 
 
 func TestResponsesUsageSnapshotPreservesDetailsAndPublicModel(t *testing.T) {
 	usage, _, _, body := runResponsesUsageStream(t,
-		`{"type":"response.completed","response":{"model":"private-model","usage":{"input_tokens":41,"output_tokens":7,"total_tokens":48,"input_tokens_details":{"cached_tokens":13,"cache_write_tokens":5,"audio_tokens":2,"image_tokens":3},"output_tokens_details":{"reasoning_tokens":4,"audio_tokens":2}}}}`,
+		`{"type":"response.completed","response":{"output":[{"type":"message","content":[{"type":"output_text","text":"answer"}]}],"model":"private-model","usage":{"input_tokens":41,"output_tokens":7,"total_tokens":48,"input_tokens_details":{"cached_tokens":13,"cache_write_tokens":5,"audio_tokens":2,"image_tokens":3},"output_tokens_details":{"reasoning_tokens":4,"audio_tokens":2}}}}`,
 	)
 	assert.Equal(t, 41, usage.PromptTokens)
 	assert.Equal(t, 7, usage.CompletionTokens)

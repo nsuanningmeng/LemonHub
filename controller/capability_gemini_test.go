@@ -72,7 +72,7 @@ func TestCapabilityGeminiDefaultProbeUsesNativeProtocolOnce(t *testing.T) {
 	assert.True(t, native.Get("gemini_channel").Bool())
 	assert.True(t, native.Get("auto_probe").Bool())
 	assert.False(t, native.Get("behavior_retest").Bool())
-	assert.Equal(t, "monitor", native.Get("strategy").String())
+	assert.Equal(t, "auto", native.Get("strategy").String())
 	assert.Equal(t, "alias", native.Get("model").String())
 	assert.Equal(t, "gemini-2.5-flash", native.Get("upstream_model").String())
 	assert.Equal(t, "gemini", native.Get("protocol").String())

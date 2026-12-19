@@ -211,15 +211,15 @@ func TestResponsesAbortClientCancellationAndBrokenWriterCloseOnly(t *testing.T) 
 	}
 }
 
-func TestNativeResponsesEmptyEOFDoesNotExpandAbortPolicy(t *testing.T) {
+func TestNativeResponsesEmptyEOFReturnsErrorBeforeCommitting(t *testing.T) {
 	rec := httptest.NewRecorder()
 	c, info := streamFrameFixture(t, rec)
 	info.RelayFormat = types.RelayFormatOpenAIResponses
 	info.UpstreamModelName = "test-model"
 	usage, e := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(""))})
-	require.Nil(t, e)
-	require.NotNil(t, usage)
-	assert.False(t, info.StreamOutcome().UpstreamFailed)
+	require.NotNil(t, e)
+	assert.Nil(t, usage)
+	assert.Equal(t, "abnormal_end", info.StreamOutcome().ResponseFailure)
+	assert.Nil(t, info.StreamOutcome().PartialUsage)
 	assert.Empty(t, rec.Body.String())
-	assert.Zero(t, usage.PromptTokens)
 }

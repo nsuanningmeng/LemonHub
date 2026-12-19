@@ -130,6 +130,10 @@ func updateUserCache(user User) error {
 
 // GetUserCache gets complete user cache from hash
 func GetUserCache(userId int) (*UserBase, error) {
+	return afterQuotaSettlement(userId, "", func() (*UserBase, error) { return getUserCache(userId) })
+}
+
+func getUserCache(userId int) (*UserBase, error) {
 	// Try getting from Redis first
 	userCache, err := cacheGetUserBase(userId)
 	if err == nil {
@@ -232,7 +236,7 @@ func failIfUserQuotaCacheFenced(userId int) error {
 		return fmt.Errorf("%w: user %d", ErrQuotaCacheUnavailable, userId)
 	}
 	if fenced != 0 {
-		return fmt.Errorf("%w: user %d quota mutation in progress", ErrQuotaCacheUnavailable, userId)
+		return errQuotaMutationPending
 	}
 	return nil
 }
@@ -265,8 +269,13 @@ func syncCreditUserQuotaCache(userId int, quota int, operation string, generatio
 	if quota <= 0 {
 		return
 	}
-	if _, err := cacheApplyUserQuotaDeltaForGeneration(userId, int64(quota), generation); err != nil {
-		common.SysLog(fmt.Sprintf("failed to sync %s credit to user quota cache: %s", operation, err.Error()))
+	// A concurrent settlement may temporarily fence a committed top-up.
+	// Retry only a confirmed rejection, against the original generation.
+	_, err := guardedQuotaMutation(userId, "", func() (cacheQuotaResult, error) {
+		return cacheApplyUserQuotaDeltaForGeneration(userId, int64(quota), generation)
+	})
+	if err != nil {
+		common.SysLog(fmt.Sprintf("failed to sync %s credit to user %d quota cache: %s", operation, userId, err.Error()))
 	}
 }
 

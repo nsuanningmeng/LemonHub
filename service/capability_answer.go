@@ -129,13 +129,20 @@ func DecodeCapabilityAnswer(protocol string, data []byte, stream bool) (Capabili
 	return answer, true
 }
 
+// CapabilityResponseObject validates an upstream envelope independently
+// of visible content. An incomplete probe may still report excessive usage.
+func CapabilityResponseObject(raw string) (gjson.Result, bool) {
+	if len(raw) > 128<<10 || !withinCapabilityJSONBudget(raw) || !gjson.Valid(raw) {
+		return gjson.Result{}, false
+	}
+	frame := gjson.Parse(raw)
+	return frame, frame.IsObject() && frame.Get("error").Type == gjson.Null
+}
+
 func capabilityFrames(raw string, stream bool) ([]gjson.Result, bool) {
 	if !stream {
-		if !withinCapabilityJSONBudget(raw) || !gjson.Valid(raw) {
-			return nil, false
-		}
-		frame := gjson.Parse(raw)
-		if !frame.IsObject() || frame.Get("error").Type != gjson.Null {
+		frame, ok := CapabilityResponseObject(raw)
+		if !ok {
 			return nil, false
 		}
 		return []gjson.Result{frame}, false

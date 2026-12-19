@@ -86,7 +86,24 @@ func capabilityProbeOutputLimit(p model.ChannelCapability) int {
 	return limit
 }
 
+// Health checks report milliseconds. Give non-streaming generation time to
+// finish even when a fast greeting hides slow long-input prefill. A timeout
+// increases the next attempt's allowance, never the measured input bound.
+// The normal relay client's operator-configured limits still take precedence.
+func capabilitySampleTimeout(responseMS, target int, p model.ChannelCapability) int {
+	floor := 90
+	if target >= 8192 {
+		floor = 180
+	}
+	measured := (min(300000, max(0, responseMS)) + 999) / 1000
+	if p.LastResult == "timeout" {
+		floor += min(3, max(1, p.ProbeFailures)) * 60
+	}
+	return min(300, max(floor, 2*measured+15))
+}
+
 type capabilitySample struct {
+	TimeoutSeconds int
 	ReservedTokens int
 	InputTokens    int
 	KeyFingerprint string
@@ -96,9 +113,18 @@ type capabilitySample struct {
 }
 
 type capabilitySampleResult struct {
-	Status                          string
-	Tokens, InputTokens             int
-	Instruction, Head, Middle, Tail bool
+	Status                            string
+	Tokens, InputTokens, ExcessOutput int
+	Instruction, Head, Middle, Tail   bool
+}
+
+// Unknown or implausibly low input usage cannot release a reservation.
+// If output alone exceeds its cap, account for that excess as well.
+func (s *capabilitySample) charge(result capabilitySampleResult) int {
+	if result.InputTokens < s.InputTokens/2 || result.Tokens < s.InputTokens/2 {
+		return max(s.ReservedTokens+result.ExcessOutput, result.InputTokens, result.Tokens)
+	}
+	return result.Tokens
 }
 
 type capabilityMarkers struct {
@@ -304,6 +330,9 @@ func capabilityTransportFailure(ctx context.Context, err error) capabilitySample
 	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkError) && networkError.Timeout() {
 		return capabilitySampleResult{Status: "timeout"}
 	}
+	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+		return capabilitySampleResult{Status: "upstream_error"}
+	}
 	return capabilitySampleResult{Status: "error"}
 }
 
@@ -395,54 +424,68 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 	// The original request is no longer needed for dispatch.
 	c.Request.Body = http.NoBody
 	info.Request = nil
-	return &capabilitySample{
+	sample := &capabilitySample{
+		TimeoutSeconds: capabilitySampleTimeout(channel.ResponseTime, target, profile),
 		InputTokens:    target,
 		ReservedTokens: reserve + (reserve+3)/4 + outputLimit,
 		KeyFingerprint: service.CapabilityKeyFingerprint(key),
 		Protocol:       protocol,
 		UpstreamModel:  upstreamModel,
-		Run: sync.OnceValue(func() capabilitySampleResult {
-			timeout, cancel := context.WithTimeout(ctx, 90*time.Second)
-			defer cancel()
-			if timeout.Err() != nil {
-				return capabilityTransportFailure(timeout, nil)
+	}
+	sample.Run = sync.OnceValue(func() capabilitySampleResult {
+		timeout, cancel := context.WithTimeout(ctx, time.Duration(sample.TimeoutSeconds)*time.Second)
+		defer cancel()
+		if timeout.Err() != nil {
+			return capabilityTransportFailure(timeout, nil)
+		}
+		c.Request = c.Request.WithContext(timeout)
+		response, err := prepared.Adaptor.DoRequest(c, info, bytes.NewReader(prepared.Body))
+		resp, ok := response.(*http.Response)
+		if !ok || resp == nil || resp.Body == nil {
+			return capabilityTransportFailure(timeout, err)
+		}
+		defer resp.Body.Close()
+		if err != nil || timeout.Err() != nil {
+			return capabilityTransportFailure(timeout, err)
+		}
+		// A 429 or 503 is conclusive even with a truncated body. Avoid
+		// holding the probe slot to wait for an unreliable error stream.
+		if status := capabilityProbeHTTPStatus(resp.StatusCode); status != "" {
+			cancel()
+			return capabilitySampleResult{Status: status}
+		}
+		const maxResponse = 128 << 10
+		contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
+		if resp.ContentLength > maxResponse || strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream") {
+			cancel()
+			return capabilitySampleResult{Status: "error"}
+		}
+		data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+		if err != nil || timeout.Err() != nil {
+			failure := capabilityTransportFailure(timeout, err)
+			cancel()
+			return failure
+		}
+		if len(data) > maxResponse {
+			cancel()
+			return capabilitySampleResult{Status: "error"}
+		}
+		if resp.StatusCode != http.StatusOK {
+			return capabilitySampleResult{Status: capabilityProbeHTTPFailure(upstreamPath, resp.StatusCode, data)}
+		}
+		if len(bytes.TrimSpace(data)) == 0 {
+			return capabilitySampleResult{Status: "upstream_error"}
+		}
+		result := markers.evaluate(protocol, data, outputLimit)
+		// An empty or incomplete generation is inconclusive. Only a normal
+		// response envelope can enter the bounded upstream retry path here.
+		// Configuration failures and explicit error payloads stay terminal.
+		if result.Status == "error" {
+			if _, ok := service.CapabilityResponseObject(string(data)); ok {
+				result.Status = "upstream_error"
 			}
-			c.Request = c.Request.WithContext(timeout)
-			response, err := prepared.Adaptor.DoRequest(c, info, bytes.NewReader(prepared.Body))
-			resp, ok := response.(*http.Response)
-			if !ok || resp == nil || resp.Body == nil {
-				return capabilityTransportFailure(timeout, err)
-			}
-			defer resp.Body.Close()
-			if err != nil || timeout.Err() != nil {
-				return capabilityTransportFailure(timeout, err)
-			}
-			// A 429 or 503 is conclusive even with a truncated body. Avoid
-			// holding the probe slot to wait for an unreliable error stream.
-			if status := capabilityProbeHTTPStatus(resp.StatusCode); status != "" {
-				cancel()
-				return capabilitySampleResult{Status: status}
-			}
-			const maxResponse = 128 << 10
-			contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
-			if resp.ContentLength > maxResponse || strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream") {
-				cancel()
-				return capabilitySampleResult{Status: "error"}
-			}
-			data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-			if err != nil || timeout.Err() != nil {
-				failure := capabilityTransportFailure(timeout, err)
-				cancel()
-				return failure
-			}
-			if len(data) == 0 || len(data) > maxResponse {
-				cancel()
-				return capabilitySampleResult{Status: "error"}
-			}
-			if resp.StatusCode != http.StatusOK {
-				return capabilitySampleResult{Status: capabilityProbeHTTPFailure(upstreamPath, resp.StatusCode, data)}
-			}
-			return markers.evaluate(protocol, data)
-		}),
-	}, nil
+		}
+		return result
+	})
+	return sample, nil
 }

@@ -25,7 +25,7 @@ func ResponseError(err error) *types.NewAPIError {
 func ResponseErrorWithCode(err error, code types.ErrorCode) *types.NewAPIError {
 	// The provider already generated a response. Retrying a forbidden call
 	// can repeat the same generation and trigger a new probe on every retry.
-	if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrToolChoiceViolation) {
+	if errors.Is(err, ErrResponseTooLarge) || errors.Is(err, ErrToolChoiceViolation) || errors.Is(err, ErrInvalidCall) || errors.Is(err, ErrRequiredCall) {
 		return types.NewOpenAIError(err, code, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 	}
 	return types.NewOpenAIError(err, code, http.StatusBadGateway)
@@ -41,15 +41,26 @@ func (p *Policy) ResolveText(text string) ([]dto.ToolCallResponse, error) {
 		return nil, ErrResponseTooLarge
 	}
 	if calls := p.Parse(text); len(calls) > 0 {
+		p.ValidCall()
 		return calls, nil
 	}
 	text = strings.TrimSpace(text)
 	tagged := len(p.Allowed) > 0 && (strings.HasPrefix(text, "<tool_call>") || strings.HasPrefix(text, "<tool_calls>"))
-	if (p.Required || tagged) && p.OnFailure != nil {
-		p.OnFailure()
-	}
 	if p.Required {
-		return nil, errors.New("upstream did not return a required function call")
+		reason := "missing_required"
+		if p.NativeOnly && len(text) <= MaxCallBytes {
+			// Collect evidence only: text is never promoted on a cold route.
+			repair := *p
+			repair.NativeOnly, repair.Repair = false, true
+			if len(repair.Parse(text)) != 0 {
+				reason = "text_call"
+			}
+		}
+		p.failure(reason)
+		return nil, ErrRequiredCall
+	}
+	if tagged {
+		p.failure("invalid_call")
 	}
 	return nil, nil
 }
@@ -60,16 +71,24 @@ func (p *Policy) CheckNative(name string, count int) error {
 	if p.Allowed == nil || p.Allowed[name] && (count == 1 || p.Parallel) {
 		return nil
 	}
-	if p.OnFailure != nil {
-		p.OnFailure()
-	}
+	p.failure("choice_violation")
 	return ErrToolChoiceViolation
 }
 
-func (p *Policy) EmbeddedError(body []byte) {
-	if p.OnFailure != nil && ClassifyRejection(http.StatusBadRequest, body) == RejectFunctions {
-		p.OnFailure()
+func (p *Policy) EmbeddedError(body []byte) bool {
+	switch ClassifyRejection(http.StatusBadRequest, body) {
+	case RejectFunctions:
+		p.failure("unsupported")
+	case RejectOptions:
+		p.failure("options_unsupported")
+	default:
+		if p.Required && len(body) <= MaxRejectionBytes && gjson.GetBytes(body, "error.message").Str == ErrRequiredCall.Error() {
+			p.failure("missing_required")
+		} else {
+			return false
+		}
 	}
+	return true
 }
 
 const MaxResponseBytes = 16 << 20

@@ -97,7 +97,7 @@ func (p *Policy) Parse(text string) []dto.ToolCallResponse {
 			}
 			args = gjson.Parse(args.Str)
 		}
-		if !args.IsObject() || !unambiguousArguments(args, 0) {
+		if !p.validArguments(name.Str, args) {
 			return nil
 		}
 		calls[i] = dto.ToolCallResponse{

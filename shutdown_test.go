@@ -169,5 +169,6 @@ func TestShutdownAccountingFlushesHealthyTailWhenRefundFailed(t *testing.T) {
 	require.NoError(t, db.First(&owner, owner.Id).Error)
 	assert.Equal(t, 987, owner.Quota)
 	require.NoError(t, db.First(&token, token.Id).Error)
-	assert.Equal(t, 1000, token.RemainQuota)
+	assert.Equal(t, 987, token.RemainQuota, "a rejected wallet refund rolls back the token credit in the same transaction")
+	assert.Equal(t, 13, token.UsedQuota)
 }

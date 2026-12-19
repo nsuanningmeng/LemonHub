@@ -48,7 +48,7 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 			return result, errCapabilityBusy
 		}
 	}
-	ctx, cancel := context.WithTimeout(q.ctx, 210*time.Second)
+	ctx, cancel := context.WithTimeout(q.ctx, 630*time.Second)
 	started := false
 	defer func() {
 		if !started {
@@ -108,7 +108,7 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 		return result, model.ErrCapabilityChanged
 	}
 	if reason == "health_check" {
-		if !p.AutoProbe || p.InitialProbeMode != "health_check" || !p.NeedsInitialProbe() {
+		if !p.NeedsHealthProbe(now) {
 			return result, model.ErrCapabilityChanged
 		}
 	} else if reason != "manual" && automaticProbeReason(p, settings, now, true) != reason {
@@ -133,6 +133,10 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 	if min(settings.DailyTokens-total, settings.ChannelDailyTokens-byChannel) < minimum {
 		return result, model.ErrCapabilityBudget
 	}
+	if ch.ChannelInfo.IsMultiKey && p.ProbeKey != "" && (p.ProbeMisses > 0 || (reason == "health_check" || reason == "initial") && p.ProbeStep > 0) {
+		// A successful sibling credential cannot clear a failed bound.
+		p.KeyFingerprint = p.ProbeKey
+	}
 	if reason == "behavior" && ch.ChannelInfo.IsMultiKey {
 		// Recheck the credential that produced the signal, including for a
 		// channel-wide profile. Never sample a random sibling key instead.
@@ -149,6 +153,11 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 	if err != nil {
 		return result, err
 	}
+	if plan.diagnosticOnly && reason != "manual" && p.LastResult != "" && p.LastResult != "protocol_unsupported" {
+		// A diagnostic never establishes or repairs the original path. Do
+		// not keep paying for it when a previous measurement is inconclusive.
+		return result, errCapabilityNoProtocol
+	}
 	baseline := plan.baseline
 	// A multi-key channel must not compare different credentials in one run.
 	p.Protocol, p.KeyFingerprint = plan.ingress, baseline.KeyFingerprint
@@ -164,9 +173,10 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 	if capabilityOverloaded() {
 		return result, errCapabilityBusy
 	}
+	sample.TimeoutSeconds = max(sample.TimeoutSeconds, baseline.TimeoutSeconds)
 	result, err = model.ReserveCapabilityProbeWithProtocol(preflight, id, reason, baseline.ReservedTokens+sample.ReservedTokens, p.ConfigVersion, target, p.BehaviorKey,
 		model.CapabilityProbeRoute{
-			Protocol: baseline.Protocol, Ingress: plan.ingress, Source: plan.source,
+			Protocol: baseline.Protocol, Ingress: plan.ingress, Source: plan.source, TimeoutSeconds: sample.TimeoutSeconds,
 			DiagnosticOnly: plan.diagnosticOnly, KeyFingerprint: baseline.KeyFingerprint, UpstreamModel: baseline.UpstreamModel,
 		})
 	if err != nil {
@@ -204,13 +214,20 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 		defer cancel()
 		err := model.FinishCapabilityProbeContext(settlement, probe, func(p *model.ChannelCapability) {
 			switch probe.Result {
-			case "ok", "recall", "instruction", "protocol_unsupported":
+			case "ok", "recall", "head_loss", "truncated", "instruction", "protocol_unsupported":
 				service.RecordCapabilityProtocol(p, service.CapabilityProtocolEvent{
 					Ingress: probe.ProbeIngress, UpstreamProtocol: probe.UpstreamProtocol, Source: "probe",
 					At: completedAt, KeyFingerprint: protocolKey, Unsupported: probe.Result == "protocol_unsupported",
 				})
 			}
 			if !probe.DiagnosticOnly {
+				if p.ProbeProtocol != "" && (p.ProbeKey != protocolKey || p.ProbeProtocol != probe.UpstreamProtocol) {
+					// Channel-wide profiles may sample another key after an
+					// administrator request. Never combine their measurements.
+					p.ReliableTokens, p.ProbeStep, p.ProbeBoundary, p.ProbeMisses, p.ProbeRecoveries = 0, 0, 0, 0, 0
+					p.ProbeFailures, p.ProbeRetryAt = 0, 0
+				}
+				p.ProbeKey, p.ProbeProtocol = protocolKey, probe.UpstreamProtocol
 				applyCapabilityProbeResult(p, probe, verified)
 			}
 		})
@@ -225,11 +242,9 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 	if ctx.Err() != nil || capabilityOverloaded() {
 		return
 	}
+	probe.TimeoutSeconds = baseline.TimeoutSeconds
 	first := baseline.Run()
-	probe.Tokens = first.Tokens
-	if probe.Tokens < baseline.InputTokens/2 {
-		probe.Tokens = max(baseline.ReservedTokens, first.InputTokens)
-	}
+	probe.Tokens = baseline.charge(first)
 	if first.Status != "ok" {
 		// Even an explicit overflow at baseline says nothing about the
 		// (unsent) long sample.
@@ -239,6 +254,7 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 		return
 	}
 	if !first.Instruction || !first.Head || !first.Middle || !first.Tail {
+		probe.Instruction, probe.Head, probe.Middle, probe.Tail = first.Instruction, first.Head, first.Middle, first.Tail
 		probe.Result = "baseline"
 		return
 	}
@@ -281,12 +297,9 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 	if _, _, err := capabilityProbeKey(ch, sample.KeyFingerprint); err != nil {
 		return
 	}
+	probe.TimeoutSeconds = sample.TimeoutSeconds
 	r := sample.Run()
-	if r.Tokens < sample.InputTokens/2 {
-		// Missing or implausibly small usage cannot replenish a paid budget.
-		r.Tokens = max(sample.ReservedTokens, r.InputTokens)
-	}
-	probe.Tokens += r.Tokens
+	probe.Tokens += sample.charge(r)
 	probe.Instruction, probe.Head, probe.Middle, probe.Tail = r.Instruction, r.Head, r.Middle, r.Tail
 	if r.Status != "ok" {
 		// The same endpoint already answered the short sample. Conflicting
@@ -306,8 +319,13 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 		verified = min(verified, r.InputTokens)
 	}
 	switch {
+	case !r.Head && r.Middle && r.Tail:
+		probe.Result = "head_loss"
 	case !r.Head || !r.Middle || !r.Tail:
 		probe.Result = "recall"
+		if probe.Target >= 4096 && r.InputTokens > 0 && r.InputTokens*10 < probe.Target*7 {
+			probe.Result = "truncated"
+		}
 	case !r.Instruction:
 		probe.Result = "instruction"
 	default:
@@ -316,10 +334,36 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 }
 
 func applyCapabilityProbeResult(p *model.ChannelCapability, probe model.CapabilityProbe, verified int) {
+	if probe.Result != "ok" && probe.Target >= p.ProbeBoundary {
+		p.ProbeRecoveries = 0
+	}
 	switch probe.Result {
-	case "ok", "instruction", "overflow", "recall":
+	case "ok", "instruction", "overflow", "recall", "head_loss", "truncated":
 		p.Consecutive, p.LastActor, p.SuspectTokens = 0, "", 0
-	case "baseline", "error":
+		p.ProbeFailures, p.ProbeRetryAt = 0, 0
+	case "output_overrun":
+		// No more automatic spending until an operator verifies the
+		// provider's caps or resets learning on this route.
+		p.ProbeFailures, p.ProbeStep, p.ProbeRetryAt = 3, 0, 0
+		return
+	case "timeout", "rate_limited", "upstream_error", "baseline":
+		if probe.Result == "baseline" && p.State == "unknown" {
+			p.State = "insufficient"
+		}
+		p.ProbeFailures = min(3, p.ProbeFailures+1)
+		p.ProbeStep, p.ProbeRetryAt = 0, 0
+		if p.ProbeFailures < 3 {
+			backoff := int64(6 * 3600)
+			if p.ProbeFailures == 2 {
+				backoff = 24 * 3600
+			}
+			p.ProbeRetryAt = probe.StartedAt + backoff
+			if probe.Reason == "health_check" || probe.Reason == "initial" {
+				p.ProbeStep = probe.Target
+			}
+		}
+		return
+	case "error":
 		if p.State == "unknown" {
 			p.State = "insufficient"
 		}
@@ -327,6 +371,42 @@ func applyCapabilityProbeResult(p *model.ChannelCapability, probe model.Capabili
 	default:
 		// Transport, authentication and protocol errors do not measure capacity.
 		return
+	}
+	if probe.Result == "ok" {
+		// A smaller success supplies a usable bound, but cannot clear a
+		// failure at a larger size. A confirmed failure needs two fresh
+		// successes at the disputed size before that protection is lifted.
+		if p.ProbeBoundary > 0 && probe.Target >= p.ProbeBoundary {
+			if p.ProbeMisses >= 2 && p.ProbeRecoveries == 0 {
+				p.ProbeRecoveries, p.ProbeStep, p.State = 1, p.ProbeBoundary, "recovery"
+				return
+			}
+			p.ProbeBoundary, p.ProbeMisses, p.ProbeRecoveries = 0, 0, 0
+		}
+		p.ReliableTokens = max(p.ReliableTokens, verified)
+		p.ProbeStep = p.ProbeBoundary
+		if p.ProbeMisses >= 2 {
+			p.ProbeRetryAt = probe.StartedAt + 7*86400
+		} else if p.ProbeMisses == 0 && (probe.Reason == "health_check" || probe.Reason == "initial") && probe.Target < p.ProbeTarget {
+			p.ProbeStep = min(p.ProbeTarget, 2*probe.Target)
+		}
+	} else {
+		p.ProbeMisses, p.ProbeRecoveries = min(2, p.ProbeMisses+1), 0
+		if p.ProbeBoundary == 0 || probe.Target < p.ProbeBoundary {
+			p.ProbeBoundary = probe.Target
+		}
+		p.ProbeStep = p.ProbeBoundary
+		if p.ProbeMisses >= 2 {
+			if p.ReliableTokens >= p.ProbeBoundary {
+				p.ReliableTokens = 0
+			}
+			if p.ReliableTokens == 0 && p.ProbeBoundary > 1024 {
+				// The short control alone is never a production limit.
+				p.ProbeStep = max(1024, p.ProbeBoundary*3/4)
+			} else {
+				p.ProbeRetryAt = probe.StartedAt + 7*86400
+			}
+		}
 	}
 	switch probe.Result {
 	case "ok", "instruction":
@@ -350,13 +430,16 @@ func applyCapabilityProbeResult(p *model.ChannelCapability, probe model.Capabili
 				p.State = "degraded"
 			}
 		}
+		if p.ProbeMisses >= 2 {
+			p.State = "degraded"
+		}
 		if probe.Result == "instruction" {
 			p.State = "degraded"
 			if p.InstructionTokens >= probe.Target {
 				p.State = "unstable"
 			}
 		}
-	case "overflow", "recall":
+	case "overflow", "recall", "head_loss", "truncated":
 		if p.FailedTokens == 0 || p.FailedTokens > probe.Target {
 			p.FailedTokens = probe.Target
 		}

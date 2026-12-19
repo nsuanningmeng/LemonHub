@@ -28,8 +28,32 @@ func AppendRequestConversionFromRequest(info *RelayInfo, req any) {
 	info.AppendRequestConversion(format)
 	// Passthrough requests bypass conversion, and a retry gets a new
 	// ChannelMeta. Only the final upstream protocol determines the probe.
-	if info.ChannelMeta == nil || info.IsChannelTest || !info.ChannelSetting.ToolCallCompatibilityEnabled {
+	if info.ChannelMeta == nil || info.IsChannelTest {
 		return
+	}
+	if !info.ChannelSetting.ToolCallCompatibilityEnabled {
+		// Native validation is independent of paid detection or emulation.
+		// Skip ordinary requests before scanning any final native payload.
+		switch source := info.Request.(type) {
+		case *dto.GeneralOpenAIRequest:
+			if source == nil || len(source.Tools) == 0 {
+				return
+			}
+		case *dto.OpenAIResponsesRequest:
+			if source == nil || len(source.Tools) == 0 || source.PreviousResponseID != "" || len(source.Conversation) > 0 {
+				return
+			}
+		case *dto.GeminiChatRequest:
+			if source == nil || len(source.Tools) == 0 || source.CachedContent != "" {
+				return
+			}
+		case *dto.ClaudeRequest:
+			if source == nil || source.Tools == nil || len(source.Container) > 0 {
+				return
+			}
+		default:
+			return
+		}
 	}
 	switch format {
 	case types.RelayFormatClaude, types.RelayFormatGemini, types.RelayFormatOpenAIResponses:
@@ -140,13 +164,18 @@ func supportsSourceToolCompatibility(source dto.Request) bool {
 			return false
 		}
 		valid := true
-		gjson.ParseBytes(req.Tools).ForEach(func(_, tool gjson.Result) bool {
+		inspect := func(_, tool gjson.Result) bool {
 			tool.ForEach(func(field, value gjson.Result) bool {
 				valid = field.Str == "functionDeclarations" || field.Str == "function_declarations" || value.Type == gjson.Null
 				return valid
 			})
 			return valid
-		})
+		}
+		tools := gjson.ParseBytes(req.Tools)
+		if tools.IsObject() {
+			return inspect(gjson.Result{}, tools)
+		}
+		tools.ForEach(inspect)
 		return valid
 	}
 	return true

@@ -121,6 +121,7 @@ func doChannelToolCheck(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, 
 func (check *channelToolCheck) payload(probe *dto.GeneralOpenAIRequest) ([]byte, error) {
 	fields := check.fields
 	delete(fields, "tools")
+	delete(fields, "tool_choice")
 	delete(fields, "max_tokens")
 	delete(fields, "max_completion_tokens")
 	messages, err := common.Marshal(probe.Messages)
@@ -134,6 +135,9 @@ func (check *channelToolCheck) payload(probe *dto.GeneralOpenAIRequest) ([]byte,
 			return nil, err
 		}
 		fields["tools"] = tools
+		if probe.ToolChoice == "required" {
+			fields["tool_choice"] = json.RawMessage(`"required"`)
+		}
 	}
 	if probe.MaxCompletionTokens != nil {
 		fields["max_completion_tokens"], err = common.Marshal(probe.MaxCompletionTokens)
@@ -179,6 +183,9 @@ func defaultNativeToolCheck(format types.RelayFormat, wire gjson.Result) bool {
 	var messages gjson.Result
 	switch format {
 	case types.RelayFormatGemini:
+		if count := wire.Get("generationConfig.candidateCount"); count.Exists() && count.Int() != 1 {
+			return false
+		}
 		messages = wire.Get("contents")
 	case types.RelayFormatClaude:
 		messages = wire.Get("messages")

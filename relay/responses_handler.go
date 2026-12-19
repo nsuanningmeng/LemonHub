@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/logger"
@@ -166,40 +165,18 @@ func responsesHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *Prepare
 
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
-		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-		return newAPIError
 	}
-
-	if outcome := info.StreamOutcome(); info.IsPureDownstreamCancellation() && outcome.CancelledWithoutBillableOutput {
-		if info.Billing != nil {
-			info.Billing.Refund(c)
-		}
-		return nil
-	}
-
-	usageDto := usage.(*dto.Usage)
-	if info.RelayMode == relayconstant.RelayModeResponsesCompact {
+	if info.RelayMode == relayconstant.RelayModeResponsesCompact && newAPIError == nil && !info.IsPureDownstreamCancellation() {
 		originModelName := info.OriginModelName
 		originPriceData := info.PriceData
-
-		_, err := helper.ModelPriceHelper(c, info, info.GetEstimatePromptTokens(), &types.TokenCountMeta{})
-		if err != nil {
+		defer func() {
 			info.OriginModelName = originModelName
 			info.PriceData = originPriceData
+		}()
+		if _, err := helper.ModelPriceHelper(c, info, info.GetEstimatePromptTokens(), &types.TokenCountMeta{}); err != nil {
 			return types.NewError(err, types.ErrorCodeModelPriceError, types.ErrOptionWithSkipRetry(), types.ErrOptionWithStatusCode(http.StatusBadRequest))
 		}
-		service.PostTextConsumeQuota(c, info, usageDto, nil)
-
-		info.OriginModelName = originModelName
-		info.PriceData = originPriceData
-		return nil
 	}
-
-	if strings.HasPrefix(info.OriginModelName, "gpt-4o-audio") {
-		service.PostAudioConsumeQuota(c, info, usageDto, "")
-	} else {
-		service.PostTextConsumeQuota(c, info, usageDto, nil)
-	}
-	return nil
+	return finishGeneration(c, info, usage, newAPIError)
 }

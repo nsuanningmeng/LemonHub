@@ -80,30 +80,24 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 	}
-	finishReason := constant.FinishReasonStop
-	toolCallIndexByChoice := make(map[int]map[string]int)
-	nextToolCallIndexByChoice := make(map[int]int)
-	var streamErr *types.NewAPIError
+	chat := relayconvert.NewGeminiToChatStreamState(responseID, created)
+	var finish *dto.ChatCompletionsStreamResponse
 
 	sendEvent := func(event relayconvert.ChatToResponsesStreamEvent) bool {
 		data, err := common.Marshal(event.Payload)
 		if err != nil {
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeJsonMarshalFailed, http.StatusInternalServerError)
 			return false
 		}
-		helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, string(data))
-		return true
+		return helper.ResponseChunkData(c, dto.ResponsesStreamResponse{Type: event.Type}, string(data)) == nil
 	}
 	sendChunk := func(chunk *dto.ChatCompletionsStreamResponse) bool {
 		results, err := relayconvert.ConvertStreamResponseChunk(c, info, state, chunk)
 		if err != nil {
-			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
 			return false
 		}
 		for _, result := range results {
 			event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent)
 			if !ok {
-				streamErr = types.NewOpenAIError(fmt.Errorf("expected OAI responses stream event, got %T", result.Value), types.ErrorCodeBadResponse, http.StatusInternalServerError)
 				return false
 			}
 			if !sendEvent(event) {
@@ -113,67 +107,40 @@ func GeminiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, r
 		return true
 	}
 
-	usage, streamAPIError := geminiStreamHandler(c, info, resp, func(data string, geminiResponse *dto.GeminiChatResponse) bool {
-		response, isStop := streamResponseGeminiChat2OpenAI(geminiResponse)
-		response.Id = responseID
-		response.Created = created
-		response.Model = publicModel
-
-		if response.IsToolCall() {
-			finishReason = constant.FinishReasonToolCalls
-		}
-		for choiceIdx := range response.Choices {
-			choiceKey := response.Choices[choiceIdx].Index
-			for toolIdx := range response.Choices[choiceIdx].Delta.ToolCalls {
-				tool := &response.Choices[choiceIdx].Delta.ToolCalls[toolIdx]
-				if tool.ID == "" {
-					continue
-				}
-				indexByID := toolCallIndexByChoice[choiceKey]
-				if indexByID == nil {
-					indexByID = make(map[string]int)
-					toolCallIndexByChoice[choiceKey] = indexByID
-				}
-				if idx, ok := indexByID[tool.ID]; ok {
-					tool.SetIndex(idx)
-					continue
-				}
-				idx := nextToolCallIndexByChoice[choiceKey]
-				nextToolCallIndexByChoice[choiceKey] = idx + 1
-				indexByID[tool.ID] = idx
-				tool.SetIndex(idx)
+	usage, streamAPIError := geminiStreamHandler(c, info, resp, func(_ string, reply *dto.GeminiChatResponse) bool {
+		if len(reply.Candidates) == 0 && reply.PromptFeedback != nil && reply.PromptFeedback.BlockReason != nil {
+			if reason := *reply.PromptFeedback.BlockReason; reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
+				finish = helper.GenerateStopResponse(responseID, created, publicModel, types.FinishReasonContentFilter)
 			}
 		}
-
-		if !sendChunk(response) {
-			return false
-		}
-		if isStop {
-			return sendChunk(helper.GenerateStopResponse(responseID, created, publicModel, finishReason))
+		for _, chunk := range chat.ConvertChunk(reply, publicModel, nil) {
+			if chunk.IsFinished() {
+				finish = chunk
+				continue
+			}
+			if !sendChunk(chunk) {
+				return false
+			}
 		}
 		return true
 	})
-	if streamAPIError != nil {
+	if streamAPIError != nil || !info.StreamOutcome().UpstreamCompleted {
 		return usage, streamAPIError
 	}
-	if streamErr != nil {
-		return nil, streamErr
+	if finish != nil && !sendChunk(finish) {
+		return usage, geminiTerminalWriteError(c, info, usage)
 	}
-
 	if usage != nil {
 		state.SetUsage(usage)
 	}
 	finalResults, err := relayconvert.FinalizeStreamResponse(c, info, state)
 	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusInternalServerError)
+		return usage, geminiTerminalWriteError(c, info, usage)
 	}
 	for _, result := range finalResults {
 		event, ok := result.Value.(relayconvert.ChatToResponsesStreamEvent)
-		if !ok {
-			return nil, types.NewOpenAIError(fmt.Errorf("expected OAI responses stream event, got %T", result.Value), types.ErrorCodeBadResponse, http.StatusInternalServerError)
-		}
-		if !sendEvent(event) {
-			return nil, streamErr
+		if !ok || !sendEvent(event) {
+			return usage, geminiTerminalWriteError(c, info, usage)
 		}
 	}
 	return usage, nil

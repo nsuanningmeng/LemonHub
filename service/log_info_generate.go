@@ -96,6 +96,14 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 
 	adminInfo := make(map[string]interface{})
 	adminInfo["use_channel"] = ctx.GetStringSlice("use_channel")
+	outcome := relayInfo.StreamOutcome()
+	if outcome.ResponseFailure != "" {
+		adminInfo["response_failure"] = outcome.ResponseFailure
+		adminInfo["partial_output"] = outcome.PartialUsage != nil
+	}
+	if outcome.OutputOverrun {
+		adminInfo["output_limit_exceeded"] = true
+	}
 	isMultiKey := common.GetContextKeyBool(ctx, constant.ContextKeyChannelIsMultiKey)
 	if isMultiKey {
 		adminInfo["is_multi_key"] = true
@@ -144,7 +152,7 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other map[string]inter
 	}
 	ss := relayInfo.StreamStatus
 	status := "ok"
-	if !ss.IsNormalEnd() || ss.HasErrors() {
+	if !ss.IsNormalEnd() || ss.HasErrors() || relayInfo.StreamOutcome().ResponseFailure != "" {
 		status = "error"
 	}
 	streamInfo := map[string]interface{}{

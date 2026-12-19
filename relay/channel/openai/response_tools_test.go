@@ -291,7 +291,7 @@ func TestResponsesToolCompatibilityRejectsInvalidStream(t *testing.T) {
 		invalidate, skipRetry bool
 	}{
 		{"missing terminal", []string{`{"type":"response.output_text.delta","delta":` + string(encoded) + `}`, "[DONE]"}, false, false},
-		{"required", []string{text, stop}, true, false},
+		{"required", []string{text, stop}, true, true},
 		{"unexpected native", []string{`{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_wrong","name":"other"}}`}, true, true},
 		{"incomplete snapshot", []string{`{"type":"response.incomplete","response":{"status":"incomplete","output":[{"type":"function_call","name":"other","arguments":"{}"}]}}`}, true, true},
 		{"unnamed on cancellation", []string{`{"type":"response.output_item.added","item":{"type":"function_call","id":"fc_0"}}`, `{"type":"response.cancelled"}`}, false, false},

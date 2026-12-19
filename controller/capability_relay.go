@@ -61,6 +61,22 @@ func applyCapabilityPolicy(c *gin.Context, info *relaycommon.RelayInfo, p model.
 	return service.ProtectCapabilityRequest(info.Request, p, info.GetEstimatePromptTokens(), settings)
 }
 
+// An alternate has to fit before it is selected. For automatic destinations
+// require a positive full-recall sample rather than an old high-water mark.
+// A key-specific result cannot promise room on a randomly selected sibling.
+func capabilityDestination(p model.ChannelCapability) model.ChannelCapability {
+	if p.ContextLimit == 0 && p.ProbeKey != "" && p.KeyFingerprint != p.ProbeKey {
+		p.VerifiedTokens = 0
+	} else if p.ContextLimit == 0 && (p.Strategy == "auto" || p.ProbeBoundary > 0) {
+		p.VerifiedTokens = p.ReliableTokens
+		if p.ProbeBoundary > 0 && p.ReliableTokens >= p.ProbeBoundary {
+			p.VerifiedTokens = 0
+		}
+	}
+	p.Strategy = "reject"
+	return p
+}
+
 // A capacity reroute happens before the first byte is sent. Consider only
 // authorized, enabled channels in the same billing group with a known window.
 // Never take a pinned or a server-side conversation to a different backend.
@@ -87,7 +103,7 @@ func (s *capabilityPolicies) alternative(c *gin.Context, info *relaycommon.Relay
 		if p.ChannelID == route.channel || slices.Contains(used, strconv.Itoa(p.ChannelID)) {
 			continue
 		}
-		if limit := service.CapabilityInputLimit(info.Request, *p); limit <= 0 || limit < info.GetEstimatePromptTokens() {
+		if limit := service.CapabilityInputLimit(info.Request, capabilityDestination(*p)); limit <= 0 || limit < info.GetEstimatePromptTokens() {
 			continue
 		}
 		ids = append(ids, p.ChannelID)
@@ -114,8 +130,7 @@ func (s *capabilityPolicies) alternative(c *gin.Context, info *relaycommon.Relay
 			}
 		}
 		// Do not silently clip a conversation on its alternate route.
-		test := *p
-		test.Strategy = "reject"
+		test := capabilityDestination(*p)
 		test.ReinforceAt = 0
 		if _, decision := service.ProtectCapabilityRequest(info.Request, test, info.GetEstimatePromptTokens(), ch.GetSetting()); decision == "" {
 			return ch
@@ -140,23 +155,50 @@ func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *mod
 	if p == nil {
 		return ch, nil, nil
 	}
-	req, action := applyCapabilityPolicy(c, info, *p)
-	if action == "reject" || action == "reroute" || action == "trim" {
-		queueCapabilityObservation(service.CapabilityObservation{ProfileID: p.ID, Version: p.ConfigVersion, At: time.Now().Unix(), Demand: true})
+	origin := p
+	policy, reason := service.ResolveCapabilityProtection(*p, info.Request, capabilityCredential(c), info.IsStream)
+	if p.Strategy == "auto" && policy.Reminder != "" && p.Reminder == "" {
+		// Parameter overrides can replace the original instructions after this
+		// point. Never privilege a client constraint over administrator policy.
+		settings, _ := common.GetContextKeyType[dto.ChannelSettings](c, constant.ContextKeyChannelSetting)
+		if settings.SystemPrompt != "" || len(common.GetContextKeyStringMap(c, constant.ContextKeyChannelParamOverride)) != 0 {
+			policy.ReinforceAt, policy.Reminder = 0, ""
+		}
 	}
+	req, action := applyCapabilityPolicy(c, info, policy)
+	applied := action
 	if action == "reroute" {
 		if alt := s.alternative(c, info, route); alt != nil {
+			// Setup can change channel metadata before key selection fails. Never
+			// fall back to a trim on the original channel after attempting a switch.
 			if err := middleware.SetupContextForSelectedChannel(c, alt, info.OriginModelName); err == nil {
-				route.channel = alt.Id
-				ch = alt
+				route.channel, ch = alt.Id, alt
 				p = s.match(c, route)
-				// A selected key may have a stricter window than the channel-wide policy.
-				if p != nil && (p.ContextLimit > 0 || p.VerifiedTokens > 0) {
-					alternate := *p
-					alternate.Strategy = "reject"
-					req, action = applyCapabilityPolicy(c, info, alternate)
+				if p != nil {
+					alternate := capabilityDestination(*p)
+					if alternate.ContextLimit > 0 || alternate.VerifiedTokens > 0 {
+						req, action = applyCapabilityPolicy(c, info, alternate)
+					}
 				}
 			}
+		} else if origin.Strategy == "auto" && !service.CapabilityHasExternalContext(info.Request) {
+			policy.Strategy = "trim"
+			req, action = applyCapabilityPolicy(c, info, policy)
+			applied = action
+		}
+	}
+	if action == "reroute" || action == "reject" {
+		applied = "reject"
+	}
+	if applied != "" {
+		obs := service.CapabilityObservation{ProfileID: origin.ID, Version: origin.ConfigVersion, At: time.Now().Unix(), Demand: applied != "reinforce", DemandOnly: applied == "reinforce",
+			ProtectionAction: applied, ProtectionReason: reason, Estimated: info.GetEstimatePromptTokens()}
+		if origin.ID == 0 && origin.GeminiDefault {
+			obs.PendingGemini = origin
+		}
+		queueCapabilityObservation(obs)
+		if origin.GeminiDefault && origin.Protocol != "gemini" && origin.ProbeProtocol != "" && obs.Demand {
+			s.observeGeminiDemand(origin, origin.ProbeProtocol, origin.ProbeKey, max(obs.Estimated, origin.ProbeBoundary), obs.At)
 		}
 	}
 	if action == "reject" || action == "reroute" {
@@ -169,6 +211,8 @@ func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *mod
 		if action == "trim" {
 			info.SetEstimatePromptTokens(updated)
 			// This shortened input cannot verify the original requested size.
+			// Keep observing delivery failures without learning a new window.
+			info.CapabilityInput = nil
 			return ch, p, nil
 		}
 		info.SetEstimatePromptTokens(max(updated, info.GetEstimatePromptTokens()))
@@ -178,12 +222,53 @@ func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *mod
 }
 
 func observeCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, p *model.ChannelCapability, apiErr *types.NewAPIError, capture *capabilityResponse, protocol *service.CapabilityProtocolEvent) {
-	if p == nil || info.CapabilityInput == nil || c.Request.Context().Err() != nil || info.IsPureDownstreamCancellation() {
+	outcome := info.StreamOutcome()
+	if p == nil || outcome.ResponseFailure == "" && (c.Request.Context().Err() != nil || info.IsPureDownstreamCancellation()) {
 		return
 	}
 	obs := service.CapabilityObservation{Protocol: protocol, ProfileID: p.ID, Version: p.ConfigVersion, At: time.Now().Unix(), UserID: info.UserId, Estimated: info.GetEstimatePromptTokens()}
 	if p.ID == 0 && p.GeminiDefault {
 		obs.PendingGemini = p
+	}
+	obs.Failure, obs.OutputOverrun = outcome.ResponseFailure, outcome.OutputOverrun
+	// Before any delivery, a transient error frame may still be retried.
+	// Count the failed attempt without changing the retry decision.
+	if obs.Failure == "" && apiErr != nil && info.StreamStatus != nil && !c.GetBool("relay_stream_write_failed") && !service.IsCapabilityRelayOverflow(apiErr) {
+		obs.Failure = "stream_error"
+	}
+	if info.CapabilityInput == nil {
+		// A trim or a synthetic tool prompt invalidates token comparisons
+		// and instruction samples, but cannot hide a failed delivery.
+		if obs.Failure != "" || obs.OutputOverrun {
+			obs.Estimated, obs.DemandOnly = 0, obs.Failure == ""
+			queueCapabilityObservation(obs)
+		} else if protocol != nil && p.ID != 0 {
+			queueProtocolObservation(p, protocol)
+		}
+		return
+	}
+	if p.GeminiDefault && p.Protocol != "gemini" && *info.CapabilityInput >= 0 {
+		// A failed delivery can still show demand on a previously proven
+		// conversion. Never create protocol evidence from a failed reply.
+		demand := max(obs.Estimated, *info.CapabilityInput)
+		if demand >= 8192 {
+			wire, credential := "", ""
+			if protocol != nil {
+				wire, credential = protocol.UpstreamProtocol, protocol.KeyFingerprint
+			} else if obs.Failure != "" && p.ProbeKey == capabilityCredential(c) {
+				wire, credential = p.ProbeProtocol, p.ProbeKey
+			}
+			if wire != "" {
+				if snapshot := capabilityRuntime.snapshot.Load(); snapshot != nil {
+					snapshot.observeGeminiDemand(p, wire, credential, demand, obs.At)
+				}
+			}
+		}
+	}
+	if obs.Failure != "" {
+		obs.Protocol = nil
+		queueCapabilityObservation(obs)
+		return
 	}
 	if apiErr != nil {
 		if !service.IsCapabilityRelayOverflow(apiErr) {

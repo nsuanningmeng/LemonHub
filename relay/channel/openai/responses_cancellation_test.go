@@ -76,7 +76,7 @@ func TestResponsesCompletedStopsBeforeUpstreamEOF(t *testing.T) {
 				}()
 				go func() {
 					defer writer.Close()
-					_, _ = io.WriteString(writer, `data: {"type":"`+terminal+`","response":{"id":"resp-finished","status":"completed","usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13}}}`+"\n\n")
+					_, _ = io.WriteString(writer, `data: {"type":"`+terminal+`","response":{"id":"resp-finished","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13}}}`+"\n\n")
 					<-body.closed
 				}()
 				timely := true
@@ -111,7 +111,7 @@ func TestResponsesCompletedUsageSurvivesTerminalClientCancel(t *testing.T) {
 				defer cancel()
 				match := "response.completed"
 				if converted {
-					match = "finish_reason"
+					match = `"finish_reason":"stop"`
 				}
 				rec := &responsesCancelOnFlushWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel, match: match}
 				c, info := streamFrameFixture(t, rec)
@@ -222,7 +222,7 @@ func TestResponsesConvertedNonCancellationWriteErrorsKeepTypedFailure(t *testing
 			rec := &rejectingStreamWriter{ResponseRecorder: httptest.NewRecorder(), reject: reject}
 			c, info := streamFrameFixture(t, rec)
 			info.ShouldIncludeUsage = true
-			body := `data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13}}}` + "\n\n"
+			body := `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13}}}` + "\n\n"
 			usage, apiErr := OaiResponsesToChatStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
 			require.NotNil(t, apiErr)
 			assert.Equal(t, 500, apiErr.StatusCode)
@@ -239,7 +239,7 @@ func TestResponsesNativeNonCancellationWriteFailurePreservesEndpointBilling(t *t
 	rec := &rejectingStreamWriter{ResponseRecorder: httptest.NewRecorder(), reject: "response.completed"}
 	c, info := streamFrameFixture(t, rec)
 	info.RelayFormat = types.RelayFormatOpenAIResponses
-	body := `data: {"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13}}}` + "\n\n"
+	body := `data: {"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13}}}` + "\n\n"
 	usage, apiErr := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
 	require.Nil(t, apiErr)
 	assert.Equal(t, 13, usage.TotalTokens)
@@ -333,13 +333,21 @@ func TestResponsesTerminalConflictErrorAndOtherStatus(t *testing.T) {
 				frame := `{"type":"` + eventType + `","response":{"status":"` + status + `"` + extra + `,"usage":{"input_tokens":9,"output_tokens":4,"total_tokens":13}}}`
 				var usage *dto.Usage
 				var apiErr *types.NewAPIError
-				resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader("data: " + frame + "\n\n"))}
+				resp := &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`data: {"type":"response.output_text.delta","delta":"partial"}` + "\n\ndata: " + frame + "\n\n"))}
 				if converted {
 					usage, apiErr = OaiResponsesToChatStreamHandler(c, info, resp)
 				} else {
 					usage, apiErr = OaiResponsesStreamHandler(c, info, resp)
 				}
-				if converted && kind == "completed-error" {
+				convertedCancellation := converted && (kind == "cancelled" || kind == "canceled")
+				if convertedCancellation {
+					require.NotNil(t, apiErr)
+					assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+					assert.Nil(t, usage)
+					require.NotNil(t, info.StreamOutcome().PartialUsage)
+					assert.Equal(t, 13, info.StreamOutcome().PartialUsage.TotalTokens)
+					assert.NotContains(t, rec.Body.String(), "[DONE]")
+				} else if converted && kind == "completed-error" {
 					require.NotNil(t, apiErr)
 					assert.Equal(t, 503, apiErr.StatusCode)
 					assert.Nil(t, usage)
@@ -350,7 +358,7 @@ func TestResponsesTerminalConflictErrorAndOtherStatus(t *testing.T) {
 				outcome := info.StreamOutcome()
 				assert.False(t, info.IsPureDownstreamCancellation())
 				assert.Equal(t, kind == "completed-empty-error", outcome.UpstreamCompleted)
-				assert.Equal(t, kind == "completed-error", outcome.UpstreamFailed)
+				assert.Equal(t, kind == "completed-error" || convertedCancellation, outcome.UpstreamFailed)
 				assert.Equal(t, kind != "completed-error" && kind != "completed-empty-error", outcome.OtherUpstreamTerminal)
 			})
 		}

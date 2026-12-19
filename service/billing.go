@@ -6,6 +6,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
@@ -15,6 +16,40 @@ const (
 	BillingSourceWallet       = "wallet"
 	BillingSourceSubscription = "subscription"
 )
+
+// Account for the complete response once. In particular, neither a usage
+// estimate nor a per-request price can turn a parser-confirmed empty response
+// into a successful charge. Keep this check before all pricing and side effects.
+func beginResponseSettlement(ctx *gin.Context, info *relaycommon.RelayInfo) bool {
+	if !info.ClaimResponseSettlement() {
+		return false
+	}
+	outcome := info.StreamOutcome()
+	if (outcome.ResponseFailure != "" && outcome.PartialUsage == nil) ||
+		(outcome.CancelledWithoutBillableOutput && info.IsPureDownstreamCancellation()) {
+		if info.Billing != nil {
+			info.Billing.Refund(ctx)
+		}
+		return false
+	}
+	return true
+}
+
+// Publish counters and consumption only after the terminal ledger transition.
+// A failed or indeterminate commit must not be advertised as a successful
+// charge. Preserve the reservation for reconciliation, without replaying it.
+func settleResponseQuota(ctx *gin.Context, info *relaycommon.RelayInfo, quota int, countRequest bool) bool {
+	if err := SettleBilling(ctx, info, quota); err != nil {
+		logger.LogError(ctx, fmt.Sprintf("reconcile response settlement: request=%s user=%d token=%d reserved=%d requested=%d error=%v",
+			info.RequestId, info.UserId, info.TokenId, info.FinalPreConsumedQuota, quota, err))
+		return false
+	}
+	if countRequest {
+		model.UpdateUserUsedQuotaAndRequestCount(info.UserId, quota)
+		model.UpdateChannelUsedQuota(info.ChannelId, quota)
+	}
+	return true
+}
 
 // PreConsumeBilling 根据用户计费偏好创建 BillingSession 并执行预扣费。
 // 会话存储在 relayInfo.Billing 上，供后续 Settle / Refund 使用。

@@ -152,16 +152,20 @@ func captureCapabilityUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *
 // CapabilityObservation is a bounded metadata-only record; it is safe to
 // queue after the Gin context and request body have been released.
 type CapabilityObservation struct {
-	ProfileID           int
-	PendingGemini       *model.ChannelCapability
-	Protocol            *CapabilityProtocolEvent
-	ProtocolOnly        bool
-	Version             int64
-	At                  int64
-	UserID              int
-	Estimated, Reported int
-	Overflow, Demand    bool
-	Behavior            *BehaviorSample
+	ProfileID                          int
+	PendingGemini                      *model.ChannelCapability
+	Protocol                           *CapabilityProtocolEvent
+	ProtocolOnly                       bool
+	Version                            int64
+	At                                 int64
+	UserID                             int
+	Estimated, Reported                int
+	Overflow, Demand                   bool
+	Failure                            string
+	OutputOverrun                      bool
+	ProtectionAction, ProtectionReason string
+	DemandOnly                         bool
+	Behavior                           *BehaviorSample
 }
 
 // ApplyCapabilityObservation updates evidence, never a verified limit. A user
@@ -170,7 +174,36 @@ func ApplyCapabilityObservation(p *model.ChannelCapability, obs CapabilityObserv
 	if obs.Version != p.ConfigVersion {
 		return
 	}
+	if obs.ProtectionAction != "" && obs.At >= p.ProtectionAt {
+		p.ProtectionAt, p.ProtectionAction, p.ProtectionReason = obs.At, obs.ProtectionAction, obs.ProtectionReason
+	}
+	if obs.OutputOverrun {
+		p.Quality.OutputOverrun++
+	}
+	if !p.Locked && obs.Estimated > 0 && obs.Estimated <= 20000000 {
+		p.DemandTokens = max(p.DemandTokens, obs.Estimated)
+	}
+	if obs.DemandOnly {
+		return
+	}
 	p.LastObservedAt = max(p.LastObservedAt, obs.At)
+	// A broken stream is not evidence of input truncation. Do not count
+	// missing usage as a zero input or a pass in the behavior baseline.
+	switch obs.Failure {
+	case "empty":
+		p.Quality.Empty++
+	case "reasoning_only":
+		p.Quality.ReasoningOnly++
+	case "abnormal_end":
+		p.Quality.Interrupted++
+	case "stream_error":
+		p.Quality.StreamError++
+	case "invalid_tool":
+		p.Quality.InvalidTool++
+	}
+	if obs.Failure != "" {
+		return
+	}
 	if obs.Demand {
 		return
 	}

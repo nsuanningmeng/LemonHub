@@ -64,7 +64,14 @@ func TestClaudeRefusalRequiresCompleteOriginalResponse(t *testing.T) {
 				c, _ := gin.CreateTestContext(recorder)
 				info := mappedClaudeResponseInfo(format)
 				parsed := &ClaudeResponseInfo{Usage: &dto.Usage{}}
-				require.Nil(t, HandleClaudeResponseData(c, info, parsed, nil, []byte(tt.body)))
+				apiErr := HandleClaudeResponseData(c, info, parsed, nil, []byte(tt.body))
+				if tt.name == "different terminal reason" {
+					require.NotNil(t, apiErr)
+					assert.Empty(t, service.TextBillingExemptionReason(parsed.Usage))
+					assert.Empty(t, recorder.Body.String())
+					return
+				}
+				require.Nil(t, apiErr)
 				assert.Equal(t, tt.exempt, service.TextBillingExemptionReason(parsed.Usage) != "")
 				assert.Equal(t, tt.exempt, service.TextBillingExemptionReason(relayconvert.UsageFromClaudeUsage(parsed.Usage)) != "", "cross-protocol snapshot preserves trusted evidence")
 				assert.NotContains(t, recorder.Body.String(), "ClaudePreOutputRefusal")
@@ -130,6 +137,9 @@ func TestClaudeRefusalEvidenceDoesNotLeakAcrossAttempts(t *testing.T) {
 	for _, stopReason := range []string{"refusal", "end_turn"} {
 		parsed := &ClaudeResponseInfo{Usage: &dto.Usage{}}
 		body := `{"content":[],"stop_reason":"` + stopReason + `","usage":{"input_tokens":412,"output_tokens":0}}`
+		if stopReason == "end_turn" {
+			body = strings.Replace(body, `"content":[]`, `"content":[{"type":"text","text":"answer"}]`, 1)
+		}
 		require.Nil(t, HandleClaudeResponseData(c, info, parsed, nil, []byte(body)))
 		assert.Equal(t, stopReason == "refusal", service.TextBillingExemptionReason(parsed.Usage) != "")
 	}
@@ -158,6 +168,13 @@ func TestClaudeRefusalSSERequiresTerminalFrame(t *testing.T) {
 			}
 			response := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"text/event-stream"}}, Body: io.NopCloser(strings.NewReader(payload))}
 			usage, apiErr := ClaudeStreamHandler(c, response, info)
+			if !complete {
+				require.NotNil(t, apiErr)
+				assert.Nil(t, usage)
+				assert.Equal(t, "abnormal_end", info.StreamOutcome().ResponseFailure)
+				assert.Nil(t, info.StreamOutcome().PartialUsage)
+				return
+			}
 			require.Nil(t, apiErr)
 			require.NotNil(t, usage)
 			assert.Equal(t, complete, service.TextBillingExemptionReason(usage) != "")

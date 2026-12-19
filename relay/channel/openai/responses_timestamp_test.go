@@ -44,7 +44,7 @@ func TestResponsesFloatTimestampStreamPreservesSnapshotsAndUsage(t *testing.T) {
 }
 
 func TestResponsesFloatTimestampNonStreamPreservesBytesAndUsage(t *testing.T) {
-	const upstream = `{"id":"resp_1","model":"private-model","created_at":1.7865886009e9,"status":"completed","output":[],"usage":{"input_tokens":12,"output_tokens":48,"total_tokens":60}}`
+	const upstream = `{"id":"resp_1","model":"private-model","created_at":1.7865886009e9,"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":12,"output_tokens":48,"total_tokens":60}}`
 	recorder := httptest.NewRecorder()
 	c, _ := gin.CreateTestContext(recorder)
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
@@ -66,7 +66,7 @@ func TestResponsesFloatTimestampConvertsToChat(t *testing.T) {
 	t.Cleanup(func() { constant.StreamingTimeout = oldTimeout })
 	for _, stream := range []bool{false, true} {
 		t.Run(map[bool]string{false: "nonstream", true: "stream"}[stream], func(t *testing.T) {
-			body := `{"id":"resp_1","created_at":1786588600.9,"model":"gpt-test","status":"completed","output":[],"usage":{"input_tokens":12,"output_tokens":48,"total_tokens":60}}`
+			body := `{"id":"resp_1","created_at":1786588600.9,"model":"gpt-test","status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":12,"output_tokens":48,"total_tokens":60}}`
 			if stream {
 				body = "data: " + `{"type":"response.created","response":{"id":"resp_1","created_at":1786588600.9,"model":"gpt-test","status":"in_progress"}}` + "\n\n" +
 					"data: " + `{"type":"response.completed","response":` + body + "}\n\n"

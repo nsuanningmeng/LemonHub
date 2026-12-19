@@ -198,13 +198,35 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	}
 
 	defer func() {
+		// A panic before the first write bypasses the normal error return. The
+		// session owns idempotency and refuses to refund uncertain commits.
+		if interrupted := recover(); interrupted != nil {
+			if relayInfo.Billing != nil {
+				outcome := relayInfo.StreamOutcome()
+				if !c.Writer.Written() || (outcome.ResponseFailure != "" && outcome.PartialUsage == nil) ||
+					(outcome.CancelledWithoutBillableOutput && relayInfo.IsPureDownstreamCancellation()) {
+					relayInfo.Billing.Refund(c)
+				} else if relayInfo.Billing.NeedsRefund() {
+					logger.LogError(c, "relay interrupted after write, reconcile billing for request "+relayInfo.RequestId)
+				}
+			}
+			panic(interrupted)
+		}
 		// Only return quota if downstream failed and quota was actually pre-consumed
 		if newAPIError != nil {
+			outcome := relayInfo.StreamOutcome()
+			if outcome.PartialUsage != nil {
+				// The adapter delivered a usable partial result. Its settlement
+				// owns the charge even when the stream ended with an error.
+				return
+			}
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
 			if relayInfo.Billing != nil {
 				relayInfo.Billing.Refund(c)
 			}
-			service.ChargeViolationFeeIfNeeded(c, relayInfo, newAPIError)
+			if outcome.ResponseFailure == "" {
+				service.ChargeViolationFeeIfNeeded(c, relayInfo, newAPIError)
+			}
 		}
 	}()
 
@@ -227,6 +249,10 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	for ; retryParam.GetRetry() <= common.RetryTimes; retryParam.IncreaseRetry() {
 		relayInfo.RetryIndex = retryParam.GetRetry()
+		// A previous channel may have forced SSE for a non-streaming client.
+		// Resolve protection against the client's original mode on every route.
+		relayInfo.IsStream = clientIsStream
+		common.SetContextKey(c, constant.ContextKeyIsStream, clientIsStream)
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
 			logger.LogError(c, channelErr.Error())
@@ -289,8 +315,6 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		// A successful retry must not inherit the previous attempt's outcome.
 		common.SetContextKey(c, constant.ContextKeyResponseFailed, false)
-		relayInfo.IsStream = clientIsStream
-		common.SetContextKey(c, constant.ContextKeyIsStream, clientIsStream)
 		relayInfo.StreamStatus = nil
 		relayInfo.ResetStreamOutcome()
 		relayInfo.ResetConversionDiagnostics()
@@ -371,7 +395,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 		processChannelError(c, *types.NewChannelError(channel.Id, channel.Type, channel.Name, channel.ChannelInfo.IsMultiKey, common.GetContextKeyString(c, constant.ContextKeyChannelKey), channel.GetAutoBan()), newAPIError)
 
-		if !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
+		if relayInfo.StreamOutcome().ResponseFailure != "" || !shouldRetry(c, newAPIError, common.RetryTimes-retryParam.GetRetry()) {
 			break
 		}
 		if profile != nil {
@@ -431,15 +455,25 @@ func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.Rela
 	default:
 		err = relayHandler(c, info)
 	}
+	outcome := info.StreamOutcome()
+	if err == nil && !outcome.UpstreamFailed && !outcome.DownstreamCancelled && info.ChannelMeta != nil && info.ToolCompatibility != nil {
+		info.ToolCompatibility.CommitObservation()
+	}
+	if outcome.ResponseFailure != "" {
+		c.Set("relay_response_failure", outcome.ResponseFailure)
+		c.Set("relay_partial_output", outcome.PartialUsage != nil)
+		c.Set("relay_output_overrun", outcome.OutputOverrun)
+	}
 	if owner != nil && !riskgate.Rejected(c) {
 		var protocol *service.CapabilityProtocolEvent
 		if err == nil && !info.IsChannelTest {
 			protocol = successfulCapabilityProtocol(c, info, ingress, "relay")
 		}
-		if info.ChannelMeta != nil && info.ToolCompatibility != nil && !info.ToolCompatibility.NativeOnly {
+		toolRewrite := info.ChannelMeta != nil && info.ToolCompatibility != nil && !info.ToolCompatibility.NativeOnly
+		if toolRewrite {
 			capture = nil
 		}
-		if profile != nil && info.CapabilityInput != nil {
+		if profile != nil && (info.CapabilityTracking || toolRewrite) {
 			observeCapabilityAttempt(c, info, profile, err, capture, protocol)
 		} else if protocol != nil && owner.ID != 0 {
 			queueProtocolObservation(owner, protocol)
@@ -761,6 +795,13 @@ func recordChannelErrorLog(c *gin.Context, err *types.NewAPIError, isRetry bool,
 	}
 	adminInfo := make(map[string]interface{})
 	adminInfo["use_channel"] = c.GetStringSlice("use_channel")
+	if reason := c.GetString("relay_response_failure"); reason != "" {
+		adminInfo["response_failure"] = reason
+		adminInfo["partial_output"] = c.GetBool("relay_partial_output")
+		if c.GetBool("relay_output_overrun") {
+			adminInfo["output_limit_exceeded"] = true
+		}
+	}
 	if overrideText, tagged := err.UserMessageOverride(); tagged {
 		// The user-facing response was replaced with the fixed error text;
 		// this log entry keeps the original message for admins, and the

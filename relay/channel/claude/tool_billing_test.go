@@ -152,8 +152,15 @@ func TestClaudeStreamHandlerRetainsHostedToolsAcrossConversionAndMissingFinalUsa
 				t.Cleanup(func() { _ = resp.Body.Close() })
 
 				usage, apiErr := ClaudeStreamHandler(c, resp, info)
-				require.Nil(t, apiErr)
-				require.NotNil(t, usage)
+				if finalUsage {
+					require.Nil(t, apiErr)
+					require.NotNil(t, usage)
+				} else {
+					require.NotNil(t, apiErr)
+					assert.Nil(t, usage)
+					assert.Equal(t, "abnormal_end", info.StreamOutcome().ResponseFailure)
+					require.NotNil(t, info.StreamOutcome().PartialUsage, "completed hosted work survives a missing source terminal")
+				}
 				require.NotNil(t, info.ResponsesUsageInfo)
 				require.Contains(t, info.BuiltInTools, "deepseek_search")
 				require.Contains(t, info.BuiltInTools, "deepseek_fetch")

@@ -343,6 +343,10 @@ func GetTokenById(id int) (*Token, error) {
 }
 
 func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
+	return afterQuotaSettlement(0, key, func() (*Token, error) { return getTokenByKey(key, fromDB) })
+}
+
+func getTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	if ContainsMCPAuthSecret(key) {
 		return nil, gorm.ErrRecordNotFound
 	}
@@ -354,8 +358,8 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 	if !fromDB && common.RedisEnabled {
 		// Try Redis first
 		token, err := cacheGetTokenByKey(key)
-		if err == nil {
-			return token, nil
+		if err == nil || errors.Is(err, errQuotaMutationPending) {
+			return token, err
 		}
 		// Don't return error - fall through to DB
 	}
@@ -382,6 +386,8 @@ func GetTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		// those counters even on the first request after a cache repair.
 		if initialized, cacheErr := cacheInitToken(*token, snapshotAt); cacheErr != nil {
 			return nil, fmt.Errorf("%w: could not verify token cache", ErrQuotaCacheUnavailable)
+		} else if initialized == tokenCacheQuotaFenced {
+			return nil, errQuotaMutationPending
 		} else if initialized == tokenCacheEditRecoveryNeeded {
 			if err := recoverTokenEditFence(token); err != nil {
 				return nil, err

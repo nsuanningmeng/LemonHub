@@ -9,15 +9,31 @@ import (
 	"gorm.io/gorm/clause"
 )
 
-// ToolCompatibility stores a hashed upstream identity and a strategy only.
+// Keep a missed recheck from turning a learned downgrade into a first probe.
+// Retire inactive routes even if their configuration has never been reset.
+const toolDowngradeGrace = 30 * 86400
+
+// ToolCompatibility never stores prompts, tool definitions, URLs or credentials.
 // While a detector owns the row, ExpiresAt bounds its lease instead of the TTL.
 type ToolCompatibility struct {
-	CacheKey     string `gorm:"type:varchar(64);primaryKey"`
-	Strategy     string `gorm:"type:varchar(16);not null"`
-	ProbeID      string `gorm:"type:varchar(32);not null"`
-	ExpiresAt    int64  `gorm:"not null;index"`
-	RecheckAfter int64  `gorm:"not null;default:0"`
-	RefreshAfter int64  `gorm:"not null;default:0"`
+	CacheKey         string `json:"cache_key" gorm:"type:varchar(64);primaryKey"`
+	Strategy         string `json:"strategy" gorm:"type:varchar(16);not null"`
+	ProbeID          string `json:"-" gorm:"type:varchar(32);not null"`
+	ExpiresAt        int64  `json:"expires_at" gorm:"not null;index"`
+	RecheckAfter     int64  `json:"-" gorm:"not null;default:0"`
+	RefreshAfter     int64  `json:"-" gorm:"not null;default:0"`
+	ChannelID        int    `json:"channel_id" gorm:"index"`
+	KeyFingerprint   string `json:"key_fingerprint" gorm:"size:24"`
+	UpstreamModel    string `json:"upstream_model" gorm:"size:255"`
+	UpstreamProtocol string `json:"upstream_protocol" gorm:"size:16"`
+	Stream           bool   `json:"stream"`
+	ContextFloor     int    `json:"context_floor"`
+	Failures         int    `json:"failures"`
+	LastFailure      string `json:"last_failure" gorm:"size:24"`
+	ObservedAt       int64  `json:"observed_at"`
+	Locked           bool   `json:"locked"`
+	DegradedAt       int64  `json:"degraded_at"`
+	Recoveries       int    `json:"recoveries"`
 }
 
 // ScheduleChannelToolCheck advances one shared deadline for all of a
@@ -63,6 +79,17 @@ func GetOrClaimToolCompatibility(ctx context.Context, key string, now, leaseUnti
 		return entry.Strategy, "", nil
 	}
 	db := DB.WithContext(ctx)
+	if entry.DegradedAt > 0 && entry.ContextFloor == 0 && entry.ExpiresAt >= now-toolDowngradeGrace && (entry.Strategy == "prompt" || entry.Strategy == "repair") {
+		// Recovery still needs two separated confirmations. Renew the
+		// current strategy so the normal refresh path can verify it.
+		saved := db.Model(&ToolCompatibility{}).
+			Where("cache_key = ? AND expires_at = ? AND strategy = ? AND probe_id = ''", key, entry.ExpiresAt, entry.Strategy).
+			Update("expires_at", now+86400)
+		if saved.Error != nil || saved.RowsAffected == 0 {
+			return "", "", saved.Error
+		}
+		return entry.Strategy, "", nil
+	}
 	if entry.CacheKey == "" {
 		// MySQL's affected-row count for a conflicting insert depends on
 		// connection options. Always acquire ownership with the update below.
@@ -98,7 +125,7 @@ func FinishToolProbe(ctx context.Context, key, probeID, strategy string, expires
 // cooldown. A late response must not cancel a lease or extend the cooldown.
 func InvalidateToolCompatibility(ctx context.Context, key, expected string, now, recheckAfter int64) error {
 	entry, err := GetToolCompatibility(ctx, key)
-	if err != nil || entry.Strategy != expected || entry.ProbeID != "" || entry.ExpiresAt <= now {
+	if err != nil || entry.Locked || entry.Strategy != expected || entry.ProbeID != "" || entry.ExpiresAt <= now {
 		return err
 	}
 	expiresAt := now
@@ -111,6 +138,7 @@ func InvalidateToolCompatibility(ctx context.Context, key, expected string, now,
 	// A concurrent refresh can renew the same strategy between the read and
 	// this update. An actual failure still wins, but can only shorten its TTL.
 	return DB.WithContext(ctx).Model(&ToolCompatibility{}).
+		Where("locked IS NULL OR locked = ?", false).
 		Where("cache_key = ? AND strategy = ? AND probe_id = '' AND expires_at > ? AND recheck_after = ?", key, expected, expiresAt, entry.RecheckAfter).
 		Updates(map[string]any{"expires_at": expiresAt, "recheck_after": recheckAfter, "refresh_after": 0}).Error
 }
@@ -125,6 +153,7 @@ func ClaimToolCompatibilityRefresh(ctx context.Context, key, strategy string, ex
 		return false, nil
 	}
 	claimed := DB.WithContext(ctx).Model(&ToolCompatibility{}).
+		Where("locked IS NULL OR locked = ?", false).
 		Where("cache_key = ? AND strategy = ? AND expires_at = ? AND probe_id = ''", key, strategy, expiresAt).
 		Where("recheck_after <= ? AND refresh_after <= ?", now, now).
 		Update("refresh_after", refreshAfter)
@@ -141,10 +170,30 @@ func FinishToolCompatibilityRefresh(ctx context.Context, key, strategy string, e
 	if strategy == "" || newStrategy == "" || expiresAt <= now || refreshAfter <= now || newExpiresAt <= now {
 		return false, nil
 	}
+	updates := map[string]any{"strategy": newStrategy, "expires_at": newExpiresAt, "refresh_after": 0}
+	if strategy != "native" && newStrategy == "native" {
+		// A single short success must not erase a persistent downgrade.
+		entry, err := GetToolCompatibility(ctx, key)
+		if err != nil {
+			return false, err
+		}
+		if entry.DegradedAt > 0 {
+			if entry.Recoveries == 0 {
+				updates["strategy"] = strategy
+				updates["recoveries"] = 1
+				updates["recheck_after"] = now + 86400
+			} else {
+				updates["recoveries"], updates["degraded_at"], updates["failures"] = 0, 0, 0
+			}
+		}
+	} else if newStrategy != "native" {
+		updates["recoveries"] = 0
+		updates["recheck_after"] = gorm.Expr("CASE WHEN degraded_at > 0 THEN ? ELSE recheck_after END", now+86400)
+	}
 	saved := DB.WithContext(ctx).Model(&ToolCompatibility{}).
 		Where("cache_key = ? AND strategy = ? AND expires_at = ? AND probe_id = ''", key, strategy, expiresAt).
 		Where("recheck_after <= ? AND refresh_after = ?", now, refreshAfter).
-		Updates(map[string]any{"strategy": newStrategy, "expires_at": newExpiresAt, "refresh_after": 0})
+		Updates(updates)
 	return saved.RowsAffected == 1, saved.Error
 }
 
@@ -157,6 +206,7 @@ func PruneToolCompatibility(ctx context.Context, before int64) error {
 	db := DB.WithContext(ctx)
 	var keys []string
 	err := db.Model(&ToolCompatibility{}).Where("expires_at < ?", before).
+		Where("degraded_at IS NULL OR degraded_at = 0 OR expires_at < ?", before-toolDowngradeGrace).
 		Order("expires_at").Limit(128).Pluck("cache_key", &keys).Error
 	if err != nil || len(keys) == 0 {
 		return err

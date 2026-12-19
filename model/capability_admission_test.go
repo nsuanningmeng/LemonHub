@@ -259,3 +259,55 @@ func TestCapabilityOrphanedFirstProbeCannotSpendAgainAutomatically(t *testing.T)
 	require.NoError(t, err)
 	assert.EqualValues(t, 26000, total)
 }
+
+func TestCapabilityKnownUpstreamSkipsAutomaticSiblingButAllowsDispute(t *testing.T) {
+	setupCapabilityStore(t)
+	require.NoError(t, SaveCapabilitySettings(CapabilitySettings{
+		Enabled: true, ProbesEnabled: true, DailyTokens: 65536, ChannelDailyTokens: 32768, CooldownHours: 24,
+	}))
+	p := ChannelCapability{ChannelID: 5, Identity: "native", Protocol: "gemini", UpstreamModel: "m", RouteHash: "route", AutoProbe: true, ProbeTarget: 8192}
+	require.NoError(t, CreateCapability(&p))
+	route := CapabilityProbeRoute{Protocol: "gemini", Ingress: "gemini", Source: "relay", KeyFingerprint: "credential", UpstreamModel: "m"}
+	probe, err := ReserveCapabilityProbeWithProtocol(t.Context(), p.ID, "initial", 12000, 0, 8192, "", route)
+	require.NoError(t, err)
+	probe.Result = "ok"
+	require.NoError(t, FinishCapabilityProbe(probe, nil))
+	past := GetDBTimestamp() - 2*86400
+	require.NoError(t, DB.Model(&probe).Updates(map[string]any{"started_at": past, "finished_at": past + 1}).Error)
+	other := ChannelCapability{ChannelID: 5, Identity: "conversion", Protocol: "chat", UpstreamModel: "m", RouteHash: "route", AutoProbe: true, ProbeTarget: 8192}
+	require.NoError(t, CreateCapability(&other))
+	route.Ingress = "chat"
+	_, err = ReserveCapabilityProbeWithProtocol(t.Context(), other.ID, "initial", 12000, 0, 8192, "", route)
+	require.ErrorIs(t, err, ErrCapabilityCooldown, "same resolved upstream already passed this sample")
+	now := GetDBTimestamp()
+	require.NoError(t, UpdateCapability(other.ID, func(profile *ChannelCapability) error {
+		profile.State, profile.LastAnomalyAt, profile.SuspectTokens = "pending", now, 8192
+		return nil
+	}))
+	_, err = ReserveCapabilityProbeWithProtocol(t.Context(), other.ID, "anomaly", 12000, 0, 8192, "", route)
+	require.NoError(t, err, "fresh conflicting evidence should allow an authorized retest")
+}
+
+func TestCapabilityLegacyManagedHealthProbeRequiresNewDemand(t *testing.T) {
+	setupCapabilityStore(t)
+	managed := ChannelCapability{ChannelID: 7, Identity: "managed", Protocol: "gemini", Strategy: "monitor", GeminiDefault: true,
+		InitialProbeMode: "health_check", AutoProbe: true, ProbeTarget: 8192, VerifiedTokens: 8192, ObservedTokens: 22000, LastResult: "ok"}
+	manual := managed
+	manual.GeminiDefault, manual.Identity = false, "manual"
+	require.NoError(t, CreateCapability(&managed))
+	require.NoError(t, CreateCapability(&manual))
+	for _, row := range []ChannelCapability{managed, manual} {
+		saved, err := GetCapability(row.ID)
+		require.NoError(t, err)
+		assert.False(t, saved.NeedsHealthProbe(GetDBTimestamp()), "old traffic cannot authorize bulk retesting")
+		saved.DemandTokens = 11007
+		assert.Equal(t, row.GeminiDefault, saved.NeedsHealthProbe(GetDBTimestamp()))
+		assert.Zero(t, saved.ReliableTokens, "do not attribute legacy observations to a guessed wire")
+		if row.GeminiDefault {
+			assert.Greater(t, saved.CapabilityProbeTarget("health_check"), saved.VerifiedTokens)
+		} else {
+			assert.Equal(t, row.ProbeTarget, saved.ProbeTarget)
+			assert.Equal(t, "monitor", saved.Strategy)
+		}
+	}
+}

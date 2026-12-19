@@ -24,7 +24,6 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
-	"github.com/tidwall/gjson"
 )
 
 func buildUsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTokens int) dto.Usage {
@@ -42,17 +41,29 @@ const geminiAudioTokenDuration = time.Second / 25 // Gemini TTS tokens per secon
 type geminiOutputEstimate struct {
 	hasInline bool
 	text      strings.Builder
+	counted   int
 	images    int
 	audio     time.Duration
 }
 
-func (o *geminiOutputEstimate) observe(response *dto.GeminiChatResponse) {
+func (o *geminiOutputEstimate) observe(info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) {
 	if response == nil {
 		return
 	}
 	for _, candidate := range response.Candidates {
 		for _, part := range candidate.Content.Parts {
-			o.text.WriteString(part.Text)
+			// Keep a bounded fallback for streams without a final usage
+			// report. Estimate completed blocks once and release the text.
+			const block = 1 << 20
+			if o.text.Len()+len(part.Text) > block {
+				o.countText(info, o.text.String())
+				o.text.Reset()
+			}
+			if len(part.Text) > block {
+				o.countText(info, part.Text)
+			} else {
+				o.text.WriteString(part.Text)
+			}
 			data := part.InlineData
 			if data == nil {
 				continue
@@ -77,6 +88,18 @@ func (o *geminiOutputEstimate) observe(response *dto.GeminiChatResponse) {
 			}
 		}
 	}
+}
+
+func (o *geminiOutputEstimate) countText(info *relaycommon.RelayInfo, text string) {
+	if text == "" || o.counted == common.MaxQuota {
+		return
+	}
+	tokens := service.EstimateTokenByModel(info.UpstreamModelName, text)
+	next, clamp := common.QuotaFromFloatChecked(float64(o.counted) + float64(tokens))
+	if info.QuotaClamp == nil {
+		info.QuotaClamp = clamp
+	}
+	o.counted = next
 }
 
 // Gemini TTS emits base64-encoded 16-bit PCM. Ignore invalid parameters,
@@ -111,11 +134,12 @@ func (o *geminiOutputEstimate) fillMissingCompletion(c *gin.Context, info *relay
 	if usage.CompletionTokens > 0 {
 		return
 	}
-	if usage.BillingUsage != nil && o.text.Len() == 0 && !o.hasInline {
+	if usage.BillingUsage != nil && o.counted == 0 && o.text.Len() == 0 && !o.hasInline {
 		return
 	}
 	common.SetContextKey(c, constant.ContextKeyLocalCountTokens, true)
-	usage.CompletionTokens = service.EstimateTokenByModel(info.UpstreamModelName, o.text.String())
+	o.countText(info, o.text.String())
+	usage.CompletionTokens = o.counted
 	usage.CompletionTokenDetails = dto.OutputTokenDetails{}
 	if usage.CompletionTokens == 0 {
 		audio := o.audio / geminiAudioTokenDuration
@@ -170,26 +194,8 @@ func markGeminiGoogleSearchCall(c *gin.Context, response *dto.GeminiChatResponse
 	}
 }
 
-func buildUsageFromGeminiResponse(c *gin.Context, info *relaycommon.RelayInfo, response *dto.GeminiChatResponse) dto.Usage {
-	usage := dto.Usage{PromptTokens: info.GetEstimatePromptTokens()}
-	if metadata := response.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
-		usage = buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
-		if usage.CompletionTokens > 0 {
-			return usage
-		}
-	}
-	var output geminiOutputEstimate
-	output.observe(response)
-	output.fillMissingCompletion(c, info, &usage)
-	return usage
-}
-
 func responseGeminiChat2OpenAI(c *gin.Context, response *dto.GeminiChatResponse) *dto.OpenAITextResponse {
 	return relayconvert.ResponseGeminiChat2OpenAI(helper.GetResponseID(c), common.GetTimestamp(), response)
-}
-
-func streamResponseGeminiChat2OpenAI(geminiResponse *dto.GeminiChatResponse) (*dto.ChatCompletionsStreamResponse, bool) {
-	return relayconvert.StreamResponseGeminiChat2OpenAI(geminiResponse)
 }
 
 func handleStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.ChatCompletionsStreamResponse) error {
@@ -219,9 +225,8 @@ type geminiProtocolEvidence struct {
 	output, finished, invalid bool
 }
 
-func (e *geminiProtocolEvidence) observe(reply *dto.GeminiChatResponse, data []byte) {
-	if e.invalid || relaycommon.CapabilityResponseHasError(data) {
-		e.invalid = true
+func (e *geminiProtocolEvidence) observe(reply *dto.GeminiChatResponse) {
+	if e.invalid {
 		return
 	}
 	if feedback := reply.PromptFeedback; feedback != nil && feedback.BlockReason != nil {
@@ -275,58 +280,113 @@ func (e geminiProtocolEvidence) complete() bool {
 	return e.output && e.finished && !e.invalid
 }
 
-func confirmGeminiProtocol(info *relaycommon.RelayInfo, reply *dto.GeminiChatResponse, body []byte) {
+func confirmGeminiProtocol(info *relaycommon.RelayInfo, reply *dto.GeminiChatResponse) {
 	if info.CapabilityProtocol != "gemini" {
 		return
 	}
 	var evidence geminiProtocolEvidence
-	evidence.observe(reply, body)
+	evidence.observe(reply)
 	if !evidence.complete() {
 		info.CapabilityProtocol = ""
 	}
 }
 
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
-	var usage = &dto.Usage{}
+	usage := &dto.Usage{}
 	var output geminiOutputEstimate
-	var hasBillableUsageMetadata bool
 	var evidence geminiProtocolEvidence
+	var metadata dto.GeminiUsageMetadata
+	delivery := newGeminiDelivery(info)
 	tools := newGeminiTools(info)
-	var toolErr error
+	var failure string
+	var delivered bool
+	// Preserve native frame order, but wait for trailing provider errors
+	// before publishing a small STOP and its final metering frames.
+	type terminalFrame struct {
+		data  string
+		reply *dto.GeminiChatResponse
+	}
+	var tail []terminalFrame
+	remaining := 128 << 10
 
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
-		var geminiResponse dto.GeminiChatResponse
-		if err := tools.decode(common.StringToByteSlice(data), &geminiResponse); err != nil {
-			if tools != nil {
-				toolErr = err
+	// Do not count text held by tool repair as delivered. A failed required
+	// call may have produced reasoning and usage without yielding any result.
+	deliver := func(data string, reply *dto.GeminiChatResponse) bool {
+		if failure = delivery.observe(info, reply, true); failure != "" {
+			if failure == "invalid_tool" && tools != nil {
+				tools.policy.InvalidCall()
 			}
-			evidence.invalid = true
-			sr.Stop(fmt.Errorf("unmarshal: %w", err))
+			return false
+		}
+		// Suppress a false native STOP, even if a later usage frame follows.
+		if delivery.stopped && delivery.failure(false) != "" {
+			return true
+		}
+		// A client can execute a structured call as soon as it sees it.
+		// Wait for completion, including any later calls that could violate
+		// parallel=false or reuse an earlier ID.
+		if delivery.tool {
+			if len(data) > remaining+toolcompat.MaxCallBytes || len(tail) >= 256 {
+				failure = "invalid_tool"
+				return false
+			}
+			tail = append(tail, terminalFrame{data, reply})
+			remaining -= len(data)
+			return true
+		}
+		if info.RelayFormat == types.RelayFormatGemini && delivery.stopped {
+			if len(data) <= remaining && len(tail) < 16 {
+				tail = append(tail, terminalFrame{data, reply})
+				remaining -= len(data)
+				return true
+			}
+			// Large media or multi-candidate responses stay streaming.
+			for _, frame := range tail {
+				if !callback(frame.data, frame.reply) {
+					return false
+				}
+			}
+			tail, remaining = nil, 0
+		}
+		if !callback(data, reply) {
+			return false
+		}
+		delivered = delivery.visible
+		return true
+	}
+	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+		frame := common.StringToByteSlice(data)
+		if relaycommon.CapabilityResponseHasError(frame) {
+			failure = "stream_error"
+			if tools != nil && tools.policy.EmbeddedError(frame) {
+				failure = "invalid_tool"
+			}
+			sr.Stop(errors.New("Gemini stream returned an error"))
+			return
+		}
+		var reply dto.GeminiChatResponse
+		if err := tools.decode(frame, &reply); err != nil {
+			failure = "abnormal_end"
+			sr.Stop(errors.New("invalid Gemini stream data"))
 			return
 		}
 		if info.CapabilityProtocol == "gemini" {
-			evidence.observe(&geminiResponse, common.StringToByteSlice(data))
+			evidence.observe(&reply)
 		}
-
-		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
-			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
+		if len(reply.Candidates) == 0 && reply.PromptFeedback != nil && reply.PromptFeedback.BlockReason != nil {
+			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *reply.PromptFeedback.BlockReason))
 		}
-
-		markGeminiGoogleSearchCall(c, &geminiResponse)
-
-		output.observe(&geminiResponse)
-
-		// 更新使用量统计
-		if metadata := geminiResponse.GetUsageMetadata(); dto.HasGeminiUsageMetadataTokens(metadata) {
-			mappedUsage := buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
-			*usage = mappedUsage
-			hasBillableUsageMetadata = true
+		markGeminiGoogleSearchCall(c, &reply)
+		output.observe(info, &reply)
+		// Gemini reports cumulative usage. Clone the final snapshot once
+		// after the reader joins.
+		if measured := normalizeGeminiGenerationUsage(reply.GetUsageMetadata()); measured != nil {
+			metadata = *measured
 		}
-
 		if tools != nil {
-			wire, err := tools.adapt(common.StringToByteSlice(data), &geminiResponse, true)
+			wire, err := tools.adapt(frame, &reply, true)
 			if err != nil {
-				toolErr = err
+				failure = "invalid_tool"
 				sr.Stop(err)
 				return
 			}
@@ -335,43 +395,93 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			}
 			data = string(wire)
 		}
-		if !callback(data, &geminiResponse) {
-			evidence.invalid = true
-			sr.Stop(fmt.Errorf("gemini callback stopped"))
+		if !deliver(data, &reply) {
+			sr.Stop(errors.New("Gemini stream interrupted"))
 		}
 	})
 
-	if tools != nil && info.StreamStatus != nil {
-		status := info.StreamStatus
-		limited, _ := resp.Body.(*toolcompat.ResponseBody)
-		if errors.Is(status.EndError, toolcompat.ErrResponseTooLarge) || limited != nil && limited.Overflowed() {
-			toolErr = toolcompat.ErrResponseTooLarge
+	status := info.StreamStatus
+	requestErr := c.Request.Context().Err()
+	cancelled := requestErr != nil || info.StreamOutcome().DownstreamCancelled
+	if status != nil {
+		switch status.EndReason {
+		case relaycommon.StreamEndReasonPanic, relaycommon.StreamEndReasonTimeout:
+			cancelled = false
+		case relaycommon.StreamEndReasonScannerErr:
+			cancelled = requestErr != nil && errors.Is(status.EndError, requestErr)
 		}
-		if toolErr == nil && c.Request.Context().Err() == nil && !c.GetBool("relay_stream_write_failed") {
-			switch status.EndReason {
-			case relaycommon.StreamEndReasonEOF, relaycommon.StreamEndReasonDone:
-				toolErr = tools.tail(callback)
-			case relaycommon.StreamEndReasonScannerErr, relaycommon.StreamEndReasonPanic, relaycommon.StreamEndReasonTimeout:
-				toolErr = errGeminiToolResponse
+	}
+	if failure == "" && !cancelled {
+		switch {
+		case status == nil || !status.IsNormalEnd() || status.HasErrors() || c.GetBool("relay_stream_write_failed"):
+			failure = "abnormal_end"
+		case tools != nil:
+			limited, _ := resp.Body.(*toolcompat.ResponseBody)
+			if limited != nil && limited.Overflowed() || tools.tail(deliver) != nil {
+				failure = "invalid_tool"
 			}
 		}
-		if toolErr != nil {
-			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
-			return usage, toolcompat.ResponseError(toolErr)
+	}
+	if failure == "" && !cancelled {
+		failure = delivery.failure(true)
+	}
+	if failure == "" && !cancelled {
+		for _, frame := range tail {
+			if !callback(frame.data, frame.reply) {
+				if c.Request.Context().Err() != nil {
+					cancelled = true
+				} else {
+					failure = "abnormal_end"
+				}
+				break
+			}
+			delivered = delivery.visible
 		}
 	}
-	if info.CapabilityProtocol == "gemini" && !evidence.complete() {
+	if info.CapabilityProtocol == "gemini" && (!evidence.complete() || failure != "" || cancelled) {
 		info.CapabilityProtocol = ""
 	}
-	if !hasBillableUsageMetadata {
-		if info.ReceivedResponseCount == 0 {
+	if dto.HasGeminiUsageMetadataTokens(&metadata) {
+		*usage = buildUsageFromGeminiMetadata(&metadata, info.GetEstimatePromptTokens())
+		delivery.checkLimit(info, usage)
+	}
+	if failure != "" && !delivered {
+		return nil, info.MarkResponseFailure(failure, nil)
+	}
+	if cancelled && failure == "" {
+		info.MarkDownstreamCancelled()
+		if usage.BillingUsage == nil && !delivery.visible && !delivery.thought {
+			info.MarkCancelledWithoutBillableOutput()
 			return usage, nil
 		}
+	}
+	if usage.BillingUsage == nil {
 		usage.PromptTokens = info.GetEstimatePromptTokens()
 	}
 	output.fillMissingCompletion(c, info, usage)
-
+	if failure != "" {
+		return usage, info.MarkResponseFailure(failure, usage)
+	}
+	if !cancelled {
+		info.MarkUpstreamCompleted()
+		if tools != nil && !delivery.limited && !delivery.blocked {
+			tools.confirmNative()
+		}
+	}
 	return usage, nil
+}
+
+// A late conversion or write failure must not refund an answer that
+// already reached the client, nor turn a pure cancellation into a 502.
+func geminiTerminalWriteError(c *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) *types.NewAPIError {
+	if c.Request.Context().Err() != nil {
+		info.MarkDownstreamCancelled()
+		return nil
+	}
+	if !helper.StreamDataWritten(c) {
+		usage = nil
+	}
+	return info.MarkResponseFailure("abnormal_end", usage)
 }
 
 func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
@@ -379,7 +489,7 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 	createAt := common.GetTimestamp()
 	publicModel := info.PublicResponseModelName(info.UpstreamModelName)
 	state := relayconvert.NewGeminiToChatStreamState(id, createAt)
-	var claudeFinish *dto.ChatCompletionsStreamResponse
+	var finishes []*dto.ChatCompletionsStreamResponse
 	send := func(chunk *dto.ChatCompletionsStreamResponse) bool {
 		if info.SendResponseCount == 0 {
 			start := helper.GenerateStartEmptyResponse(id, createAt, publicModel, nil)
@@ -388,12 +498,6 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 				return false
 			}
 		}
-		// Claude's final message_delta must include the last usage, which can
-		// arrive after the candidate's terminal event.
-		if info.RelayFormat == types.RelayFormatClaude && chunk.IsFinished() {
-			claudeFinish = chunk
-			return true
-		}
 		if err := handleStream(c, info, chunk); err != nil {
 			logger.LogError(c, err.Error())
 			return false
@@ -401,15 +505,8 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 		return true
 	}
 
-	var upstreamErr *types.NewAPIError
 	var promptBlocked bool
-	usage, err := geminiStreamHandler(c, info, resp, func(data string, input *dto.GeminiChatResponse) bool {
-		// Gemini can return an error inside an otherwise valid SSE stream.
-		// The successful response DTO ignores this field, as it does unknown fields.
-		if gjson.Get(data, "error").Type != gjson.Null {
-			upstreamErr = types.NewOpenAIError(errors.New("Gemini stream returned an error"), types.ErrorCodeBadResponse, http.StatusBadGateway)
-			return false
-		}
+	usage, err := geminiStreamHandler(c, info, resp, func(_ string, input *dto.GeminiChatResponse) bool {
 		if feedback := input.PromptFeedback; len(input.Candidates) == 0 && feedback != nil && feedback.BlockReason != nil {
 			reason := strings.TrimSpace(*feedback.BlockReason)
 			if reason != "" && !strings.EqualFold(reason, "BLOCK_REASON_UNSPECIFIED") {
@@ -417,50 +514,42 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 			}
 		}
 		for _, chunk := range state.ConvertChunk(input, publicModel, nil) {
+			// A late provider error can invalidate a candidate finish.
+			// The converter emits at most one finish per candidate.
+			if chunk.IsFinished() {
+				finishes = append(finishes, chunk)
+				continue
+			}
 			if !send(chunk) {
 				return false
 			}
 		}
 		return true
 	})
-	if upstreamErr != nil {
-		return nil, upstreamErr
-	}
 	if err != nil {
 		return usage, err
 	}
 	if c.Request.Context().Err() != nil || c.GetBool("relay_stream_write_failed") || !info.StreamStatus.IsNormalEnd() || info.StreamStatus.HasErrors() {
 		return usage, nil
 	}
-	// A blocked prompt has feedback but no candidate to finalize. Wait for
-	// normal EOF so a later error wins and late usage reaches the client.
-	if promptBlocked && info.SendResponseCount == 0 {
-		if !send(helper.GenerateStopResponse(id, createAt, publicModel, types.FinishReasonContentFilter)) {
-			return usage, nil
+	if promptBlocked && len(finishes) == 0 {
+		finishes = append(finishes, helper.GenerateStopResponse(id, createAt, publicModel, types.FinishReasonContentFilter))
+	}
+	for _, finish := range finishes {
+		if info.RelayFormat == types.RelayFormatClaude {
+			finish.Usage = usage
 		}
-	} else if info.SendResponseCount > 0 {
-		for _, chunk := range state.Finalize(publicModel) {
-			if !send(chunk) {
-				return usage, nil
-			}
+		if !send(finish) {
+			return usage, geminiTerminalWriteError(c, info, usage)
 		}
 	}
-
 	if info.RelayFormat == types.RelayFormatClaude {
-		if claudeFinish == nil || info.EnsureClaudeConvertInfo().Done {
-			return usage, nil
-		}
-		// Count the terminal chunk even when no content came between it and
-		// message_start. The Claude converter uses the count to send its start.
-		claudeFinish.Usage = usage
-		if err := handleStream(c, info, claudeFinish); err != nil {
-			logger.LogError(c, err.Error())
-		}
 		return usage, nil
 	}
 	response := helper.GenerateFinalUsageResponse(id, createAt, publicModel, *usage)
 	if err := handleFinalStream(c, info, response); err != nil {
 		common.SysLog("send final response failed: " + err.Error())
+		return usage, geminiTerminalWriteError(c, info, usage)
 	}
 	return usage, nil
 }

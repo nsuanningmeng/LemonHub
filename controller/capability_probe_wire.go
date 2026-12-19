@@ -128,7 +128,14 @@ func (m capabilityMarkers) validRequest(data []byte, model, protocol string, out
 					}
 					for k, v := range thinking {
 						switch k {
-						case "thinkingLevel", "includeThoughts":
+						case "thinkingLevel":
+							if v != "low" && v != "minimal" {
+								return false
+							}
+						case "includeThoughts":
+							if v != false {
+								return false
+							}
 						case "thinkingBudget":
 							budget, ok := v.(float64)
 							if !ok || budget < 0 || budget > capabilityOutputLimit {
@@ -303,16 +310,31 @@ func capabilityProbeHTTPFailure(path string, status int, data []byte) string {
 
 // Only inspect the final assistant text. A marker in echoed input, metadata,
 // tool arguments or internal reasoning must never be counted as recalled.
-func (m capabilityMarkers) evaluate(protocol string, data []byte) capabilitySampleResult {
+func (m capabilityMarkers) evaluate(protocol string, data []byte, outputLimit int) capabilitySampleResult {
 	result := capabilitySampleResult{Status: "error"}
 	// Apply the decoder's depth, width and completion checks first. A
 	// malformed reply cannot be used to refund the reservation.
 	decoded, ok := service.DecodeCapabilityAnswer(protocol, data, false)
-	if !ok || len(decoded.Tools) != 0 {
+	var envelope gjson.Result
+	if !ok {
+		var valid bool
+		envelope, valid = service.CapabilityResponseObject(string(data))
+		if !valid {
+			return result
+		}
+	} else {
+		envelope = gjson.ParseBytes(data)
+	}
+	input, output, total, valid := capabilityReportedUsage(envelope)
+	if !valid {
 		return result
 	}
-	input, total, valid := capabilityReportedUsage(gjson.ParseBytes(data))
-	if !valid {
+	// Even a reasoning-only or incomplete reply may have exceeded the
+	// paid output limit. Stop now, including when total is below reserve.
+	if output > outputLimit {
+		return capabilitySampleResult{Status: "output_overrun", InputTokens: input, Tokens: max(total, input+output), ExcessOutput: output - outputLimit}
+	}
+	if !ok || len(decoded.Tools) != 0 {
 		return result
 	}
 	result.InputTokens, result.Tokens = input, total
@@ -327,7 +349,7 @@ func (m capabilityMarkers) evaluate(protocol string, data []byte) capabilitySamp
 
 // A missing usage is unknown. The scheduler keeps the full reservation in
 // that case. OpenAI counts cached input inclusively, native Claude does not.
-func capabilityReportedUsage(response gjson.Result) (int, int, bool) {
+func capabilityReportedUsage(response gjson.Result) (int, int, int, bool) {
 	usage := response.Get("usage")
 	if metadata := response.Get("usageMetadata"); metadata.Exists() {
 		usage = metadata
@@ -339,7 +361,11 @@ func capabilityReportedUsage(response gjson.Result) (int, int, bool) {
 	valid := true
 	count := func(path string) int {
 		v := usage.Get(path)
+		if !v.Exists() {
+			return 0
+		}
 		if v.Type != gjson.Number {
+			valid = false
 			return 0
 		}
 		n, err := strconv.Atoi(v.Raw)
@@ -355,7 +381,17 @@ func capabilityReportedUsage(response gjson.Result) (int, int, bool) {
 			count("cache_creation.ephemeral_5m_input_tokens")+count("cache_creation.ephemeral_1h_input_tokens"))
 	}
 	total := max(count("total_tokens"), count("totalTokenCount"))
-	output := max(count("completion_tokens"), count("output_tokens"), count("candidatesTokenCount")+count("thoughtsTokenCount"))
+	candidates, thoughts := count("candidatesTokenCount"), count("thoughtsTokenCount")
+	// Some compatible providers include thoughts in candidates. Only trust
+	// that interpretation when the complete usage arithmetic supports it.
+	gemini := candidates + thoughts
+	if input > 0 && thoughts > 0 && candidates >= thoughts && input+candidates == total {
+		gemini = candidates
+	}
+	output := max(count("completion_tokens"), count("output_tokens"), gemini)
+	if input > 0 {
+		output = max(output, total-input)
+	}
 	if input > 0 && output > 0 {
 		total = max(total, input+output)
 	} else if total <= max(input, output) {
@@ -363,5 +399,5 @@ func capabilityReportedUsage(response gjson.Result) (int, int, bool) {
 		// A conflicting total cannot be used to refund the reservation.
 		total = 0
 	}
-	return input, total, valid && input <= maxUsage && output <= maxUsage && total <= maxUsage
+	return input, output, total, valid && input+output <= maxUsage && total <= maxUsage
 }

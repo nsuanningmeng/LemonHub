@@ -775,7 +775,7 @@ func prepareTaskBillingCacheDebitWithTarget(target taskBillingCacheMutation) (ta
 			if hasPendingBatchUpdate(BatchUpdateTypeTokenQuota, target.tokenId) {
 				return target, fmt.Errorf("%w: token %d has pending deltas", ErrQuotaCacheUnavailable, target.tokenId)
 			}
-			_, err = GetTokenByKey(target.tokenKey, true)
+			_, err = getTokenByKey(target.tokenKey, true)
 		}
 		if err == nil {
 			result, err = inspectTaskBillingCacheTarget(target)
@@ -1027,35 +1027,36 @@ func parseTaskBillingOperationFenceValue(fenceValue string) (string, int64, stri
 }
 
 // BeginTaskBillingOperationFences blocks generic spending while a terminal
-// multi-stage operation is in flight. Task-owned cache scripts may continue
-// only while this is the sole member; a COMMIT-unknown attempt adds another
-// member and immediately stops all further automatic mutations.
+// multi-stage operation is in flight. Only other active task operations may
+// share these markers. An uncertain COMMIT blocks further mutations.
 func BeginTaskBillingOperationFences(p TaskBillingStageParams) (string, error) {
 	fenceValue := taskBillingOperationFenceValue(p)
 	if !common.RedisEnabled {
 		return fenceValue, nil
 	}
-	targets := make([]taskBillingCacheMutation, 0, 2)
+	keys := make([]string, 0, 2)
 	if p.BillingSource != "subscription" && p.UserId > 0 {
-		targets = append(targets, taskBillingCacheMutation{kind: taskBillingCacheUser, userId: p.UserId})
+		keys = append(keys, getTaskBillingUserQuotaFenceKey(p.UserId))
 	}
 	if p.TokenId > 0 && p.TokenKey != "" {
-		targets = append(targets, taskBillingCacheMutation{
-			kind: taskBillingCacheToken, tokenId: p.TokenId, tokenKey: p.TokenKey,
-		})
+		keys = append(keys, getTaskBillingTokenQuotaFenceKey(p.TokenKey))
 	}
-	const script = `
-redis.call('SADD', KEYS[1], ARGV[1])
-return 1`
-	for _, target := range targets {
-		var fenceKey string
-		if target.kind == taskBillingCacheUser {
-			fenceKey = getTaskBillingUserQuotaFenceKey(target.userId)
-		} else {
-			fenceKey = getTaskBillingTokenQuotaFenceKey(target.tokenKey)
-		}
-		if err := common.RDB.Eval(context.Background(), script, []string{fenceKey}, fenceValue).Err(); err != nil {
+	var firstAdded string
+	for _, fenceKey := range keys {
+		added, err := registerBillingFence(fenceKey, fenceValue, "", "")
+		if err != nil {
+			// A confirmed rejection precedes every SQL stage. Remove only
+			// a marker newly installed by this attempt, never an older owner
+			// or a marker with an uncertain Redis acknowledgement.
+			if firstAdded != "" && errors.Is(err, errQuotaMutationPending) {
+				if releaseErr := common.RDB.SRem(context.Background(), firstAdded, fenceValue).Err(); releaseErr != nil {
+					return fenceValue, errors.Join(err, releaseErr)
+				}
+			}
 			return fenceValue, fmt.Errorf("%w: begin task billing operation fence: %v", ErrQuotaCacheUnavailable, err)
+		}
+		if added {
+			firstAdded = fenceKey
 		}
 	}
 	return fenceValue, nil
@@ -1284,7 +1285,7 @@ func resolveTaskBillingUserQuotaFences(userId int) error {
 	}
 	for _, fenceValue := range fenceValues {
 		if strings.HasPrefix(fenceValue, subscriptionBillingFencePrefix) {
-			return fmt.Errorf("%w: subscription billing cache requires explicit reconciliation", ErrQuotaCacheUnavailable)
+			return errQuotaMutationPending
 		}
 		var committed bool
 		var resolveErr error
@@ -1326,7 +1327,7 @@ func resolveTaskBillingTokenQuotaFences(tokenKey string, expectedTokenId int) er
 	tokenId := expectedTokenId
 	for _, fenceValue := range fenceValues {
 		if strings.HasPrefix(fenceValue, subscriptionBillingFencePrefix) {
-			return fmt.Errorf("%w: subscription billing cache requires explicit reconciliation", ErrQuotaCacheUnavailable)
+			return errQuotaMutationPending
 		}
 		resolvedTokenId := tokenId
 		var committed bool

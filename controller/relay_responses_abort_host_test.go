@@ -161,13 +161,9 @@ func TestRelayResponsesActualTransportAbortHasOneFailedTerminalAndEndpointFee(t 
 					reserved(preference)
 					var logs []model.Log
 					require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
-					if fault != "completed_reset" && fault != "incomplete_reset" && (route == "claude" || route == "advanced_claude") {
-						assert.Empty(t, logs)
-						assertCancellationBalances(t, db, user, token, sub, preference, 0, "refunded")
-					} else {
-						require.Len(t, logs, 1, "native/Chat conversion retains original usage,nil fee contract")
-						assertCancellationBalances(t, db, user, token, sub, preference, logs[0].Quota, "settled")
-					}
+					require.Len(t, logs, 1, "the client received visible generated text")
+					assert.Positive(t, logs[0].Quota)
+					assertCancellationBalances(t, db, user, token, sub, preference, logs[0].Quota, "settled")
 					once.Do(func() { close(release) })
 				})
 			}
@@ -221,9 +217,8 @@ func TestRelayNativeRealFailedTerminalIsNotDuplicatedByReset(t *testing.T) {
 			reserved(preference)
 			var logs []model.Log
 			require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
-			require.Len(t, logs, 1)
-			assert.Equal(t, 18, logs[0].Quota)
-			assertCancellationBalances(t, db, user, token, sub, preference, 18, "settled")
+			assert.Empty(t, logs, "a failed terminal reporting usage delivered no answer")
+			assertCancellationBalances(t, db, user, token, sub, preference, 0, "refunded")
 			once.Do(func() { close(release) })
 		})
 	}

@@ -138,7 +138,8 @@ func offerCapabilityHealthCheck(ctx context.Context, channelID int, check *capab
 	for i := uint64(0); i < n; i++ {
 		p := targets.profiles[(start+i)%n]
 		if p.Model != check.model || p.RouteHash != check.routeHash ||
-			p.KeyFingerprint != "" && p.KeyFingerprint != event.KeyFingerprint {
+			p.KeyFingerprint != "" && p.KeyFingerprint != event.KeyFingerprint ||
+			p.ProbeStep > 0 && p.ProbeKey != "" && p.ProbeKey != event.KeyFingerprint {
 			continue
 		}
 		if p == owner {

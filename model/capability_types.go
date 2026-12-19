@@ -15,6 +15,16 @@ type CapabilitySettings struct {
 	AnomalyThreshold   int   `json:"anomaly_threshold"`
 }
 
+// ResponseQuality tracks unsuccessful delivery separately from token discrepancies.
+type ResponseQuality struct {
+	Empty         int64 `json:"empty"`
+	ReasoningOnly int64 `json:"reasoning_only"`
+	Interrupted   int64 `json:"interrupted"`
+	StreamError   int64 `json:"stream_error"`
+	InvalidTool   int64 `json:"invalid_tool"`
+	OutputOverrun int64 `json:"output_overrun"`
+}
+
 type ChannelCapability struct {
 	ID               int            `json:"id" gorm:"primaryKey"`
 	DeletedAt        gorm.DeletedAt `json:"-" gorm:"index"`
@@ -53,6 +63,25 @@ type ChannelCapability struct {
 	BehaviorKey       string `json:"-" gorm:"size:24"`
 	BehaviorPendingAt int64  `json:"-"`
 
+	Quality          ResponseQuality `json:"quality" gorm:"embedded;embeddedPrefix:quality_"`
+	ProtectionAction string          `json:"protection_action" gorm:"size:16"`
+	ProtectionReason string          `json:"protection_reason" gorm:"size:32"`
+	ProtectionAt     int64           `json:"protection_at"`
+	DeclineTokens    int             `json:"-"`
+	DeclineStream    bool            `json:"-"`
+	DeclineKey       string          `json:"-" gorm:"size:24"`
+	DeclineUntil     int64           `json:"-"`
+	ProbeFailures    int             `json:"probe_failures"`
+	ProbeRetryAt     int64           `json:"probe_retry_at"`
+	ProbeBoundary    int             `json:"probe_boundary"`
+	DemandTokens     int             `json:"-"`
+	ProbeStep        int             `json:"probe_step"`
+	ProbeMisses      int             `json:"probe_misses"`
+	ProbeRecoveries  int             `json:"probe_recoveries"`
+	ReliableTokens   int             `json:"reliable_tokens"`
+	ProbeKey         string          `json:"-" gorm:"size:24"`
+	ProbeProtocol    string          `json:"probe_protocol" gorm:"size:16"`
+
 	State             string `json:"state" gorm:"size:32"`
 	VerifiedTokens    int    `json:"verified_tokens"`
 	FailedTokens      int    `json:"failed_tokens"`
@@ -90,6 +119,7 @@ type CapabilityProbe struct {
 	DiagnosticOnly   bool   `json:"diagnostic_only"`
 	Result           string `json:"result" gorm:"size:32"`
 	Target           int    `json:"target"`
+	TimeoutSeconds   int    `json:"timeout_seconds"`
 	ReservedTokens   int    `json:"reserved_tokens"`
 	Tokens           int    `json:"tokens"`
 	StartedAt        int64  `json:"started_at" gorm:"index"`

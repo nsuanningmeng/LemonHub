@@ -14,7 +14,6 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/types"
 
-	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 )
 
@@ -35,7 +34,7 @@ type BillingSession struct {
 	trusted          bool  // 是否命中信任额度旁路
 	fundingSettled   bool  // funding.Settle 已成功，资金来源已提交
 	settled          bool  // Settle 全部完成（资金 + 令牌）
-	settledQuota     int   // 订阅最终receipt的实际额度，防止冲突目标重入
+	settledQuota     int   // 最终实际额度，防止冲突目标重入
 	refunded         bool  // Refund 已调用
 	fundingUncertain bool  // 资金变更返回错误，持久结果需人工核对
 	tokenUncertain   bool  // token 变更返回错误，持久结果需人工核对
@@ -83,16 +82,21 @@ func subscriptionQuotaDiagnostic(language string, cause error) error {
 }
 
 // Settle 根据实际消耗额度进行结算。
-// 资金来源和令牌额度分两步提交：若资金来源已提交但令牌调整失败，
-// 会标记 fundingSettled 防止 Refund 对已提交的资金来源执行退款。
+// 钱包及订阅均与令牌在同一事务内调整。退款与结算共用一次终态。
 func (s *BillingSession) Settle(actualQuota int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.refunded {
+		return errors.New("billing session has already been refunded")
+	}
 	if s.settled {
-		if _, ok := s.funding.(*SubscriptionFunding); ok && actualQuota != s.settledQuota {
+		if actualQuota == s.settledQuota {
+			return nil
+		}
+		if _, ok := s.funding.(*SubscriptionFunding); ok {
 			return model.ErrSubscriptionBillingConflict
 		}
-		return nil
+		return errors.New("conflicting wallet settlement amount")
 	}
 	if s.fundingUncertain || s.tokenUncertain {
 		return errors.Join(errors.New("billing persistence is uncertain; reconcile before settlement"), s.uncertainCause)
@@ -127,7 +131,22 @@ func (s *BillingSession) Settle(actualQuota int) error {
 
 	delta := actualQuota - s.preConsumedQuota
 	if delta == 0 {
-		s.settled = true
+		s.settled, s.settledQuota = true, actualQuota
+		return nil
+	}
+	if wallet, ok := s.funding.(*WalletFunding); ok && !s.relayInfo.IsPlayground {
+		if wallet.consumed != s.preConsumedQuota || s.tokenConsumed != s.preConsumedQuota {
+			return errors.New("wallet settlement reservation mismatch")
+		}
+		info := s.relayInfo
+		if err := model.SettleWalletAndToken(info.RequestId, wallet.userId, info.TokenId, info.TokenKey, delta); err != nil {
+			if errors.Is(err, model.ErrWalletSettlementUncertain) {
+				s.fundingUncertain, s.tokenUncertain, s.uncertainCause = true, true, err
+			}
+			return err
+		}
+		s.fundingConsumed, s.tokenConsumed = actualQuota, actualQuota
+		s.fundingSettled, s.settled, s.settledQuota = true, true, actualQuota
 		return nil
 	}
 	// 1) 调整资金来源（仅在尚未提交时执行，防止重复调用）
@@ -172,20 +191,26 @@ func (s *BillingSession) Settle(actualQuota int) error {
 	if !s.relayInfo.IsPlayground {
 		s.tokenConsumed += delta
 	}
-	s.settled = true
+	s.settled, s.settledQuota = true, actualQuota
 	return nil
 }
 
 // Refund 退还所有预扣费，幂等安全，异步执行。
 func (s *BillingSession) Refund(c *gin.Context) {
 	s.mu.Lock()
-	if s.settled || s.refunded || !s.needsRefundLocked() {
+	if s.settled || s.refunded || s.fundingSettled {
 		s.mu.Unlock()
 		return
 	}
 	if s.fundingUncertain || s.tokenUncertain {
 		s.mu.Unlock()
 		logger.LogError(c, fmt.Sprintf("billing persistence uncertain for request %s user %d (possible funding=%d token=%d); automatic refund withheld, reconcile the ledger before retrying", s.relayInfo.RequestId, s.relayInfo.UserId, s.fundingConsumed, s.tokenConsumed))
+		return
+	}
+	if !s.needsRefundLocked() {
+		// A trusted request with a zero hold still has a terminal outcome.
+		s.refunded = true
+		s.mu.Unlock()
 		return
 	}
 	var subscriptionRefund *model.SubscriptionBillingParams
@@ -203,6 +228,7 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	))
 
 	// 复制需要的值到闭包中
+	requestId := s.relayInfo.RequestId
 	userId := s.relayInfo.UserId
 	tokenId := s.relayInfo.TokenId
 	tokenKey := s.relayInfo.TokenKey
@@ -212,20 +238,29 @@ func (s *BillingSession) Refund(c *gin.Context) {
 	subscriptionId := s.relayInfo.SubscriptionId
 	funding := s.funding
 
-	billingRefunds.Add(1)
-	gopool.Go(func() {
-		defer billingRefunds.Done()
+	dispatchBillingRefund(func() {
 		var refundErr error
 		defer func() {
 			if r := recover(); r != nil {
-				recordBillingRefundFailure(errors.Join(refundErr, fmt.Errorf("user %d refund panic: %v", userId, r)))
-				panic(r)
+				refundErr = errors.Join(refundErr, fmt.Errorf("request %s user %d refund panic: %v", requestId, userId, r))
+				common.SysError(refundErr.Error())
 			}
 			recordBillingRefundFailure(refundErr)
 		}()
 		if subscriptionRefund != nil {
 			if err := model.RefundSubscriptionBilling(*subscriptionRefund); err != nil {
 				refundErr = fmt.Errorf("request %s subscription/token refund: %w", subscriptionRefund.RequestId, err)
+				common.SysError(refundErr.Error())
+			}
+			return
+		}
+		if wallet, ok := funding.(*WalletFunding); ok && !isPlayground {
+			if wallet.consumed != tokenConsumed {
+				refundErr = fmt.Errorf("request %s wallet refund reservation mismatch", requestId)
+			} else if err := model.SettleWalletAndToken(requestId, wallet.userId, tokenId, tokenKey, -tokenConsumed); err != nil {
+				refundErr = fmt.Errorf("request %s wallet/token refund: %w", requestId, err)
+			}
+			if refundErr != nil {
 				common.SysError(refundErr.Error())
 			}
 			return
@@ -278,6 +313,8 @@ func (s *BillingSession) needsRefundLocked() bool {
 
 // GetPreConsumedQuota 返回实际预扣的额度。
 func (s *BillingSession) GetPreConsumedQuota() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	return s.preConsumedQuota
 }
 

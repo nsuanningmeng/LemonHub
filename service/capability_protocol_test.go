@@ -228,7 +228,9 @@ func TestCapabilityProtocolStreamCannotReopenRejectedNonStreamProbe(t *testing.T
 			if same {
 				dst = &p
 			}
-			RecordCapabilityProtocol(dst, stream)
+			require.True(t, RecordCapabilityProtocol(dst, stream))
+			assert.Equal(t, stream, RecordedHealthIngresses(*dst, now)[1])
+			assert.Empty(t, RecordedHealthIngresses(*dst, now)[0])
 			peers := []model.ChannelCapability{other}
 			assert.Equal(t, []CapabilityProtocolEvent{denied}, CapabilityProtocolCandidates(p, peers, now))
 			check := stream
@@ -250,4 +252,18 @@ func TestCapabilityProtocolStreamFallbackOutlivesOlderDirectSuccess(t *testing.T
 	require.True(t, RecordCapabilityProtocol(&p, direct))
 	assert.Equal(t, []CapabilityProtocolEvent{direct}, CapabilityProtocolCandidates(p, nil, now))
 	assert.Equal(t, []CapabilityProtocolEvent{stream}, CapabilityProtocolCandidates(p, nil, now.Add(24*time.Hour)))
+}
+
+func TestCapabilityHealthIngressKeepsIndependentTransportEvidence(t *testing.T) {
+	now := time.Unix(1800000000, 0)
+	stream := CapabilityProtocolEvent{Ingress: "claude", UpstreamProtocol: "gemini", Source: "relay", At: now.Add(-time.Hour).UnixMilli(), Stream: true}
+	direct := CapabilityProtocolEvent{Ingress: "chat", UpstreamProtocol: "gemini", Source: "health_check", At: now.UnixMilli()}
+	for _, pair := range [][2]CapabilityProtocolEvent{{stream, direct}, {direct, stream}} {
+		var p model.ChannelCapability
+		for _, e := range pair {
+			require.True(t, RecordCapabilityProtocol(&p, e))
+		}
+		assert.Equal(t, [2]CapabilityProtocolEvent{direct, stream}, RecordedHealthIngresses(p, now))
+		assert.Empty(t, RecordedHealthIngresses(p, now.Add(31*24*time.Hour)))
+	}
 }

@@ -176,7 +176,7 @@ func TestCapabilityGeminiLearnsEachClientProtocolOnFirstRequest(t *testing.T) {
 			assert.Equal(t, f.channel.Id, p.ChannelID)
 			assert.Equal(t, name, p.Model)
 			assert.True(t, p.GeminiDefault)
-			assert.Equal(t, "monitor", p.Strategy)
+			assert.Equal(t, "auto", p.Strategy)
 			assert.Equal(t, "auto", p.BehaviorMode)
 			assert.Equal(t, route.protocol == "gemini", p.AutoProbe, route.protocol)
 			assert.Zero(t, p.ProbeCount)

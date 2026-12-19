@@ -103,9 +103,17 @@ func runCancellationHostWithInstrument(t *testing.T, user model.User, token mode
 		ready(writer)
 	}
 	c, _ := gin.CreateTestContext(writer)
+	pathKind, withLookup := strings.CutSuffix(pathKind, "+lookup")
 	path, body, format := "/v1/responses", `{"model":"gpt-4o","stream":true,"input":"PRIVATE_CANCEL_PROMPT"}`, types.RelayFormat(types.RelayFormatOpenAIResponses)
 	if pathKind == "chat" || pathKind == "openai" {
 		path, body, format = "/v1/chat/completions", `{"model":"gpt-4o","stream":true,"stream_options":{"include_usage":true},"messages":[{"role":"user","content":"PRIVATE_CANCEL_PROMPT"}]}`, types.RelayFormatOpenAI
+	}
+	if withLookup {
+		tool := `{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}`
+		if format == types.RelayFormatOpenAI {
+			tool = `{"type":"function","function":{"name":"lookup","parameters":{"type":"object","properties":{"query":{"type":"string"}}}}}`
+		}
+		body = strings.TrimSuffix(body, "}") + `,"tools":[` + tool + `]}`
 	}
 	c.Request = httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)).WithContext(reqctx)
 	c.Request.Header.Set("Content-Type", "application/json")
@@ -213,7 +221,12 @@ func observeCancellationReservation(t *testing.T, db *gorm.DB, user model.User, 
 			used = max(used, v)
 		}
 	}))
-	t.Cleanup(func() { require.NoError(t, db.Callback().Update().Remove("test:cancel_host_preconsume")) })
+	t.Cleanup(func() {
+		// An assertion can end the test before its normal drain. GORM's
+		// callback registry cannot change while a refund is still using it.
+		waitCancellationHostWork(t)
+		require.NoError(t, db.Callback().Update().Remove("test:cancel_host_preconsume"))
+	})
 	return func(preference string) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -350,6 +363,7 @@ func TestRelayPureCancellationUsesObservedGenerationAndNeverInventsPromptCharge(
 					t.Cleanup(func() { once.Do(func() { close(release) }) })
 					var calls atomic.Int64
 					frames := []string{cancelHostCreated}
+					requestPath := path
 					needle := "response.created"
 					if path == "chat" {
 						needle = `"role":"assistant"`
@@ -359,7 +373,10 @@ func TestRelayPureCancellationUsesObservedGenerationAndNeverInventsPromptCharge(
 						frames = append(frames, cancelHostText)
 						needle = "visible generated answer"
 					case "tool":
-						frames = append(frames, `{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_cancel","call_id":"call_cancel","name":"lookup"}}`, `{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_cancel","delta":"{\"query\":\"observed tool generation\"}"}`)
+						requestPath += "+lookup"
+						// Native call arguments are released only after terminal validation.
+						frames = append(frames, `{"type":"response.output_item.added","output_index":1,"item":{"type":"function_call","id":"fc_cancel","call_id":"call_cancel","name":"lookup"}}`, `{"type":"response.function_call_arguments.delta","output_index":1,"item_id":"fc_cancel","delta":"{\"query\":\"observed tool generation\"}"}`,
+							`{"type":"response.completed","response":{"id":"resp_cancel","status":"completed"}}`)
 						needle = "observed tool generation"
 					case "reasoning":
 						frames = append(frames, `{"type":"response.reasoning_summary_text.delta","output_index":2,"item_id":"reason_cancel","delta":"observed reasoning generation"}`)
@@ -381,7 +398,7 @@ func TestRelayPureCancellationUsesObservedGenerationAndNeverInventsPromptCharge(
 					}))
 					t.Cleanup(func() { once.Do(func() { close(release) }); server.Close() })
 					ch := cancellationHostChannel(t, db, server.URL)
-					_, writer := runCancellationHost(t, user, token, ch, preference, path, needle)
+					_, writer := runCancellationHost(t, user, token, ch, preference, requestPath, needle)
 					assert.True(t, writer.cancelled.Load())
 					assert.Equal(t, int64(1), calls.Load())
 					waitCancellationHostWork(t)
@@ -406,10 +423,14 @@ func TestRelayPureCancellationUsesObservedGenerationAndNeverInventsPromptCharge(
 					assertCancellationBalances(t, db, user, token, sub, preference, quota, status)
 					var audits []model.Log
 					require.NoError(t, db.Where("type = ?", model.LogTypeError).Find(&audits).Error)
-					require.Len(t, audits, 1)
-					assert.Contains(t, audits[0].Other, "downstream_cancelled")
-					assert.NotContains(t, audits[0].Other, "PRIVATE_CANCEL_PROMPT")
-					assert.NotContains(t, audits[0].Other, "PRIVATE_CANCEL_KEY")
+					if kind == "tool" {
+						assert.Empty(t, audits, "client disconnected after the call had completed upstream")
+					} else {
+						require.Len(t, audits, 1)
+						assert.Contains(t, audits[0].Other, "downstream_cancelled")
+						assert.NotContains(t, audits[0].Other, "PRIVATE_CANCEL_PROMPT")
+						assert.NotContains(t, audits[0].Other, "PRIVATE_CANCEL_KEY")
+					}
 					var after model.Channel
 					require.NoError(t, db.First(&after, ch.Id).Error)
 					assert.Equal(t, common.ChannelStatusEnabled, after.Status)
@@ -441,7 +462,7 @@ func TestRelayPureCancellationDoesNotEnterPerformanceNumeratorOrDenominator(t *t
 				switch mode.Load() {
 				case 0:
 					w.Header().Set("Content-Type", "text/event-stream")
-					_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp_ok","model":"gpt-4o","status":"completed","output":[],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`+"\n\n")
+					_, _ = io.WriteString(w, `data: {"type":"response.completed","response":{"id":"resp_ok","model":"gpt-4o","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"visible baseline"}]}],"usage":{"input_tokens":10,"output_tokens":2,"total_tokens":12}}}`+"\n\n")
 				case 1:
 					w.WriteHeader(503)
 					_, _ = io.WriteString(w, embeddedOverloadFixture)
@@ -489,7 +510,7 @@ func TestRelayPureCancellationDoesNotEnterPerformanceNumeratorOrDenominator(t *t
 	}
 }
 
-func TestRelayUpstreamFailureThenClientCancellationRetainsFailureAndRefund(t *testing.T) {
+func TestRelayUpstreamFailureThenClientCancellationRetainsPartialCharge(t *testing.T) {
 	for _, path := range []string{"responses", "chat", "openai"} {
 		for _, preference := range []string{"wallet_only", "subscription_only"} {
 			for _, fault := range []string{"fatal", "timeout"} {
@@ -500,7 +521,6 @@ func TestRelayUpstreamFailureThenClientCancellationRetainsFailureAndRefund(t *te
 						baselineQuota = nativeUpstreamFailureBillingBaseline(t, preference, fault)
 					}
 					db, user, token, sub := cancellationHostFixture(t, path)
-					verifyRefund := observeOpenAIErrorReservation(t, db, user, token, sub)
 					reserved := observeCancellationReservation(t, db, user, token, sub)
 					common.RetryTimes = 0
 					ptr := config.GlobalConfig.Get("perf_metrics_setting").(*perf_metrics_setting.PerfMetricsSetting)
@@ -557,22 +577,20 @@ func TestRelayUpstreamFailureThenClientCancellationRetainsFailureAndRefund(t *te
 					assert.Equal(t, int64(1), calls.Load())
 					assert.NotContains(t, writer.Body.String(), "[DONE]")
 					assert.NotContains(t, writer.Body.String(), "response.completed")
-					// Refund completion does not imply the async metric is visible.
 					waitCancellationHostWork(t)
+					reserved(preference)
+					var logs []model.Log
+					require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
+					require.Len(t, logs, 1)
+					assert.Positive(t, logs[0].Quota, "visible partial generation remains billable on every route")
 					if path == "responses" {
-						reserved(preference)
-						var logs []model.Log
-						require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
-						require.Len(t, logs, 1)
 						assert.Equal(t, baselineQuota, logs[0].Quota)
-						if fault == "timeout" {
-							assert.Contains(t, logs[0].Other, `"end_reason":"timeout"`, "timeout must be known before the body-close-triggered client cancellation")
-						}
-						assert.NotContains(t, logs[0].Other, "downstream_cancelled")
-						assertCancellationBalances(t, db, user, token, sub, preference, baselineQuota, "settled")
-					} else {
-						verifyRefund(preference)
 					}
+					if fault == "timeout" {
+						assert.Contains(t, logs[0].Other, `"end_reason":"timeout"`, "timeout must be known before the body-close-triggered client cancellation")
+					}
+					assert.NotContains(t, logs[0].Other, "downstream_cancelled")
+					assertCancellationBalances(t, db, user, token, sub, preference, logs[0].Quota, "settled")
 					var audits []model.Log
 					require.NoError(t, db.Where("type = ?", model.LogTypeError).Find(&audits).Error)
 					if path != "responses" {
@@ -595,7 +613,7 @@ func TestRelayUpstreamFailureThenClientCancellationRetainsFailureAndRefund(t *te
 
 // Native Responses failed events have an existing observed-usage settlement
 // contract. A real no-cancellation control protects that contract independently
-// of the new cancellation classification; converted Chat failures still refund.
+// of any cancellation that occurs after the upstream failure.
 func nativeUpstreamFailureBillingBaseline(t *testing.T, preference, fault string) int {
 	t.Helper()
 	quota := 0

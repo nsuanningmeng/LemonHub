@@ -36,7 +36,15 @@ func NativeFunctions(format types.RelayFormat, data []byte, stream bool) (*dto.G
 		return nil, false
 	}
 	tools := gjson.GetBytes(data, "tools")
-	if len(tools.Raw) > maxPromptToolBytes || !tools.IsArray() && tools.Type != gjson.Null {
+	if len(tools.Raw) > maxPromptToolBytes {
+		return nil, false
+	}
+	if format == types.RelayFormatGemini && tools.IsObject() {
+		// GeminiChatRequest.GetTools accepts a single object too. Normalize
+		// just this bounded contract, leaving the actual wire body untouched.
+		tools = gjson.Parse("[" + tools.Raw + "]")
+	}
+	if !tools.IsArray() && tools.Type != gjson.Null {
 		return nil, false
 	}
 	var hasResult, emulated bool
@@ -471,4 +479,40 @@ func nativeToolBlock(format types.RelayFormat, role string, block gjson.Result, 
 		out.WriteString(`]}`)
 	}
 	return out.Bytes(), nil
+}
+
+// NoDeclaredTools is intentionally conservative on provider-hosted state.
+// A continuation can inherit declarations not present in this request.
+func NoDeclaredTools(source dto.Request) bool {
+	switch req := source.(type) {
+	case *dto.GeneralOpenAIRequest:
+		return req != nil && (req.ToolChoice == "none" || len(req.Tools) == 0 && !gjson.GetBytes(req.Functions, "0").Exists())
+	case *dto.OpenAIResponsesRequest:
+		return req != nil && (gjson.ParseBytes(req.ToolChoice).Str == "none" || req.PreviousResponseID == "" && gjson.ParseBytes(req.Conversation).Type == gjson.Null && gjson.ParseBytes(req.Prompt).Type == gjson.Null && !gjson.GetBytes(req.Tools, "0").Exists())
+	case *dto.GeminiChatRequest:
+		if req == nil {
+			return false
+		}
+		if req.ToolConfig != nil && req.ToolConfig.FunctionCallingConfig != nil && strings.EqualFold(string(req.ToolConfig.FunctionCallingConfig.Mode), "NONE") {
+			return true
+		}
+		tools := gjson.ParseBytes(req.Tools)
+		return req.CachedContent == "" && !tools.IsObject() && !tools.Get("0").Exists()
+	case *dto.ClaudeRequest:
+		if req == nil {
+			return false
+		}
+		if choice, ok := req.ToolChoice.(map[string]any); ok && choice["type"] == "none" {
+			return true
+		}
+		if gjson.ParseBytes(req.Container).Type != gjson.Null || gjson.GetBytes(req.McpServers, "0").Exists() {
+			return false
+		}
+		if tools, ok := req.Tools.(json.RawMessage); ok {
+			return !gjson.GetBytes(tools, "0").Exists()
+		}
+		return req.Tools == nil
+	default:
+		return false
+	}
 }

@@ -90,6 +90,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	tools := newResponseTools(info, resp, false)
 	responseBody, err := io.ReadAll(resp.Body)
 	if errors.Is(err, toolcompat.ErrResponseTooLarge) {
+		info.MarkResponseFailure("invalid_tool", nil)
 		return nil, toolcompat.ResponseError(err)
 	}
 	if err != nil {
@@ -102,6 +103,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if tools != nil {
 		data = string(responseBody)
 		if err := tools.validate(data, false); err != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
 	}
@@ -120,20 +122,22 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if strings.EqualFold(strings.TrimSpace(responseStatus), "failed") {
 		common.SetContextKey(c, constant.ContextKeyResponseFailed, true)
 	}
-	if tools != nil && responsesResponse.Error != nil {
-		tools.policy.EmbeddedError(responseBody)
-		if apiErr := ClassifyOpenAIEmbeddedError(responsesResponse.Error); apiErr != nil {
-			return nil, apiErr
+	if embedded := ClassifyOpenAIEmbeddedError(responsesResponse.Error); embedded != nil {
+		if tools != nil && tools.policy.EmbeddedError(responseBody) {
+			info.MarkResponseFailure("invalid_tool", nil)
 		}
-	}
-	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
-		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+		return nil, embedded
 	}
 	// Account for the actual upstream text even when it becomes a call.
 	accumulator := responsesUsageAccumulator{info: info}
 	accumulator.observeResponse(&responsesResponse)
 	if tools != nil {
-		if err := tools.complete(&responsesResponse, false); err != nil {
+		data, err = tools.dropTruncatedCalls(&responsesResponse, data, "")
+		if err == nil {
+			err = tools.complete(&responsesResponse, false)
+		}
+		if err != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
 		data, err = tools.publicData(data, "")
@@ -141,9 +145,13 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			data, err = tools.replaceOutput(data, "")
 		}
 		if err != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
 		responseBody = common.StringToByteSlice(data)
+	}
+	if apiErr := checkResponsesAnswer(info, &responsesResponse, false); apiErr != nil {
+		return nil, apiErr
 	}
 	responsesResponse.Model = info.PublicResponseModelName(responsesResponse.Model)
 	responseBody, err = info.RewriteModelForPublicResponse(responseBody, "model")
@@ -192,6 +200,8 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	accumulator := responsesUsageAccumulator{info: info}
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	var evidence responsesCapabilityEvidence
+	var quality answerQuality
+	var failureReason string
 	imageCommitted := false
 	forwardedSemantic := false
 	sourceTerminal := false
@@ -204,6 +214,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
 		failCompatibility := func(err error) {
+			failureReason = "invalid_tool"
 			compatErr = toolcompat.ResponseError(err)
 			info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 			common.SetContextKey(c, constant.ContextKeyResponseFailed, true)
@@ -252,10 +263,35 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			}
 		}
+		if !failed {
+			// Inspect only frames actually released by the compatibility filter.
+			// Buffered, undecided text is not a delivered partial answer.
+			next := quality
+			if completed && tools != nil && len(tools.native) > 0 {
+				// A completed event may omit output after all call deltas were sent.
+				next.tool, next.finished = true, true
+			}
+			for i := range frames {
+				event := &frames[i].event
+				next.observeEvent(event)
+				if undeclaredResponseCall(info, event) {
+					failCompatibility(toolcompat.ErrToolChoiceViolation)
+					return
+				}
+			}
+			if completed || otherTerminal {
+				if reason := next.failure(); reason != "" {
+					failureReason = reason
+					sr.Stop(nil)
+					return
+				}
+			}
+		}
 		if completed || otherTerminal || failed {
 			sourceTerminal = true
 		}
 		if failed {
+			failureReason = "stream_error"
 			apiErr := responsesStreamUpstreamError(data)
 			info.MarkUpstreamFailureStatus(apiErr.StatusCode)
 			common.SetContextKey(c, constant.ContextKeyResponseFailed, true)
@@ -264,6 +300,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			imageCounter.Commit(info)
 			imageCommitted = true
 			terminal := &frames[len(frames)-1]
+			kind := terminal.event.Type
+			if kind != "error" && kind != "response.error" && kind != "response.failed" || undeclaredResponseCall(info, &terminal.event) {
+				// Do not expose a contradictory success terminal or content
+				// carried by an error envelope as valid client output.
+				failure := relayconvert.BuildResponsesStreamFailure(responseID, responseModel, responseCreated)
+				wire, _ := common.Marshal(failure.Payload)
+				terminal.event = dto.ResponsesStreamResponse{Type: failure.Type}
+				terminal.data = string(wire)
+			}
 			if overrideText, ok := service.ErrorOverrideForChannelError(info.ChannelSetting, terminal.data); ok {
 				logger.LogError(c, "responses stream error event (masked for user): "+common.LocalLogPreview(terminal.data))
 				terminal.data = maskResponsesErrorEvent(terminal.data, overrideText)
@@ -342,6 +387,19 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				}
 				return
 			} else {
+				quality.observeEvent(&streamResponse)
+				if failed && i == len(frames)-1 {
+					// A compatibility filter can strip an invalid call from the
+					// snapshot alongside a separately completed hosted search.
+					if info.ResponsesUsageInfo != nil {
+						for _, key := range []string{info.WebSearchBillingKey, info.WebFetchBillingKey} {
+							if search := info.BuiltInTools[key]; key != "" && search != nil && search.CallCount > 0 {
+								quality.visible = true
+							}
+						}
+					}
+					c.Set("relay_stream_error_emitted", true)
+				}
 				if completed && i == len(frames)-1 {
 					sr.Done()
 				}
@@ -358,14 +416,18 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		compatErr = toolcompat.ResponseError(toolcompat.ErrResponseTooLarge)
 		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 	}
-	if tools != nil && compatErr == nil && !sourceTerminal && c.Request.Context().Err() == nil && (len(tools.held) > 0 || tools.policy.Required) {
+	if tools != nil && compatErr == nil && failureReason == "" && !sourceTerminal && c.Request.Context().Err() == nil && (len(tools.held) > 0 || tools.policy.Required) {
 		compatErr = toolcompat.ResponseError(errToolResponseInvalid)
 		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 	}
+	if compatErr != nil {
+		failureReason = "invalid_tool"
+	}
 	if compatErr != nil && !forwardedSemantic {
+		info.MarkResponseFailure(failureReason, nil)
 		return nil, compatErr
 	}
-	if info.CapabilityProtocol != "" && !evidence.complete {
+	if info.CapabilityProtocol != "" && (!evidence.complete || failureReason != "") {
 		info.CapabilityProtocol = ""
 	}
 	if !sourceTerminal || (info.StreamStatus != nil && info.StreamStatus.EndReason != relaycommon.StreamEndReasonEOF && info.StreamStatus.EndReason != relaycommon.StreamEndReasonDone && info.StreamStatus.EndReason != relaycommon.StreamEndReasonScannerErr) {
@@ -394,12 +456,22 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			c.Set("relay_stream_error_emitted", true)
 		}
 	}
-	// Native failed/timeout streams historically settle observed usage. Preserve
-	// that endpoint contract while failure facts independently drive reliability.
-	if info.StreamOutcome().UpstreamFailed {
-		return accumulator.finish(), nil
+	if !c.GetBool("relay_stream_write_failed") && (failureReason != "" || !sourceTerminal || info.StreamOutcome().UpstreamFailed) {
+		if failureReason == "" {
+			failureReason = "abnormal_end"
+		}
+		var partial *dto.Usage
+		if quality.visible || quality.tool && quality.finished {
+			partial = accumulator.finish()
+		}
+		failure := info.MarkResponseFailure(failureReason, partial)
+		if partial == nil {
+			return nil, failure
+		}
+		// Native Responses already sent a single failure event. Preserve its
+		// partial settlement via the existing successful-handler path.
+		return partial, nil
 	}
-
 	return accumulator.finish(), nil
 }
 
@@ -462,7 +534,7 @@ func responsesStreamTerminal(event *dto.ResponsesStreamResponse, data string) (c
 	}
 	switch event.Type {
 	case "response.completed", "response.done":
-		return status == "" || status == "completed", status != "" && status != "completed", false
+		return status == "" || status == "completed", false, status != "" && status != "completed"
 	case "response.incomplete", "response.cancelled", "response.canceled":
 		return false, true, false
 	}

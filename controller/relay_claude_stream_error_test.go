@@ -54,10 +54,17 @@ func TestClaudeErrorAfterStreamStartDoesNotRetryOrDoubleBill(t *testing.T) {
 			assert.NotContains(t, wire, "event: message_stop")
 			waitCancellationHostWork(t)
 			reserved("wallet_only")
-			assertCancellationBalances(t, db, user, token, sub, "wallet_only", 0, "refunded")
-			var count int64
-			require.NoError(t, db.Model(&model.Log{}).Where("type = ?", model.LogTypeConsume).Count(&count).Error)
-			assert.Zero(t, count)
+			var logs []model.Log
+			require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
+			if tc.partial {
+				require.Len(t, logs, 1)
+				assert.Positive(t, logs[0].Quota)
+				assert.Contains(t, logs[0].Other, `"partial_output":true`)
+				assertCancellationBalances(t, db, user, token, sub, "wallet_only", logs[0].Quota, "settled")
+			} else {
+				assert.Empty(t, logs)
+				assertCancellationBalances(t, db, user, token, sub, "wallet_only", 0, "refunded")
+			}
 		})
 	}
 }

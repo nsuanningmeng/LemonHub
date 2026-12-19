@@ -273,6 +273,18 @@ func TestCapabilityRelayReroutesOnlyUnpinnedStatelessRequests(t *testing.T) {
 	response, _ = runProtocolConversionRelay(t, f.user, f.token, f.channel, "/v1/responses", history, types.RelayFormatOpenAIResponses)
 	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
 	assert.Contains(t, response.Body.String(), "context_length_exceeded")
+
+	// Recall without instruction compliance is unsafe for an alternate,
+	// including channels that only monitor their own inbound requests.
+	require.NoError(t, model.UpdateCapability(destination, func(p *model.ChannelCapability) error {
+		p.ContextLimit, p.VerifiedTokens, p.ReliableTokens = 0, 10000, 256
+		p.ProbeBoundary, p.ProbeMisses = 8192, 2
+		return nil
+	}))
+	refreshCapabilityPolicies()
+	response, _ = runProtocolConversionRelay(t, f.user, f.token, f.channel, "/v1/chat/completions", chat, types.RelayFormatOpenAI)
+	require.Equal(t, http.StatusBadRequest, response.Code, response.Body.String())
+	assert.Contains(t, response.Body.String(), "context_length_exceeded")
 	stop()
 	assert.Zero(t, primaryCalls.Load())
 	assert.EqualValues(t, 1, alternateCalls.Load())

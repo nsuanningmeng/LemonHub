@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
+	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/riskgate"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
@@ -49,15 +50,9 @@ func (p toolProbe) resolve(c *gin.Context, ctx context.Context, key string, weig
 		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/3)
 		defer cancel()
 	}
-	if p.info.ChannelType == constant.ChannelTypeGemini {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
-		defer cancel()
-	}
-	detect := p.detect
-	if promptOnly {
-		detect = p.detectPrompt
-	} else {
+	ctx, cancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancel()
+	if !promptOnly {
 		strategy, hit, err := service.CachedToolStrategy(ctx, key, weight, p.backgroundDetector)
 		if err != nil || hit {
 			return strategy, err
@@ -68,12 +63,9 @@ func (p toolProbe) resolve(c *gin.Context, ctx context.Context, key string, weig
 	}
 	defer toolWaiting.Release(weight)
 	defer riskgate.ExcludeToolProbeWait(c, time.Now())
-	if p.info.ChannelType == constant.ChannelTypeGemini {
-		return service.ResolveBackgroundToolStrategy(ctx, key, func() func(context.Context) service.ToolStrategy {
-			return p.detachedDetector(promptOnly)
-		})
-	}
-	return service.ResolveToolStrategy(ctx, key, detect)
+	return service.ResolveBackgroundToolStrategy(ctx, key, func() func(context.Context) service.ToolStrategy {
+		return p.detachedDetector(promptOnly)
+	})
 }
 
 func toolCapacityError() *types.NewAPIError {
@@ -84,7 +76,7 @@ func toolCapacityError() *types.NewAPIError {
 // Some providers reuse standard request DTOs but have proprietary reply
 // formats. Only adapt routes whose native response handlers support tools.
 func supportsToolCompatibility(info *relaycommon.RelayInfo, defaults http.Header, resolved map[string]string) bool {
-	if !info.ChannelSetting.ToolCallCompatibilityEnabled || info.ChannelSetting.PassThroughBodyEnabled ||
+	if info.IsChannelTest && !info.ChannelSetting.ToolCallCompatibilityEnabled || info.ChannelSetting.PassThroughBodyEnabled ||
 		info.NativeToolFormat == "" && info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode != relayconstant.RelayModeChatCompletions {
 		return false
 	}
@@ -194,7 +186,9 @@ func upstreamToolProbe(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, r
 	if err != nil {
 		return toolProbe{}, "", err
 	}
-	return probe, fmt.Sprintf("%x", sha256.Sum256(identity)), nil
+	key := fmt.Sprintf("%x", sha256.Sum256(identity))
+	probe.target = probe.route(key)
+	return probe, key, nil
 }
 
 func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request) (*http.Response, error) {
@@ -250,13 +244,13 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 	// Keep response limits even on inconclusive probes and history-only
 	// turns. An unverified provider must still honor mandatory calls, but
 	// never interpret ordinary text as a call without a validated strategy.
-	native := &toolcompat.Policy{Required: policy.Required, NativeOnly: true}
-	if info.NativeToolFormat != "" && len(policy.Allowed) > 0 {
-		// Native protocols expose complete function names. Keep the allowlist
-		// even when the provider passed the probe or the result is unknown.
-		native.Allowed, native.Parallel = policy.Allowed, policy.Parallel
+	native := *policy
+	native.NativeOnly = true
+	info.ToolCompatibility = &native
+	if !info.ChannelSetting.ToolCallCompatibilityEnabled {
+		// No strategy lookup, probe, learning, text repair or request mutation.
+		return doRequest(c, req, info)
 	}
-	info.ToolCompatibility = native
 	if len(policy.Allowed) == 0 && (len(chat.Tools) > 0 || info.EmulatedToolHistory || slices.ContainsFunc(chat.Messages, func(message dto.Message) bool {
 		return message.Role == "tool" && strings.HasPrefix(message.ToolCallId, toolcompat.EmulatedCallIDPrefix)
 	})) {
@@ -274,28 +268,39 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 		return doRequest(c, req, info)
 	}
 	ctx := req.Context()
-	var strategy service.ToolStrategy
-	if len(policy.Allowed) == 0 {
-		// A history-only turn can follow an emulated call. Never initiate a
-		// probe when there is no callable function on the current turn.
-		strategy, err = service.LookupToolStrategy(ctx, key, weight)
-	} else {
-		strategy, err = probe.resolve(c, ctx, key, weight, false)
+	lookupCtx, cancelLookup := context.WithTimeout(ctx, 500*time.Millisecond)
+	defer cancelLookup()
+	strategy := service.ToolUnknown
+	// Short synthetic challenges never verify long requests. Prefer an
+	// observed segment and otherwise inherit the ordinary route's strategy.
+	target := probe.target
+	for _, floor := range []int{8192, 32768, 131072} {
+		if info.GetEstimatePromptTokens() >= floor {
+			target.ContextFloor = floor
+		}
 	}
+	if target.ContextFloor > 0 {
+		target.CacheKey = fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%s/%d", key, target.ContextFloor))))
+		strategy, _, _ = service.CachedToolStrategy(lookupCtx, target.CacheKey, weight, nil)
+	}
+	if strategy == service.ToolUnknown {
+		if len(policy.Allowed) == 0 || target.ContextFloor > 0 {
+			// Never spend money probing history-only turns or reuse short
+			// synthetic replies as evidence for an individual long segment.
+			strategy, _, err = service.CachedToolStrategy(lookupCtx, key, weight, nil)
+		} else {
+			strategy, err = probe.resolve(c, ctx, key, weight, false)
+		}
+	}
+	key = target.CacheKey
 	if err != nil {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
-		if errors.Is(err, service.ErrToolProbeBusy) {
-			if len(policy.Allowed) == 0 || info.ChannelType == constant.ChannelTypeGemini {
-				return doRequest(c, req, info)
-			}
-			return nil, toolCapacityError()
+		if !errors.Is(err, service.ErrToolProbeBusy) && !errors.Is(err, context.DeadlineExceeded) {
+			logger.LogWarn(c, "tool compatibility storage unavailable")
 		}
-		logger.LogWarn(c, "tool compatibility storage unavailable")
-	}
-	if strategy == service.ToolUnknown {
-		return doRequest(c, req, info)
+		strategy = service.ToolUnknown
 	}
 
 	// A model can support functions while rejecting just a particular
@@ -303,7 +308,8 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 	// capability unless that exact combination has failed before. Never
 	// key by client-provided function names or definitions.
 	var optionKey string
-	if strategy != service.ToolPrompt && len(policy.Allowed) > 0 && (chat.ToolChoice != nil || chat.ParallelTooCalls != nil) {
+	locked := strategy != service.ToolUnknown && service.ToolStrategyLocked(lookupCtx, key, weight)
+	if !locked && strategy != service.ToolPrompt && len(policy.Allowed) > 0 && (chat.ToolChoice != nil || chat.ParallelTooCalls != nil) {
 		choice, _ := chat.ToolChoice.(string)
 		if object, ok := chat.ToolChoice.(map[string]any); ok && object["type"] == "function" {
 			choice = "function"
@@ -315,16 +321,30 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 			return nil, err
 		}
 		optionKey = fmt.Sprintf("%x", sha256.Sum256(options))
-		if cached, _, _ := service.CachedToolStrategy(ctx, optionKey, weight, nil); cached == service.ToolPrompt {
+		if cached, _, _ := service.CachedToolStrategy(lookupCtx, optionKey, weight, nil); cached == service.ToolPrompt || cached == service.ToolRepair || cached == service.ToolNative {
 			strategy, key = cached, optionKey
+			target.CacheKey = optionKey
 		}
 	}
 
-	invalidate := func(expected service.ToolStrategy) {
-		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		if err := service.InvalidateToolStrategy(writeCtx, key, expected); err != nil {
-			logger.LogWarn(c, "could not invalidate tool compatibility strategy")
+	cancelLookup()
+	// A real failure is evidence even when the probe timed out, the
+	// detector was full, or the active test reported native support.
+	observe := func(active service.ToolStrategy, route model.ToolCompatibility) func(string) {
+		var once sync.Once
+		return func(reason string) {
+			if len(policy.Allowed) == 0 || ctx.Err() != nil {
+				return
+			}
+			if locked {
+				return
+			}
+			once.Do(func() {
+				if reason == "options_unsupported" && optionKey != "" {
+					route.CacheKey = optionKey
+				}
+				service.ObserveToolStrategy(route, active, reason)
+			})
 		}
 	}
 	if strategy == service.ToolRepair {
@@ -338,41 +358,64 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 		if err != nil {
 			return nil, err
 		}
+		if resp.StatusCode == http.StatusBadGateway && policy.Required {
+			// A gateway can also return the same structured failure before
+			// starting SSE. Preserve the body for normal relay error handling.
+			raw, readErr := service.ReadUpstreamErrorBody(resp)
+			resp.Body = io.NopCloser(bytes.NewReader(raw))
+			if readErr == nil && len(raw) <= toolcompat.MaxRejectionBytes && gjson.GetBytes(raw, "error.message").Str == toolcompat.ErrRequiredCall.Error() {
+				observe(strategy, target)("missing_required")
+				return nil, info.MarkResponseFailure("invalid_tool", nil)
+			}
+			return resp, nil
+		}
 		if resp.StatusCode == http.StatusOK {
 			if strategy == service.ToolRepair {
 				policy.Repair = true
 				info.ToolCompatibility = policy
 			}
-			info.ToolCompatibility.OnFailure = sync.OnceFunc(func() { invalidate(strategy) })
+			info.ToolCompatibility.OnObservation = observe(strategy, target)
 			return resp, nil
 		}
 		if len(policy.Allowed) == 0 {
 			return resp, nil
 		}
-		// The provider explicitly rejected the tool request before any
-		// generation. Verify a different strategy before one safe replay.
+		// Only an explicit request-level rejection (400/422), before any
+		// generation, permits a single replay with a verified prompt.
 		rejection := upstreamToolRejection(resp)
 		if rejection == toolcompat.NoRejection {
 			return resp, nil
 		}
-		switch rejection {
-		case toolcompat.RejectFunctions:
-			invalidate(strategy)
-		case toolcompat.RejectOptions:
+		reason := "unsupported"
+		if rejection == toolcompat.RejectOptions {
 			if optionKey == "" {
 				return resp, nil
 			}
-			key = optionKey
+			reason, key, target.CacheKey = "options_unsupported", optionKey, optionKey
 		}
+		observe(strategy, target)(reason)
+		if locked || target.ContextFloor > 0 || strategy == service.ToolUnknown || service.ToolStrategyLocked(ctx, key, weight) {
+			return resp, nil
+		}
+		if rejection == toolcompat.RejectFunctions {
+			if err := service.InvalidateToolStrategy(ctx, key, strategy); err != nil {
+				return resp, nil
+			}
+		} else {
+			// This option-specific rejection has no prior validated strategy.
+			if err := service.InvalidateToolStrategy(ctx, key, service.ToolUnknown); err != nil {
+				return resp, nil
+			}
+		}
+		probe.target = target
 		strategy, err = probe.resolve(c, ctx, key, weight, true)
 		if err != nil || strategy != service.ToolPrompt {
 			return resp, nil
 		}
 		rejected = resp
 	}
-
 	if len(policy.Allowed) > 0 {
-		policy.OnFailure = sync.OnceFunc(func() { invalidate(service.ToolPrompt) })
+		policy.OnObservation = observe(service.ToolPrompt, target)
 		info.ToolCompatibility = policy
 	}
 	return doPromptToolRequest(c, info, req, &chat, policy, rejected)

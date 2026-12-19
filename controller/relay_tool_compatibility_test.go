@@ -170,7 +170,7 @@ func TestRelayToolCompatibilityReviewsRewrittenPromptBeforeDispatch(t *testing.T
 	h.channel.BaseURL = &server.URL
 	h.channel.ModelMapping = common.GetPointer(`{"gpt-4o":"private-alias"}`)
 	h.channel.SetSetting(dto.ChannelSettings{ToolCallCompatibilityEnabled: true})
-	require.NoError(t, model.DB.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	require.NoError(t, model.DB.Save(&h.channel).Error)
 	require.NoError(t, model.WriteRiskConfig(t.Context(), 0, 1, "publish", h.cfg, 0))
 
@@ -205,7 +205,7 @@ func TestRelayToolCompatibility(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, user, token, _ := cancellationHostFixture(t, "openai")
-			require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+			setupToolProbeBudget(t)
 			model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 			mock := &toolCompatibilityUpstream{t: t, nativeResponse: tc.nativeResponse, stream: tc.claudeStream, passthrough: tc.passthrough}
 			upstream := httptest.NewServer(mock)
@@ -283,7 +283,7 @@ func TestRelayToolCompatibility(t *testing.T) {
 
 func TestRelayToolCompatibilityNoneThenSilentUpstreamAndHistory(t *testing.T) {
 	db, user, token, _ := cancellationHostFixture(t, "openai")
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	mock := &toolCompatibilityUpstream{t: t, nativeResponse: "ignore"}
 	upstream := httptest.NewServer(mock)
@@ -342,7 +342,7 @@ func TestRelayToolCompatibilityNoneThenSilentUpstreamAndHistory(t *testing.T) {
 
 func TestRelayToolCompatibilityInconclusiveProbeRespectsChoice(t *testing.T) {
 	db, user, token, _ := cancellationHostFixture(t, "openai")
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	common.RetryTimes = 0
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	var mu sync.Mutex
@@ -381,4 +381,10 @@ func TestRelayToolCompatibilityInconclusiveProbeRespectsChoice(t *testing.T) {
 	var logs []model.Log
 	require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
 	assert.Len(t, logs, 1, "only the successful auto answer may be charged")
+}
+
+func setupToolProbeBudget(t *testing.T) {
+	t.Helper()
+	require.NoError(t, model.DB.AutoMigrate(&model.ToolCompatibility{}, &model.CapabilitySettings{}, &model.CapabilityProbe{}, &model.ChannelCapability{}))
+	require.NoError(t, model.SaveCapabilitySettings(model.CapabilitySettings{Enabled: true, ProbesEnabled: true, DailyTokens: 65536, ChannelDailyTokens: 16384, CooldownHours: 24}))
 }

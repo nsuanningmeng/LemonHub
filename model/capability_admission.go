@@ -7,15 +7,70 @@ import (
 	"gorm.io/gorm"
 )
 
+// NeedsHealthProbe requires a fresh successful channel test. A staged
+// increase also needs demand above the proven lower bound. An expired,
+// unsettled job is deliberately left for an administrator to reconcile.
+func (p *ChannelCapability) NeedsHealthProbe(now int64) bool {
+	if !p.AutoProbe || p.InitialProbeMode != "health_check" || p.Locked || p.RunningUntil > now ||
+		p.RunningProbeID != 0 && !p.ProbeRouteChanged || p.ProbeFailures >= 3 || p.ProbeRetryAt > now {
+		return false
+	}
+	if p.NeedsInitialProbe() {
+		return true
+	}
+	if p.LastResult == "timeout" && p.ProbeFailures == 0 && p.VerifiedTokens == 0 {
+		// A pre-upgrade timeout has no step metadata. Give it the same
+		// bounded retry opportunity as a new slow channel.
+		return true
+	}
+	// Older releases did not distinguish an empty generation from a
+	// configuration error. Require new demand before spending again. New
+	// measurements record their wire and use explicit retry state instead.
+	if p.ProbeProtocol == "" && p.ProbeFailures == 0 && p.DemandTokens > p.VerifiedTokens {
+		switch p.LastResult {
+		case "error", "baseline", "rate_limited", "upstream_error":
+			return true
+		}
+	}
+	// Legacy managed profiles have no credential-bound active evidence.
+	// A larger demand permits a new sample, never a guessed lower bound.
+	if p.GeminiDefault && p.ProbeProtocol == "" && p.DemandTokens > 8192 &&
+		p.ProbeTarget > 8192 && p.LastResult == "ok" && p.VerifiedTokens > 0 && p.VerifiedTokens <= 8192 {
+		return true
+	}
+	return p.needsProbeStep()
+}
+
+func (p *ChannelCapability) needsProbeStep() bool {
+	if p.ProbeStep < 1024 || p.ProbeStep > p.ProbeTarget {
+		return false
+	}
+	switch p.LastResult {
+	case "timeout", "upstream_error", "rate_limited", "baseline":
+		return p.ProbeFailures > 0
+	case "head_loss", "truncated", "recall", "instruction", "overflow", "ok":
+		if p.ProbeMisses > 0 {
+			// Once a lower point is known, only try recovery when this
+			// window is still in use or a first recovery needs confirmation.
+			return p.ProbeMisses < 2 || p.ReliableTokens == 0 || p.ProbeRecoveries > 0 ||
+				p.DemandTokens > p.ReliableTokens
+		}
+		return max(p.ObservedTokens, p.DemandTokens) >= p.ReliableTokens+1024 ||
+			p.SuspectTokens > p.ReliableTokens || p.State == "pending" && p.LastAnomalyAt > p.LastProbeAt
+	}
+	return false
+}
+
 // AutomaticProbeReason is shared by the scheduler and the final locked
 // admission check. Passive measurements can change without a version bump.
 func (p *ChannelCapability) AutomaticProbeReason(settings CapabilitySettings, now int64, demand bool) string {
-	// Default Gemini probes are initial health-check jobs only. No real
+	// Default Gemini probes are health-check jobs only. No real
 	// request can initiate a paid probe or a retest on one of these profiles.
 	if p.GeminiDefault || settings.GeminiOnly && !p.GeminiChannel {
 		return ""
 	}
 	if !settings.Enabled || !settings.ProbesEnabled || p.Locked || p.RunningUntil > now ||
+		p.ProbeFailures >= 3 || p.ProbeRetryAt > now ||
 		now-p.LastProbeAt < int64(settings.CooldownHours)*3600 || settings.ChannelDailyTokens <= 0 || settings.DailyTokens <= 0 {
 		return ""
 	}
@@ -25,7 +80,7 @@ func (p *ChannelCapability) AutomaticProbeReason(settings CapabilitySettings, no
 	if p.CanRetestBehavior(now) {
 		return "behavior"
 	}
-	if !p.AutoProbe {
+	if !p.AutoProbe || p.InitialProbeMode == "health_check" && p.ProbeStep > 0 && p.ProbeMisses > 0 {
 		return ""
 	}
 	if p.State == "pending" {
@@ -38,7 +93,7 @@ func (p *ChannelCapability) AutomaticProbeReason(settings CapabilitySettings, no
 			return "anomaly"
 		}
 	}
-	if p.NeedsInitialProbe() {
+	if p.NeedsInitialProbe() || p.InitialProbeMode != "health_check" && p.LastObservedAt > p.LastProbeAt && p.needsProbeStep() {
 		return "initial"
 	}
 	// A previously failed size gets one lower validation when long requests
@@ -63,6 +118,14 @@ func (p *ChannelCapability) AutomaticProbeReason(settings CapabilitySettings, no
 func (p *ChannelCapability) CapabilityProbeTarget(reason string) int {
 	target := p.ProbeTarget
 	switch reason {
+	case "health_check", "initial":
+		if p.ProbeStep > 0 {
+			return min(target, p.ProbeStep)
+		}
+		if p.GeminiDefault && p.LastResult == "ok" && p.VerifiedTokens > 0 {
+			return min(GeminiProbeTarget, target)
+		}
+		return min(8192, target)
 	case "behavior":
 		target = p.BehaviorTarget
 	case "anomaly":
@@ -93,6 +156,10 @@ func (p *ChannelCapability) checkUpstreamProbe(tx *gorm.DB, probe *CapabilityPro
 		// Legacy probes have no resolved protocol. Never match an empty hash.
 		return nil
 	}
+	if p.ProbeMisses > 0 && (p.ProbeKey != "" && p.ProbeKey != keyFingerprint ||
+		p.ProbeProtocol != "" && p.ProbeProtocol != route.Protocol) {
+		return ErrCapabilityChanged
+	}
 	if p.KeyFingerprint != "" && p.KeyFingerprint != keyFingerprint ||
 		probe.Reason == "behavior" && p.BehaviorKey != "" && p.BehaviorKey != keyFingerprint {
 		return ErrCapabilityChanged
@@ -104,9 +171,16 @@ func (p *ChannelCapability) checkUpstreamProbe(tx *gorm.DB, probe *CapabilityPro
 	probe.UpstreamHash = hex.EncodeToString(common.Sha256Raw(binding))
 	leaseCutoff := probe.StartedAt - capabilityProbeLeaseSeconds
 	query := tx.Select("started_at", "finished_at").Where("upstream_hash = ?", probe.UpstreamHash)
-	if probe.Reason == "manual" || cooldownHours <= 0 {
+	switch {
+	case probe.Reason == "manual":
 		query = query.Where("finished_at = 0 AND started_at > ?", leaseCutoff)
-	} else {
+	case (probe.Reason == "initial" || probe.Reason == "health_check") && p.NeedsInitialProbe():
+		// A recent successful test by another ingress is enough to avoid
+		// buying the same sample twice. Do not transfer its policy or turn
+		// old evidence into a veto on a conflicting measurement.
+		query = query.Where("((finished_at = 0 AND started_at > ?) OR (target = ? AND (started_at > ? OR (profile_id <> ? AND result = ? AND started_at > ?))))",
+			leaseCutoff, probe.Target, probe.StartedAt-int64(cooldownHours)*3600, p.ID, "ok", probe.StartedAt-30*86400)
+	default:
 		query = query.Where("((finished_at = 0 AND started_at > ?) OR (target = ? AND started_at > ?))",
 			leaseCutoff, probe.Target, probe.StartedAt-int64(cooldownHours)*3600)
 	}

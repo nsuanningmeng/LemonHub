@@ -72,6 +72,7 @@ func TestGeminiInlineUsageFallback(t *testing.T) {
 				for i, parts := range frames {
 					frame := dto.GeminiChatResponse{Candidates: []dto.GeminiChatCandidate{{Content: dto.GeminiChatContent{Role: "model", Parts: parts}}}}
 					if i == len(frames)-1 {
+						frame.Candidates[0].FinishReason = common.GetPointer("STOP")
 						frame.UsageMetadata = tc.metadata
 					}
 					raw, err := common.Marshal(frame)

@@ -42,6 +42,13 @@ func TestCapabilityChatJSONEvidence(t *testing.T) {
 				handler = OaiChatToResponsesHandler
 			}
 			usage, apiErr := handler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
+			if tc.choice == "" || tc.choice == empty || tc.name == "converted upstream error" {
+				require.NotNil(t, apiErr)
+				assert.Nil(t, usage)
+				assert.Empty(t, w.Body.String())
+				assert.Empty(t, info.CapabilityProtocol)
+				return
+			}
 			require.Nil(t, apiErr)
 			require.NotNil(t, usage)
 			assert.Equal(t, 27, usage.TotalTokens)
@@ -81,6 +88,20 @@ func TestCapabilityChatStreamEvidence(t *testing.T) {
 				handler = OaiChatToResponsesStreamHandler
 			}
 			u, apiErr := handler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))})
+			if tc.body == text || tc.body == stop+usage+done {
+				require.NotNil(t, apiErr)
+				assert.Nil(t, u)
+				assert.Empty(t, info.CapabilityProtocol)
+				assert.NotContains(t, w.Body.String(), "[DONE]")
+				assert.NotContains(t, w.Body.String(), "response.completed")
+				if tc.body == text {
+					assert.Contains(t, w.Body.String(), "reply")
+					assert.NotNil(t, info.StreamOutcome().PartialUsage)
+				} else {
+					assert.Nil(t, info.StreamOutcome().PartialUsage)
+				}
+				return
+			}
 			require.Nil(t, apiErr)
 			require.NotNil(t, u)
 			if strings.Contains(tc.body, usage) {

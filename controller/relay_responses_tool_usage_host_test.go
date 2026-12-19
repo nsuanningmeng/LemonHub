@@ -127,6 +127,11 @@ func assertToolUsageOpenItems(t *testing.T, events []map[string]interface{}) {
 	}
 }
 
+const (
+	responsesLookupRequest       = `{"model":"gpt-4o","input":"PRIVATE_B13_PROMPT","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}]}`
+	responsesLookupStreamRequest = `{"model":"gpt-4o","stream":true,"input":"PRIVATE_B13_PROMPT","tools":[{"type":"function","name":"lookup","parameters":{"type":"object","properties":{"city":{"type":"string"}}}}]}`
+)
+
 func TestRelayResponsesPostFinishGenerationFailsWithoutClosedItemWriteOrRetry(t *testing.T) {
 	for _, preference := range []string{"wallet_only", "subscription_only"} {
 		for _, kind := range []string{"reasoning", "text", "tool"} {
@@ -140,7 +145,9 @@ func TestRelayResponsesPostFinishGenerationFailsWithoutClosedItemWriteOrRetry(t 
 				if kind == "text" {
 					delta, late = `"content":"round one text"`, `"content":"ILLEGAL_SECOND_TEXT"`
 				}
+				body := `{"model":"gpt-4o","stream":true,"input":"PRIVATE_B13_PROMPT"}`
 				if kind == "tool" {
+					body = responsesLookupStreamRequest
 					delta, late = `"tool_calls":[{"index":0,"id":"call_closed","type":"function","function":{"name":"lookup","arguments":"{}"}}]`, `"tool_calls":[{"index":0,"function":{"arguments":"ILLEGAL_SECOND_ARGS"}}]`
 				}
 				release := make(chan struct{})
@@ -150,6 +157,10 @@ func TestRelayResponsesPostFinishGenerationFailsWithoutClosedItemWriteOrRetry(t 
 					calls.Add(1)
 					assert.Equal(t, "/v1/chat/completions", r.URL.Path)
 					w.Header().Set("Content-Type", "text/event-stream")
+					if kind == "tool" {
+						// A tool batch must remain private until validated. Open the stream with a role frame.
+						_, _ = io.WriteString(w, "data: "+`{"id":"bad_rounds","model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant"}}]}`+"\n\n")
+					}
 					_, _ = io.WriteString(w, "data: "+`{"id":"bad_rounds","model":"gpt-4o","choices":[{"index":0,"delta":{`+delta+`},"finish_reason":"tool_calls"}]}`+"\n\n")
 					w.(http.Flusher).Flush()
 					select {
@@ -164,9 +175,9 @@ func TestRelayResponsesPostFinishGenerationFailsWithoutClosedItemWriteOrRetry(t 
 				guard := time.AfterFunc(3*time.Second, func() { expired.Store(true); once.Do(func() { close(release) }) })
 				defer guard.Stop()
 				ch := toolUsageHostChannel(t, db, server.URL)
-				_, writer := runReadinessHost(t, user, token, ch, preference, "/v1/responses", "application/json", []byte(`{"model":"gpt-4o","stream":true,"input":"PRIVATE_B13_PROMPT"}`), func(c *gin.Context, w *lifecycleHostWriter) {
+				_, writer := runReadinessHost(t, user, token, ch, preference, "/v1/responses", "application/json", []byte(body), func(c *gin.Context, w *lifecycleHostWriter) {
 					w.onFlush = func(p []byte) {
-						if strings.Contains(string(p), "response.output_item.done") {
+						if strings.Contains(string(p), "response.output_item.done") || kind == "tool" && strings.Contains(string(p), "response.created") {
 							once.Do(func() { close(release) })
 						}
 					}
@@ -175,6 +186,7 @@ func TestRelayResponsesPostFinishGenerationFailsWithoutClosedItemWriteOrRetry(t 
 				assert.Equal(t, int64(1), calls.Load())
 				wire := writer.Body.String()
 				assert.NotContains(t, wire, "ILLEGAL_SECOND")
+				assert.NotContains(t, wire, "call_closed")
 				assert.NotContains(t, wire, "PRIVATE_B13_PROMPT")
 				assert.NotContains(t, wire, server.URL)
 				assert.Equal(t, 1, strings.Count(wire, "event: response.failed\n"))
@@ -183,10 +195,19 @@ func TestRelayResponsesPostFinishGenerationFailsWithoutClosedItemWriteOrRetry(t 
 				assertToolUsageOpenItems(t, toolUsageHostEvents(t, wire))
 				waitCancellationHostWork(t)
 				reserved(preference)
-				assertCancellationBalances(t, db, user, token, sub, preference, 0, "refunded")
+
 				var logs []model.Log
 				require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
-				assert.Empty(t, logs, "typed converter protocol error keeps original refund contract")
+				if kind == "text" {
+					require.Len(t, logs, 1)
+					assert.Equal(t, 16, logs[0].Quota)
+					assert.Equal(t, 4, logs[0].CompletionTokens)
+					assert.Contains(t, logs[0].Other, `"partial_output":true`)
+					assertCancellationBalances(t, db, user, token, sub, preference, 16, "settled")
+				} else {
+					assert.Empty(t, logs)
+					assertCancellationBalances(t, db, user, token, sub, preference, 0, "refunded")
+				}
 				once.Do(func() { close(release) })
 			})
 		}
@@ -201,14 +222,15 @@ func TestRelayResponsesLateToolNameBuffersArgumentsAndCanReplay(t *testing.T) {
 			release := make(chan struct{})
 			var once sync.Once
 			var calls atomic.Int64
-			first := `{"id":"late_tool","model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"prefix text","tool_calls":[{"index":0,"id":"call_replay","type":"function","function":{"arguments":"{\"city\":"}},{"index":1,"id":"call_nameless","type":"function","function":{"name":"　 \t","arguments":"{}"}}]}}]}`
+			prefix := `{"id":"late_tool","model":"gpt-4o","choices":[{"index":0,"delta":{"role":"assistant","content":"prefix text"}}]}`
+			first := `{"id":"late_tool","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_replay","type":"function","function":{"arguments":"{\"city\":"}}]}}]}`
 			later := `{"id":"late_tool","model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"name":"lookup","arguments":"\"Paris\"}"}}]}}]}`
 			finish := `{"id":"late_tool","model":"gpt-4o","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}]}`
 			usage := `{"id":"late_tool","model":"gpt-4o","choices":[],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12,"completion_tokens_details":{"reasoning_tokens":0,"text_tokens":2},"reasoning_tokens":398}}`
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				calls.Add(1)
 				w.Header().Set("Content-Type", "text/event-stream")
-				_, _ = io.WriteString(w, "data: "+first+"\n\n")
+				_, _ = io.WriteString(w, "data: "+prefix+"\n\ndata: "+first+"\n\n")
 				w.(http.Flusher).Flush()
 				select {
 				case <-release:
@@ -225,7 +247,7 @@ func TestRelayResponsesLateToolNameBuffersArgumentsAndCanReplay(t *testing.T) {
 			guard := time.AfterFunc(3*time.Second, func() { expired.Store(true); once.Do(func() { close(release) }) })
 			defer guard.Stop()
 			ch := toolUsageHostChannel(t, db, server.URL)
-			_, writer := runReadinessHost(t, user, token, ch, preference, "/v1/responses", "application/json", []byte(`{"model":"gpt-4o","stream":true,"input":"PRIVATE_B13_PROMPT"}`), func(c *gin.Context, w *lifecycleHostWriter) {
+			_, writer := runReadinessHost(t, user, token, ch, preference, "/v1/responses", "application/json", []byte(responsesLookupStreamRequest), func(c *gin.Context, w *lifecycleHostWriter) {
 				w.onFlush = func(p []byte) {
 					if strings.Contains(string(p), "prefix text") {
 						once.Do(func() { close(release) })
@@ -261,7 +283,7 @@ func TestRelayResponsesLateToolNameBuffersArgumentsAndCanReplay(t *testing.T) {
 			}
 			assert.Equal(t, 1, validAdded)
 			assert.Equal(t, `{"city":"Paris"}`, args)
-			assert.NotContains(t, wire, "call_nameless")
+
 			assert.NotContains(t, wire, "[DONE]")
 			require.NotNil(t, completed)
 			responseUsage := completed["usage"].(map[string]interface{})
@@ -337,7 +359,7 @@ func TestRelayResponsesReasoningUsagePresenceAndNonstreamInvalidTools(t *testing
 						calls.Add(1)
 						if !stream {
 							w.Header().Set("Content-Type", "application/json")
-							_, _ = io.WriteString(w, `{"id":"usage_source","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"known answer","tool_calls":[{"id":"empty_call","type":"function","function":{"name":"","arguments":"{}"}},{"id":"space_call","type":"function","function":{"name":"　 \t","arguments":"{}"}},{"id":"valid_call","type":"function","function":{"name":"lookup","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}],"usage":`+tc.usage+`}`)
+							_, _ = io.WriteString(w, `{"id":"usage_source","object":"chat.completion","model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","content":"known answer","tool_calls":[{"id":"valid_call","type":"function","function":{"name":"lookup","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}],"usage":`+tc.usage+`}`)
 							return
 						}
 						w.Header().Set("Content-Type", "text/event-stream")
@@ -345,13 +367,13 @@ func TestRelayResponsesReasoningUsagePresenceAndNonstreamInvalidTools(t *testing
 					}))
 					defer server.Close()
 					ch := toolUsageHostChannel(t, db, server.URL)
-					body := `{"model":"gpt-4o","input":"PRIVATE_B13_PROMPT"}`
+					body := responsesLookupRequest
 					if stream {
 						body = `{"model":"gpt-4o","stream":true,"input":"PRIVATE_B13_PROMPT"}`
 					}
 					_, writer := runReadinessHost(t, user, token, ch, preference, "/v1/responses", "application/json", []byte(body), nil)
 					assert.Equal(t, int64(1), calls.Load())
-					assert.Equal(t, 200, writer.Code)
+					require.Equal(t, 200, writer.Code, writer.Body.String())
 					var response map[string]interface{}
 					if stream {
 						events := toolUsageHostEvents(t, writer.Body.String())
@@ -365,12 +387,12 @@ func TestRelayResponsesReasoningUsagePresenceAndNonstreamInvalidTools(t *testing
 						assert.NotContains(t, writer.Body.String(), "[DONE]")
 					} else {
 						require.NoError(t, common.Unmarshal(writer.Body.Bytes(), &response))
-						assert.NotContains(t, writer.Body.String(), "empty_call")
-						assert.NotContains(t, writer.Body.String(), "space_call")
+
 						assert.Contains(t, writer.Body.String(), "valid_call")
 					}
 					require.NotNil(t, response)
-					usage := response["usage"].(map[string]interface{})
+					usage, ok := response["usage"].(map[string]interface{})
+					require.True(t, ok)
 					details, ok := usage["output_tokens_details"].(map[string]interface{})
 					require.True(t, ok, "reasoning detail object required, including absent/explicit0 upstream fields")
 					reasoning, ok := details["reasoning_tokens"]
@@ -392,6 +414,48 @@ func TestRelayResponsesReasoningUsagePresenceAndNonstreamInvalidTools(t *testing
 					assertCancellationBalances(t, db, user, token, sub, preference, tc.quota, "settled")
 				})
 			}
+		}
+	}
+}
+
+func TestRelayResponsesRejectsMalformedToolBatchBeforeDelivery(t *testing.T) {
+	for _, preference := range []string{"wallet_only", "subscription_only"} {
+		for _, stream := range []bool{false, true} {
+			t.Run(preference+map[bool]string{false: "/nonstream", true: "/stream"}[stream], func(t *testing.T) {
+				db, user, token, sub := cancellationHostFixture(t, "openai")
+				reserved := observeCancellationReservation(t, db, user, token, sub)
+				var calls atomic.Int64
+				const batch = `[{"index":0,"id":"valid_call","type":"function","function":{"name":"lookup","arguments":"{}"}},{"index":1,"id":"space_call","type":"function","function":{"name":"　 \t","arguments":"{}"}},{"index":2,"id":"empty_call","type":"function","function":{"name":"","arguments":"{}"}}]`
+				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls.Add(1)
+					if stream {
+						w.Header().Set("Content-Type", "text/event-stream")
+						_, _ = io.WriteString(w, "data: "+`{"model":"gpt-4o","choices":[{"index":0,"delta":{"tool_calls":`+batch+`},"finish_reason":"tool_calls"}]}`+"\n\ndata: [DONE]\n\n")
+						return
+					}
+					w.Header().Set("Content-Type", "application/json")
+					_, _ = io.WriteString(w, `{"model":"gpt-4o","choices":[{"index":0,"message":{"role":"assistant","tool_calls":`+batch+`},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":2,"total_tokens":12}}`)
+				}))
+				defer server.Close()
+				ch := toolUsageHostChannel(t, db, server.URL)
+				body := responsesLookupRequest
+				if stream {
+					body = responsesLookupStreamRequest
+				}
+				_, writer := runReadinessHost(t, user, token, ch, preference, "/v1/responses", "application/json", []byte(body), nil)
+				assert.Equal(t, int64(1), calls.Load())
+				wire := writer.Body.String()
+				assert.Equal(t, http.StatusBadGateway, writer.Code, wire)
+				for _, forbidden := range []string{"valid_call", "empty_call", "space_call", "response.completed", "[DONE]"} {
+					assert.NotContains(t, wire, forbidden)
+				}
+				waitCancellationHostWork(t)
+				reserved(preference)
+				assertCancellationBalances(t, db, user, token, sub, preference, 0, "refunded")
+				var logs []model.Log
+				require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&logs).Error)
+				assert.Empty(t, logs)
+			})
 		}
 	}
 }

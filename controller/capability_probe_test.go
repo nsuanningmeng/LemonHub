@@ -306,21 +306,29 @@ func TestCapabilitySampleHonorsCancellation(t *testing.T) {
 }
 
 func TestCapabilitySampleRejectsUnexpectedResponse(t *testing.T) {
-	for _, tt := range []struct{ kind, contentType, padding string }{
-		{"stream", "text/event-stream; charset=utf-8", ""},
-		{"oversized", "application/json", strings.Repeat("a", 1<<18)},
+	for _, tt := range []struct{ kind, contentType, length, body, want string }{
+		{"stream", "text/event-stream; charset=utf-8", "", `{"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}]}`, "error"},
+		{"oversized", "application/json", "", `{"padding":"` + strings.Repeat("a", 1<<18) + `"}`, "error"},
+		{"oversized whitespace", "application/json", "", strings.Repeat(" ", 1<<18), "error"},
+		{"empty", "application/json", "", " ", "upstream_error"},
+		{"unexpected EOF", "application/json", "100", `{"choices":[`, "upstream_error"},
+		{"error envelope", "application/json", "", `{"error":{"message":"unsupported parameter"}}`, "error"},
 	} {
 		t.Run(tt.kind, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 				w.Header().Set("Content-Type", tt.contentType)
-				fmt.Fprintf(w, `{"choices":[{"message":{"content":"hello"},"finish_reason":"stop"}],"padding":"%s"}`, tt.padding)
+				if tt.length != "" {
+					w.Header().Set("Content-Length", tt.length)
+				}
+				w.(http.Flusher).Flush()
+				_, _ = io.WriteString(w, tt.body)
 			}))
 			defer server.Close()
 			ch := &model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: "test", BaseURL: &server.URL}
 			p := model.ChannelCapability{ChannelID: 1, Model: "gpt-4o", Protocol: "chat"}
 			sample, err := prepareCapabilitySample(t.Context(), ch, p, 512)
 			require.NoError(t, err)
-			assert.Equal(t, "error", sample.Run().Status)
+			assert.Equal(t, tt.want, sample.Run().Status)
 		})
 	}
 }
@@ -333,7 +341,7 @@ func TestCapabilitySampleIgnoresNonAnswerMarkers(t *testing.T) {
 		"gemini":    `{"candidates":[{"content":{"parts":[{"thought":true,"text":"SECRET MIDDLE"},{"text":"HEAD TAIL"}]},"finishReason":"STOP"}]}`,
 		"responses": `{"status":"completed","output":[{"type":"reasoning","content":"SECRET MIDDLE"},{"type":"message","content":[{"type":"output_text","text":"HEAD TAIL"}]}]}`,
 	} {
-		result := markers.evaluate(protocol, []byte(response))
+		result := markers.evaluate(protocol, []byte(response), 128)
 		assert.Equal(t, capabilitySampleResult{Status: "ok", Head: true, Tail: true}, result, protocol)
 	}
 	for _, tt := range []struct{ protocol, response string }{
@@ -348,7 +356,7 @@ func TestCapabilitySampleIgnoresNonAnswerMarkers(t *testing.T) {
 		{"chat", `{"error":{"message":"SECRET HEAD"}}`},
 		{"chat", "not-json"},
 	} {
-		result := markers.evaluate(tt.protocol, []byte(tt.response))
+		result := markers.evaluate(tt.protocol, []byte(tt.response), 128)
 		assert.Equal(t, capabilitySampleResult{Status: "error"}, result, tt.response)
 	}
 }
@@ -385,7 +393,7 @@ func TestCapabilitySamplePassThroughAndContextError(t *testing.T) {
 
 func TestCapabilitySampleIgnoresContradictoryTotals(t *testing.T) {
 	markers := capabilityMarkers{prefix: "SECRET", head: "HEAD", middle: "MIDDLE", tail: "TAIL"}
-	result := markers.evaluate("chat", []byte(`{"choices":[{"message":{"content":"SECRET HEAD MIDDLE TAIL"},"finish_reason":"stop"}],"usage":{"prompt_tokens":512,"total_tokens":300}}`))
+	result := markers.evaluate("chat", []byte(`{"choices":[{"message":{"content":"SECRET HEAD MIDDLE TAIL"},"finish_reason":"stop"}],"usage":{"prompt_tokens":512,"total_tokens":300}}`), 128)
 	assert.Equal(t, 512, result.InputTokens)
 	assert.Zero(t, result.Tokens, "a total below the input cannot release the unused probe reservation")
 }
@@ -398,7 +406,7 @@ func TestCapabilitySampleRejectsImpossibleUsage(t *testing.T) {
 		`{"input_tokens":18446744073709551615,"output_tokens":24}`,
 	} {
 		data := fmt.Sprintf(`{"content":[{"type":"text","text":"SECRET HEAD MIDDLE TAIL"}],"stop_reason":"end_turn","usage":%s}`, usage)
-		assert.Equal(t, capabilitySampleResult{Status: "error"}, markers.evaluate("claude", []byte(data)))
+		assert.Equal(t, capabilitySampleResult{Status: "error"}, markers.evaluate("claude", []byte(data), 128))
 	}
 }
 

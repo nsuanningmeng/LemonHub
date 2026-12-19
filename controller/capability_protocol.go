@@ -68,8 +68,13 @@ func successfulCapabilityProtocol(c *gin.Context, info *relaycommon.RelayInfo, i
 	if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) && key == "" {
 		return nil
 	}
+	now := time.Now()
+	elapsed := 0
+	if info.RetryIndex == 0 && !info.StartTime.IsZero() {
+		elapsed = int(min(300000, max(0, now.Sub(info.StartTime).Milliseconds())))
+	}
 	return &service.CapabilityProtocolEvent{Ingress: ingress, UpstreamProtocol: info.CapabilityProtocol,
-		Source: source, Stream: info.IsStream, KeyFingerprint: key, At: time.Now().UnixMilli()}
+		Source: source, Stream: info.IsStream, KeyFingerprint: key, At: now.UnixMilli(), DurationMS: elapsed}
 }
 
 func queueProtocolObservation(p *model.ChannelCapability, event *service.CapabilityProtocolEvent) {
@@ -171,10 +176,11 @@ func selectCapabilityBaseline(ctx context.Context, ch *model.Channel, p model.Ch
 	baseline, err := prepareCapabilitySample(ctx, ch, p, 512)
 	// For protection and disputed samples, only the configured path is
 	// relevant. A different successful wire may also exist for this key.
-	diagnostic := p.Strategy == "monitor" && (job.reason == "initial" || job.reason == "health_check" || job.reason == "manual")
+	diagnostic := (p.Strategy == "monitor" || p.Strategy == "auto") && p.ProbeMisses == 0 && (job.reason == "initial" || job.reason == "health_check" || job.reason == "manual")
 	if err == nil {
 		for _, e := range candidates {
 			if !e.Unsupported && e.KeyFingerprint == p.KeyFingerprint && e.UpstreamProtocol == baseline.Protocol {
+				baseline.TimeoutSeconds = max(baseline.TimeoutSeconds, capabilitySampleTimeout(e.DurationMS, 512, p))
 				return &capabilityProbePlan{baseline: baseline, ingress: p.Protocol, source: e.Source}, nil
 			}
 		}
@@ -184,7 +190,7 @@ func selectCapabilityBaseline(ctx context.Context, ch *model.Channel, p model.Ch
 	}
 	if job.reason != "manual" {
 		for _, peer := range peers {
-			if peer.ID != p.ID && peer.Protocol == best.Ingress && (peer.KeyFingerprint == "" || peer.KeyFingerprint == best.KeyFingerprint) {
+			if peer.ID != p.ID && !(p.GeminiDefault && peer.GeminiDefault && !peer.AutoProbe) && peer.Protocol == best.Ingress && (peer.KeyFingerprint == "" || peer.KeyFingerprint == best.KeyFingerprint) {
 				// The proven ingress has its own profile. A diagnostic replay
 				// here cannot establish capacity for a different ingress.
 				return nil, errCapabilityNoProtocol
@@ -196,5 +202,6 @@ func selectCapabilityBaseline(ctx context.Context, ch *model.Channel, p model.Ch
 	if err != nil || alternate.Protocol != best.UpstreamProtocol {
 		return nil, errCapabilityUnsafe
 	}
+	alternate.TimeoutSeconds = max(alternate.TimeoutSeconds, capabilitySampleTimeout(best.DurationMS, 512, p))
 	return &capabilityProbePlan{baseline: alternate, ingress: p.Protocol, source: best.Source, diagnosticOnly: true}, nil
 }

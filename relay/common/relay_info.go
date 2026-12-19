@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"strconv"
 	"strings"
 	"sync"
@@ -209,9 +210,10 @@ type RelayInfo struct {
 	// 若为空，调用 GetFinalRequestRelayFormat 会回退到 RequestConversionChain 的最后一项或 RelayFormat。
 	FinalRequestRelayFormat types.RelayFormat
 
-	StreamStatus    *StreamStatus
-	streamOutcomeMu sync.Mutex
-	streamOutcome   StreamOutcome
+	StreamStatus              *StreamStatus
+	streamOutcomeMu           sync.Mutex
+	streamOutcome             StreamOutcome
+	responseSettlementClaimed bool
 
 	// convOptions caches the converter settings snapshot (see ConvOptions).
 	convOptions *convmeta.Options
@@ -1303,6 +1305,67 @@ type StreamOutcome struct {
 	OtherUpstreamTerminal          bool
 	DownstreamCancelled            bool
 	CancelledWithoutBillableOutput bool
+	// Set only by local protocol parsers, never deserialized from a response.
+	ResponseFailure string
+	PartialUsage    *dto.Usage
+	OutputOverrun   bool
+}
+
+// MarkResponseFailure separates an unsuccessful response from its billing
+// disposition. Only an already delivered, usable partial result may supply usage.
+// A reported token count alone cannot authorize charging for an empty result.
+func (info *RelayInfo) MarkResponseFailure(reason string, delivered *dto.Usage) *types.NewAPIError {
+	switch reason {
+	case "empty", "reasoning_only", "invalid_tool", "stream_error", "abnormal_end":
+	default:
+		reason = "abnormal_end"
+	}
+	if info != nil {
+		info.streamOutcomeMu.Lock()
+		outcome := &info.streamOutcome
+		outcome.UpstreamFailed = true
+		if outcome.UpstreamFailureStatus == 0 {
+			outcome.UpstreamFailureStatus = http.StatusBadGateway
+		}
+		if outcome.ResponseFailure == "" {
+			outcome.ResponseFailure = reason
+		}
+		if outcome.PartialUsage == nil {
+			outcome.PartialUsage = delivered
+		}
+		info.streamOutcomeMu.Unlock()
+	}
+	code := types.ErrorCodeBadResponse
+	message := "upstream response was interrupted"
+	switch reason {
+	case "empty", "reasoning_only":
+		code = types.ErrorCodeEmptyResponse
+		message = "upstream did not return a usable answer"
+	case "invalid_tool":
+		message = "upstream did not return a valid function call"
+	}
+	return types.NewErrorWithStatusCode(errors.New(message), code, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
+}
+
+func (info *RelayInfo) MarkOutputOverrun() {
+	if info == nil {
+		return
+	}
+	info.streamOutcomeMu.Lock()
+	defer info.streamOutcomeMu.Unlock()
+	info.streamOutcome.OutputOverrun = true
+}
+
+// ClaimResponseSettlement covers the whole request, including retries. Only
+// one caller may publish a charge, usage counters, a log and a metric.
+func (info *RelayInfo) ClaimResponseSettlement() bool {
+	info.streamOutcomeMu.Lock()
+	defer info.streamOutcomeMu.Unlock()
+	if info.responseSettlementClaimed {
+		return false
+	}
+	info.responseSettlementClaimed = true
+	return true
 }
 
 func (info *RelayInfo) ResetStreamOutcome() {

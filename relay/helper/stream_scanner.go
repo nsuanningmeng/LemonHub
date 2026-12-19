@@ -95,6 +95,11 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 	ctx, cancel := context.WithCancel(context.Background())
 
 	streamingTimeout := time.Duration(constant.StreamingTimeout) * time.Second
+	if streamingTimeout <= 0 {
+		// A nonpositive STREAMING_TIMEOUT must not panic after pre-consume.
+		// Fall back to the documented no-response timeout.
+		streamingTimeout = 5 * time.Minute
+	}
 
 	var (
 		stopChan    = make(chan bool, 3) // 增加缓冲区避免阻塞

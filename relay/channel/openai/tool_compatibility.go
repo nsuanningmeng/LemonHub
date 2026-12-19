@@ -31,13 +31,13 @@ var (
 // Tool compatibility is scoped to this response and each Chat choice. Never
 // promote a fragment of a normal answer, reasoning, or a filtered completion.
 type chatTools struct {
-	policy      *toolcompat.Policy
-	body        *toolcompat.ResponseBody
-	choices     map[int]*toolChoice
-	raw         []string
-	buffered    int
-	generated   int
-	invalidated bool
+	policy    *toolcompat.Policy
+	body      *toolcompat.ResponseBody
+	choices   map[int]*toolChoice
+	raw       []string
+	buffered  int
+	generated int
+
 	// Responses conversion drops the original text and its token estimate.
 	toResponses bool
 	sourceText  string
@@ -45,17 +45,20 @@ type chatTools struct {
 }
 
 type toolChoice struct {
-	text     strings.Builder
-	plain    bool
-	native   bool
-	finished bool
-	calls    map[int]nativeTool
-	unnamed  int
+	text      strings.Builder
+	plain     bool
+	native    bool
+	finished  bool
+	truncated bool
+	calls     map[int]*nativeTool
+	ids       map[string]int
+	unnamed   int
 }
 
 type nativeTool struct {
-	id    string
-	named bool
+	id   string
+	name string
+	args strings.Builder
 }
 
 func newChatTools(info *relaycommon.RelayInfo, resp *http.Response, stream bool) *chatTools {
@@ -160,10 +163,13 @@ func (t *chatTools) frame(data string, field string) error {
 				index, validIndex := chatField(call, "index")
 				function, validFunction := chatField(call, "function")
 				name, validName := chatField(function, "name")
+				_, validID := chatField(call, "id")
+				_, validType := chatField(call, "type")
+				_, validArgs := chatField(function, "arguments")
 				missingName := field == "message" && strings.TrimSpace(name.Str) == ""
 				emptyDelta := !function.IsObject() && call.Get("id").Str == "" && call.Get("type").Str == ""
 				invalid = !call.IsObject() || calls > maxChatToolChoices || !validIndex || index.Int() < 0 || index.Int() >= maxChatToolChoices ||
-					!validFunction || !validName || missingName || emptyDelta
+					!validFunction || !validID || !validType || !validArgs || !validName || missingName || emptyDelta
 				return !invalid
 			})
 		}
@@ -202,56 +208,39 @@ func (t *chatTools) observe(chunk *dto.ChatCompletionsStreamResponse) error {
 	return nil
 }
 
-func (t *chatTools) embeddedError(status int, body []byte) {
+func (t *chatTools) embeddedError(status int, body []byte) bool {
 	// Untyped errors inside HTTP 200 are classified as Bad Gateway. Explicit
 	// authentication, rate-limit and overload statuses must not invalidate.
 	if status == http.StatusBadGateway {
 		status = http.StatusBadRequest
 	}
-	if t != nil && t.policy.OnFailure != nil && !t.invalidated && toolcompat.ClassifyRejection(status, body) == toolcompat.RejectFunctions {
-		t.invalidated = true
-		t.policy.OnFailure()
+	if t != nil && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) {
+		return t.policy.EmbeddedError(body)
 	}
+	return false
 }
 
 func (t *chatTools) resolve(text string) ([]dto.ToolCallResponse, error) {
-	if len(text) > toolcompat.MaxCallBytes && (t.policy.Required || t.policy.PossiblePrefix(text[:toolcompat.MaxCallBytes])) {
-		return nil, errToolResponseTooLarge
-	}
-	if calls := t.policy.Parse(text); len(calls) != 0 {
-		if t.toResponses {
-			t.sourceText = text
-			for _, call := range calls {
-				t.names = append(t.names, call.Function.Name)
-			}
+	calls, err := t.policy.ResolveText(text)
+	if len(calls) > 0 && t.toResponses {
+		t.sourceText = text
+		for _, call := range calls {
+			t.names = append(t.names, call.Function.Name)
 		}
-		return calls, nil
 	}
-	text = strings.TrimSpace(text)
-	tagged := strings.HasPrefix(text, "<tool_call>") || strings.HasPrefix(text, "<tool_calls>")
-	if (t.policy.Required || tagged) && !t.invalidated && t.policy.OnFailure != nil {
-		t.invalidated = true
-		t.policy.OnFailure()
-	}
-	if t.policy.Required {
-		return nil, errors.New("upstream did not return a required function call")
-	}
-	return nil, nil
+	return calls, err
 }
 
-// Some prompt and repair providers still return structured calls. Apply the
-// same choice constraints before forwarding any function name. An empty map
-// means none. A nil map is native passthrough without name restrictions.
-func (t *chatTools) checkNativeCall(name string, count int) error {
-	allowed := t.policy.Allowed
-	if allowed == nil || len(allowed) > 0 && (count == 1 || t.policy.Parallel) && (name == "" || allowed[name]) {
-		return nil
+func validNativeCallID(id string) bool {
+	return len(id) <= 512 && strings.TrimSpace(id) != "" && !strings.HasPrefix(id, toolcompat.EmulatedCallIDPrefix)
+}
+
+func truncatedToolCall(reason string) bool {
+	switch strings.ToLower(reason) {
+	case "length", "max_tokens", "content_filter", "safety", "refusal":
+		return true
 	}
-	if !t.invalidated && t.policy.OnFailure != nil {
-		t.invalidated = true
-		t.policy.OnFailure()
-	}
-	return toolcompat.ErrToolChoiceViolation
+	return false
 }
 
 func (t *chatTools) response(resp *dto.OpenAITextResponse, body []byte) ([]byte, error) {
@@ -264,7 +253,7 @@ func (t *chatTools) response(resp *dto.OpenAITextResponse, body []byte) ([]byte,
 	if t.policy.Allowed == nil && !t.policy.Required {
 		return body, nil
 	}
-	changed := false
+	changed, validNative := false, false
 	for i := range resp.Choices {
 		if t.toResponses && i > 0 {
 			break
@@ -275,14 +264,36 @@ func (t *chatTools) response(resp *dto.OpenAITextResponse, body []byte) ([]byte,
 			return nil, errToolResponseInvalid
 		}
 		if len(native) > 0 {
-			for _, call := range native {
-				if call.Type != "" && call.Type != "function" || strings.TrimSpace(call.Function.Name) == "" {
-					return nil, errToolResponseInvalid
+			if truncatedToolCall(choice.FinishReason) {
+				// Preserve an explicit limit or refusal and its usage. Never
+				// forward even syntactically complete calls from such a choice.
+				choice.Message.ToolCalls = nil
+				if !t.toResponses {
+					raw, err := sjson.Delete(t.raw[i], "message.tool_calls")
+					if err != nil {
+						return nil, err
+					}
+					t.raw[i], changed = raw, true
 				}
-				if err := t.checkNativeCall(call.Function.Name, len(native)); err != nil {
+				continue
+			}
+			if choice.FinishReason != "" && choice.FinishReason != "stop" && choice.FinishReason != "tool_calls" {
+				return nil, errToolResponseInvalid
+			}
+			ids := make(map[string]bool, len(native))
+			for _, call := range native {
+				if call.Type != "" && call.Type != "function" || strings.TrimSpace(call.Function.Name) == "" || !validNativeCallID(call.ID) || ids[call.ID] {
+					return nil, t.policy.InvalidCall()
+				}
+				ids[call.ID] = true
+				if err := t.policy.CheckNative(call.Function.Name, len(native)); err != nil {
+					return nil, err
+				}
+				if err := t.policy.CheckArguments(call.Function.Name, call.Function.Arguments); err != nil {
 					return nil, err
 				}
 			}
+			validNative = validNative || choice.FinishReason == "stop" || choice.FinishReason == "tool_calls"
 			continue
 		}
 		switch choice.FinishReason {
@@ -322,6 +333,9 @@ func (t *chatTools) response(resp *dto.OpenAITextResponse, body []byte) ([]byte,
 		}
 		changed = true
 	}
+	if validNative {
+		t.policy.ValidCall()
+	}
 	if !changed {
 		return body, nil
 	}
@@ -332,7 +346,8 @@ func (t *chatTools) observeNativeCalls(state *toolChoice, calls []dto.ToolCallRe
 	// A call's ID, function name and arguments can arrive in different
 	// frames. Count each index once and require a name on successful finish.
 	if state.calls == nil {
-		state.calls = make(map[int]nativeTool)
+		state.calls = make(map[int]*nativeTool)
+		state.ids = make(map[string]int)
 	}
 	var seen [maxChatToolChoices]bool
 	for i, call := range calls {
@@ -344,28 +359,54 @@ func (t *chatTools) observeNativeCalls(state *toolChoice, calls []dto.ToolCallRe
 			return errToolResponseInvalid
 		}
 		seen[index] = true
-		current, exists := state.calls[index]
-		if !exists {
+		current := state.calls[index]
+		if current == nil {
 			state.unnamed++
+			current = &nativeTool{}
+			state.calls[index] = current
 		}
 		if call.ID != "" {
-			if current.id != "" && current.id != call.ID {
-				return errToolResponseInvalid
+			owner, exists := state.ids[call.ID]
+			if current.id != "" && current.id != call.ID || exists && owner != index || !validNativeCallID(call.ID) {
+				return t.policy.InvalidCall()
 			}
 			current.id = call.ID
+			state.ids[call.ID] = index
 		}
-		name := call.Function.Name
-		if name != "" {
-			if strings.TrimSpace(name) == "" || current.named && t.policy.Allowed != nil {
-				return errToolResponseInvalid
+		if name := call.Function.Name; name != "" {
+			if strings.TrimSpace(name) == "" || current.name != "" {
+				return t.policy.InvalidCall()
 			}
-			if !current.named {
-				current.named = true
-				state.unnamed--
+			if err := t.policy.CheckNative(name, len(state.calls)); err != nil {
+				return err
 			}
+			current.name = name
+			state.unnamed--
+		} else if t.policy.Allowed != nil && (len(t.policy.Allowed) == 0 || len(state.calls) > 1 && !t.policy.Parallel) {
+			return t.policy.CheckNative("", len(state.calls))
 		}
-		state.calls[index] = current
-		if err := t.checkNativeCall(name, len(state.calls)); err != nil {
+		if len(call.Function.Arguments) > toolcompat.MaxCallBytes-current.args.Len() {
+			return errToolResponseTooLarge
+		}
+		current.args.WriteString(call.Function.Arguments)
+	}
+	return nil
+}
+
+// Chat streams may split IDs, names and arguments across frames. Never send
+// a successful terminal event for an invalid or incomplete call.
+func (t *chatTools) completeNative(state *toolChoice) error {
+	if state.truncated {
+		return nil
+	}
+	if state.unnamed > 0 {
+		return errToolResponseInvalid
+	}
+	for _, call := range state.calls {
+		if call.id == "" {
+			return t.policy.InvalidCall()
+		}
+		if err := t.policy.CheckArguments(call.name, call.args.String()); err != nil {
 			return err
 		}
 	}
@@ -393,13 +434,19 @@ func (t *chatTools) update(choice *dto.ChatCompletionsStreamResponseChoice, refu
 		return nil
 	}
 	state.finished = reason != ""
-	if len(choice.Delta.ToolCalls) > 0 {
+	state.truncated = truncatedToolCall(reason)
+	if len(choice.Delta.ToolCalls) > 0 && !state.truncated {
 		if err := t.observeNativeCalls(state, choice.Delta.ToolCalls); err != nil {
 			return err
 		}
 	}
-	if (reason == "stop" || reason == "tool_calls") && state.unnamed > 0 {
-		return errToolResponseInvalid
+	if state.finished {
+		if !state.truncated && len(state.calls) != 0 && reason != "stop" && reason != "tool_calls" {
+			return errToolResponseInvalid
+		}
+		if err := t.completeNative(state); err != nil {
+			return err
+		}
 	}
 	state.native = state.native || len(choice.Delta.ToolCalls) > 0 || refused
 	if !state.plain && state.text.Len() == 0 {
@@ -495,9 +542,18 @@ func (t *chatTools) tail(done bool) (*dto.ChatCompletionsStreamResponse, error) 
 		return nil, errToolResponseInvalid
 	}
 	var indexes []int
+	validNative := false
 	for i, state := range t.choices {
-		if !state.finished && state.unnamed > 0 {
-			return nil, errToolResponseInvalid
+		if len(state.calls) > 0 {
+			if !state.finished {
+				if !done {
+					return nil, errToolResponseInvalid
+				}
+				if err := t.completeNative(state); err != nil {
+					return nil, err
+				}
+			}
+			validNative = validNative || !state.truncated
 		}
 		if !state.finished && !done && t.policy.Required && !state.native {
 			return nil, errToolResponseInvalid
@@ -505,6 +561,9 @@ func (t *chatTools) tail(done bool) (*dto.ChatCompletionsStreamResponse, error) 
 		if !state.finished && (state.text.Len() > 0 || done && t.policy.Required && !state.native) {
 			indexes = append(indexes, i)
 		}
+	}
+	if validNative {
+		t.policy.ValidCall()
 	}
 	if len(indexes) == 0 {
 		return nil, nil

@@ -20,7 +20,7 @@ import (
 
 func TestRelayToolCompatibilitySourceConstraints(t *testing.T) {
 	db, user, token, _ := cancellationHostFixture(t, "openai")
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	var calls atomic.Int32
 	var received atomic.Value

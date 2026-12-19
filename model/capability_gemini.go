@@ -131,7 +131,7 @@ func EnsureGeminiCapabilities(ctx context.Context, profiles []ChannelCapability)
 		created := tx.Clauses(clause.OnConflict{
 			Columns:   []clause.Column{{Name: "identity_hash"}},
 			DoNothing: true,
-		}).CreateInBatches(&batch, 16)
+		}).CreateInBatches(&batch, 10)
 		if created.Error != nil {
 			return created.Error
 		}
@@ -145,3 +145,20 @@ func EnsureGeminiCapabilities(ctx context.Context, profiles []ChannelCapability)
 	}
 	return err
 }
+
+// Administrators take ownership (GeminiDefault=false) on the first edit.
+// Normalize untouched v0.5.33 defaults on read, without a table-wide write or
+// re-enabling probes for anyone who opted out. Existing evidence is retained.
+func (p *ChannelCapability) AfterFind(_ *gorm.DB) error {
+	if p.GeminiDefault && !p.Locked && p.Strategy == "monitor" {
+		p.Strategy = "auto"
+		if p.ProbeTarget == 8192 {
+			p.ProbeTarget = GeminiProbeTarget
+		}
+	}
+	return nil
+}
+
+// Fits the original 16K channel budget, including the short control sample,
+// tokenizer margin and both output reservations on an unmodified route.
+const GeminiProbeTarget = 11264

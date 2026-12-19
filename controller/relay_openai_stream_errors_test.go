@@ -380,7 +380,17 @@ func TestRelayOpenAICommittedStreamErrorHasOneProtocolTerminal(t *testing.T) {
 			}
 			assert.Equal(t, 1, errorsSeen, response.Body.String())
 			assert.NotContains(t, response.Body.String(), "PRIVATE_REQUEST_SENTINEL")
-			verifyRefund(preference)
+			if scenario.format == types.RelayFormatGemini {
+				// This conversion committed a visible text chunk, unlike a role or ping.
+				assert.Contains(t, response.Body.String(), "first visible")
+				var consumes []model.Log
+				require.NoError(t, db.Where("type = ?", model.LogTypeConsume).Find(&consumes).Error)
+				require.Len(t, consumes, 1)
+				assert.Positive(t, consumes[0].Quota)
+				assertCancellationBalances(t, db, user, token, sub, preference, consumes[0].Quota, "settled")
+			} else {
+				verifyRefund(preference)
+			}
 		})
 	}
 }
@@ -415,8 +425,11 @@ func TestRelayOpenAIQuotedErrorAndToolArgumentsAreNormalPayload(t *testing.T) {
 			t.Cleanup(upstream.Close)
 			channel := model.Channel{Id: 7399, Type: constant.ChannelTypeOpenAI, Key: "fixture", Name: "ordinary-payload", BaseURL: common.GetPointer(upstream.URL), Status: common.ChannelStatusEnabled}
 			require.NoError(t, db.Create(&channel).Error)
-			response := httptest.NewRecorder()
-			runOpenAIErrorHost(t, user, token, channel, "wallet_only", stream, response)
+			request := `{"model":"gpt-4o","messages":[{"role":"user","content":"inspect"}],"tools":[{"type":"function","function":{"name":"inspect","parameters":{"type":"object","properties":{"error":{"type":"string"}}}}}]`
+			if stream {
+				request += `,"stream":true`
+			}
+			response, _ := runProtocolConversionRelay(t, user, token, channel, "/v1/chat/completions", request+"}", types.RelayFormatOpenAI)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
 			assert.Equal(t, int64(1), calls.Load())
 			assert.Contains(t, response.Body.String(), "ordinary tool input")

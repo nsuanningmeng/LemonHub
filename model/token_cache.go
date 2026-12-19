@@ -50,6 +50,7 @@ const tokenCacheFenceSeconds = 10
 const tokenCacheSnapshotExpired = -1
 const tokenCacheEditRecoveryNeeded = -2
 const tokenCacheEditInProgress = -3
+const tokenCacheQuotaFenced = -4
 
 // A group rename accepts a fresh snapshot immediately, but a reader
 // holding the old group list must not initialize it. Ordinary mutation fences
@@ -224,7 +225,7 @@ if fence and fence ~= groupFence(ARGV[12], ARGV[14]) then
   end
   return 0
 end
-if redis.call('EXISTS', KEYS[3]) == 1 then return 0 end
+if redis.call('EXISTS', KEYS[3]) == 1 then return -4 end
 local exists = redis.call('EXISTS', KEYS[1])
 if exists == 1 and (ARGV[22] ~= 'true' or (redis.call('HGET', KEYS[1], 'CacheMAC') or '') ~= ARGV[23]) then
   redis.call('EXPIRE', KEYS[1], ARGV[17])
@@ -385,7 +386,7 @@ func failIfTaskBillingTokenQuotaFenced(key string) error {
 		return fmt.Errorf("%w: token quota fence read failed", ErrQuotaCacheUnavailable)
 	}
 	if fenced != 0 {
-		return fmt.Errorf("%w: token quota reconciliation is pending", ErrQuotaCacheUnavailable)
+		return errQuotaMutationPending
 	}
 	return nil
 }

@@ -13,7 +13,7 @@ import (
 )
 
 func TestResponsesStreamPreservesCacheWriteLifetimeInBilling(t *testing.T) {
-	usage, _, _, body := runResponsesUsageStream(t, `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1000,"output_tokens":1,"total_tokens":1001,"input_tokens_details":{"cache_write_tokens":300,"cache_write_tokens_details":{"ttl_30m_tokens":100,"ttl_12h_tokens":200}}}}}`)
+	usage, _, _, body := runResponsesUsageStream(t, `{"type":"response.output_text.delta","delta":"ok"}`, `{"type":"response.completed","response":{"status":"completed","usage":{"input_tokens":1000,"output_tokens":1,"total_tokens":1001,"input_tokens_details":{"cache_write_tokens":300,"cache_write_tokens_details":{"ttl_30m_tokens":100,"ttl_12h_tokens":200}}}}}`)
 	assert.Equal(t, 200, usage.PromptTokensDetails.CacheWrite12hTokens())
 	require.NotNil(t, usage.BillingUsage)
 	assert.Equal(t, 200, usage.BillingUsage.OpenAIUsage.PromptTokensDetails.CacheWrite12hTokens())

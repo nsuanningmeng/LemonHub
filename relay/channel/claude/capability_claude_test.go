@@ -43,6 +43,12 @@ func TestCapabilityClaudeMessages(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			c, w, resp, info := claudeCapabilityFixture(tc.body)
 			_, err := ClaudeHandler(c, resp, info)
+			if tc.name == "empty" || tc.name == "blank" || tc.name == "embedded error" {
+				require.NotNil(t, err)
+				assert.Empty(t, w.Body.String())
+				assert.Empty(t, info.CapabilityProtocol)
+				return
+			}
 			require.Nil(t, err)
 			assert.Equal(t, tc.body, w.Body.String())
 			assert.Equal(t, tc.want, info.CapabilityProtocol)
@@ -72,6 +78,15 @@ func TestCapabilityClaudeStream(t *testing.T) {
 			c, w, resp, info := claudeCapabilityFixture(tc.body)
 			info.IsStream = true
 			usage, err := ClaudeStreamHandler(c, resp, info)
+			if tc.want == "" && tc.name != "token limit" {
+				require.NotNil(t, err)
+				assert.Nil(t, usage)
+				assert.Empty(t, info.CapabilityProtocol)
+				assert.NotContains(t, w.Body.String(), "event: message_stop")
+				assert.NotContains(t, w.Body.String(), "event: response.completed")
+				assert.Equal(t, strings.Contains(tc.body, text), info.StreamOutcome().PartialUsage != nil)
+				return
+			}
 			require.Nil(t, err)
 			require.NotNil(t, usage)
 			assert.Equal(t, 2, usage.CompletionTokens)
@@ -88,6 +103,15 @@ func TestCapabilityClaudeStream(t *testing.T) {
 			info.IsStream = true
 			info.RelayFormat = types.RelayFormatOpenAIResponses
 			usage, err := ClaudeResponsesStreamHandler(c, resp, info)
+			if tc.want == "" && tc.name != "token limit" {
+				require.NotNil(t, err)
+				assert.Nil(t, usage)
+				assert.Empty(t, info.CapabilityProtocol)
+				assert.NotContains(t, w.Body.String(), "event: message_stop")
+				assert.NotContains(t, w.Body.String(), "event: response.completed")
+				assert.Equal(t, strings.Contains(tc.body, text), info.StreamOutcome().PartialUsage != nil)
+				return
+			}
 			require.Nil(t, err)
 			require.NotNil(t, usage)
 			assert.Contains(t, w.Body.String(), "event: response.completed")

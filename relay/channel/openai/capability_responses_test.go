@@ -38,6 +38,12 @@ func TestCapabilityResponsesJSONEvidence(t *testing.T) {
 				info.RelayFormat = types.RelayFormatOpenAI
 			}
 			_, apiErr := handler(c, info, resp)
+			if tc.name == "native empty message" || tc.name == "native failed" || tc.name == "native error without type" {
+				require.NotNil(t, apiErr)
+				assert.Empty(t, rec.Body.String())
+				assert.Empty(t, info.CapabilityProtocol)
+				return
+			}
 			require.Nil(t, apiErr)
 			assert.Equal(t, http.StatusOK, rec.Code)
 			if tc.chat {
@@ -85,6 +91,13 @@ func TestCapabilityResponsesStreamEvidence(t *testing.T) {
 				handler = OaiResponsesToChatBufferedStreamHandler
 			}
 			usage, apiErr := handler(c, info, resp)
+			if tc.wire == end || tc.mode == "buffered" && tc.want == "" {
+				require.NotNil(t, apiErr)
+				assert.Empty(t, rec.Body.String())
+				assert.Empty(t, info.CapabilityProtocol)
+				assert.Nil(t, usage)
+				return
+			}
 			require.Nil(t, apiErr)
 			assert.Contains(t, rec.Body.String(), tc.visible)
 			if tc.want != "" {

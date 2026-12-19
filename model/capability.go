@@ -100,7 +100,7 @@ func CapabilityProtocolPeers(ctx context.Context, channelID int, modelName, rout
 		return nil, nil
 	}
 	query := DB.WithContext(ctx).
-		Select("id", "channel_id", "model", "route_hash", "key_fingerprint", "protocol", "protocol_data").
+		Select("id", "channel_id", "model", "route_hash", "key_fingerprint", "protocol", "protocol_data", "gemini_default", "auto_probe").
 		Where("channel_id = ? AND model = ? AND route_hash = ?", channelID, modelName, routeHash)
 	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
 		query = query.Where(mysqlExactColumn("model")+" = ? AND "+mysqlExactColumn("route_hash")+" = ?", modelName, routeHash)
@@ -227,6 +227,47 @@ func persistCapabilityChanges(tx *gorm.DB, before, profile *ChannelCapability) e
 	return tx.Model(&ChannelCapability{}).Where("id = ?", before.ID).Select("*").Omit(omit...).Updates(profile).Error
 }
 
+// Keep budget use, cooldown and configuration, but never carry evidence
+// or pending retests to a different upstream model or credential.
+func (p *ChannelCapability) ResetRoute(hash, upstream string) {
+	p.RouteHash, p.UpstreamModel = hash, upstream
+	p.Quality = ResponseQuality{}
+	p.ProtectionAction, p.ProtectionReason, p.ProtectionAt = "", "", 0
+	p.DeclineTokens, p.DeclineUntil, p.DeclineKey, p.DeclineStream = 0, 0, "", false
+	p.ProbeFailures, p.ProbeRetryAt, p.ProbeStep, p.ProbeMisses, p.ProbeRecoveries = 0, 0, 0, 0, 0
+	p.DemandTokens, p.ReliableTokens, p.ProbeBoundary, p.ProbeKey, p.ProbeProtocol = 0, 0, 0, "", ""
+	p.ProtocolData = ""
+	p.State, p.LastResult, p.LastActor = "unknown", "", ""
+	p.BehaviorData, p.BehaviorKey, p.BehaviorTarget, p.BehaviorPendingAt = "", "", 0, 0
+	p.VerifiedTokens, p.InstructionTokens, p.FailedTokens, p.ObservedTokens, p.SuspectTokens = 0, 0, 0, 0, 0
+	p.Samples, p.UnknownSamples, p.Anomalies, p.Consecutive, p.LastAnomalyAt, p.LastObservedAt = 0, 0, 0, 0, 0, 0
+}
+
+// ResetCapabilityLearning fences expired workers while retaining the original
+// reservation and cooldown. A live worker must finish before a reset.
+func ResetCapabilityLearning(ctx context.Context, id int, version int64) error {
+	return capabilityWrite(ctx, id, func(tx *gorm.DB) error {
+		var p ChannelCapability
+		if err := lockForUpdate(tx).First(&p, id).Error; err != nil {
+			return err
+		}
+		if p.ConfigVersion != version {
+			return ErrCapabilityChanged
+		}
+		if p.Locked {
+			return ErrCapabilityLocked
+		}
+		if p.RunningUntil > GetDBTimestampTx(tx) {
+			return ErrCapabilityRunning
+		}
+		before := p
+		p.ResetRoute(p.RouteHash, p.UpstreamModel)
+		p.RunningProbeID, p.RunningUntil, p.ProbeRouteChanged = 0, 0, false
+		p.ConfigVersion++
+		return persistCapabilityChanges(tx, &before, &p)
+	})
+}
+
 // UpdateCapability serializes passive observations, configuration edits and
 // probe completion. Only Reserve/Finish manage the lease and its timestamp.
 func UpdateCapability(id int, edit func(*ChannelCapability) error) error {
@@ -323,7 +364,9 @@ func CapabilityProbeUsage(ctx context.Context, channelID int) (int64, int64, err
 	return capabilityProbeUsage(db, GetDBTimestampTx(db), channelID)
 }
 
-const capabilityProbeLeaseSeconds = 300
+// Two bounded five-minute calls, preflight and settlement must all fit
+// inside the durable cross-instance lease.
+const capabilityProbeLeaseSeconds = 660
 
 func RecentCapabilityProbes() ([]CapabilityProbe, error) {
 	var probes []CapabilityProbe
@@ -373,6 +416,7 @@ type CapabilityProbeRoute struct {
 	Protocol, Ingress, Source     string
 	KeyFingerprint, UpstreamModel string
 	DiagnosticOnly                bool
+	TimeoutSeconds                int
 }
 
 // ReserveCapabilityProbeWithProtocol takes the singleton settings row lock before
@@ -444,6 +488,9 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 		if profile.RunningUntil > now {
 			return ErrCapabilityRunning
 		}
+		if reason != "manual" && (profile.ProbeFailures >= 3 || profile.ProbeRetryAt > now) {
+			return ErrCapabilityCooldown
+		}
 		switch reason {
 		case "manual":
 			// Explicit administrator action still honors lock, cooldown and budget.
@@ -458,7 +505,11 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 			if !profile.AutoProbe || (reason == "health_check") != (profile.InitialProbeMode == "health_check") {
 				return ErrCapabilityDisabled
 			}
-			if !profile.NeedsInitialProbe() {
+			if reason == "health_check" {
+				if !profile.NeedsHealthProbe(now) || route.Protocol != "" && profile.CapabilityProbeTarget(reason) != target {
+					return ErrCapabilityChanged
+				}
+			} else if !profile.NeedsInitialProbe() && (profile.LastObservedAt <= profile.LastProbeAt || !profile.needsProbeStep() || profile.CapabilityProbeTarget(reason) != target) {
 				return ErrCapabilityChanged
 			}
 		case "anomaly", "recovery":
@@ -502,9 +553,12 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 			ConfigVersion: version, Reason: reason, Result: "running",
 			UpstreamProtocol: route.Protocol, ProbeIngress: route.Ingress, ProtocolSource: route.Source,
 			DiagnosticOnly: route.DiagnosticOnly,
-			Target:         target, ReservedTokens: tokens, StartedAt: now,
+			Target:         target, ReservedTokens: tokens, StartedAt: now, TimeoutSeconds: route.TimeoutSeconds,
 		}
 		if err := profile.checkUpstreamProbe(tx, &probe, route, settings.CooldownHours); err != nil {
+			return err
+		}
+		if err := checkProbeConcurrency(tx, now, profile.ChannelID, false); err != nil {
 			return err
 		}
 		if err := tx.Create(&probe).Error; err != nil {
@@ -514,6 +568,10 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 			"running_probe_id": probe.ID, "running_until": now + capabilityProbeLeaseSeconds, "last_probe_at": now,
 			"probe_route_changed": false,
 			"behavior_target":     0, "behavior_pending_at": 0, "behavior_key": "",
+		}
+		if profile.ProbeMisses > 0 {
+			// A later low-frequency recovery check needs new long demand.
+			updates["demand_tokens"] = 0
 		}
 		// A timeout must not let an unrelated short request revive the
 		// same recovery signal. A new long success can raise it again.
@@ -560,7 +618,7 @@ func FinishCapabilityProbeContext(ctx context.Context, probe CapabilityProbe, ed
 			edit(&profile)
 		}
 		if err := tx.Model(&reserved).
-			Select("result", "tokens", "finished_at", "instruction", "head", "middle", "tail").
+			Select("result", "tokens", "finished_at", "instruction", "head", "middle", "tail", "timeout_seconds").
 			Updates(&probe).Error; err != nil {
 			return err
 		}

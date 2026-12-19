@@ -36,7 +36,7 @@ func TestOpenAINonstreamAuthoritativeZeroAndMissingUsageOnWriteCancel(t *testing
 			info.RelayFormat = types.RelayFormatOpenAI
 			info.IsStream = false
 			info.UpstreamModelName = "test-model"
-			body := `{"model":"test-model","choices":[]` + tc.field + `}`
+			body := `{"model":"test-model","choices":[{"message":{"role":"assistant","content":null},"finish_reason":"content_filter"}]` + tc.field + `}`
 			usage, err := OpenaiHandler(c, info, &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))})
 			require.Nil(t, err)
 			require.NotNil(t, usage)

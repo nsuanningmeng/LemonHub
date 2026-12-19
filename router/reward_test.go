@@ -6,9 +6,11 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/bytedance/gopkg/util/gopool"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -17,6 +19,10 @@ import (
 func setupRewardRouter(t *testing.T) (*gin.Engine, model.User) {
 	t.Helper()
 	engine := setupLoginOriginRouter(t)
+	t.Cleanup(func() {
+		require.Eventually(t, func() bool { return gopool.WorkerCount() == 0 }, 5*time.Second, time.Millisecond,
+			"finish reward administration audits before restoring the shared database and Redis settings")
+	})
 	require.NoError(t, model.DB.AutoMigrate(&model.RewardCampaign{}, &model.UserReward{}, &model.TopUp{}))
 	var user model.User
 	require.NoError(t, model.DB.Where("username = ?", "attacker").First(&user).Error)

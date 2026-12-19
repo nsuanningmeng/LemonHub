@@ -330,7 +330,7 @@ func ensureUserQuotaCacheAvailable(id int) error {
 		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeUserQuota, id) {
 			return fmt.Errorf("%w: user %d", ErrQuotaCacheUnavailable, id)
 		}
-		if _, hydrateErr := GetUserCache(id); hydrateErr != nil {
+		if _, hydrateErr := getUserCache(id); hydrateErr != nil {
 			return fmt.Errorf("%w: user %d: %v", ErrQuotaCacheUnavailable, id, hydrateErr)
 		}
 		result, err = cacheApplyUserQuotaDelta(id, 0)
@@ -447,11 +447,18 @@ func applyUserQuotaDelta(id int, delta int, forceDB bool) error {
 		if !common.RedisEnabled {
 			return nil
 		}
-		result, cacheErr := cacheApplyUserQuotaDeltaForGeneration(id, int64(delta), generation)
+		result, cacheErr := guardedQuotaMutation(id, "", func() (cacheQuotaResult, error) {
+			return cacheApplyUserQuotaDeltaForGeneration(id, int64(delta), generation)
+		})
 		if cacheErr == nil && (result == cacheQuotaOK || result == cacheQuotaMiss) {
 			return nil
 		}
 		common.SysLog(fmt.Sprintf("failed to sync committed user quota credit: user=%d delta=%d result=%d error=%v", id, delta, result, cacheErr))
+		if errors.Is(cacheErr, errQuotaMutationPending) {
+			// Lua confirmed no credit was applied. Leave the stale-low cache
+			// and its owner's generation intact until it is safe to refresh.
+			return nil
+		}
 		if fenceErr := fenceUserQuotaCacheUncertainty(id, "user_quota_credit_sync_error"); fenceErr != nil {
 			common.SysError(fmt.Sprintf("failed to fence user quota after credit cache sync error: user=%d error=%v", id, fenceErr))
 		}
@@ -461,17 +468,13 @@ func applyUserQuotaDelta(id int, delta int, forceDB bool) error {
 	if !common.RedisEnabled {
 		return persist(id, delta)
 	}
-	if err := resolveUserQuotaCacheUncertainty(id); err != nil {
-		return err
-	}
-
-	result, err := cacheApplyUserQuotaDelta(id, int64(delta))
+	result, err := debitUserQuotaCache(id, -delta, false)
 	if err == nil && result == cacheQuotaMiss {
 		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeUserQuota, id) {
 			return fmt.Errorf("%w: user %d", ErrQuotaCacheUnavailable, id)
 		}
 		if _, hydrateErr := GetUserCache(id); hydrateErr == nil {
-			result, err = cacheApplyUserQuotaDelta(id, int64(delta))
+			result, err = debitUserQuotaCache(id, -delta, false)
 		} else {
 			err = hydrateErr
 		}
@@ -507,11 +510,18 @@ func applyTokenQuotaDelta(id int, key string, delta int) error {
 		if !common.RedisEnabled || generation == "" {
 			return nil
 		}
-		result, cacheErr := cacheApplyTokenQuotaDeltaForGeneration(id, key, int64(delta), generation)
+		result, cacheErr := guardedQuotaMutation(0, key, func() (cacheQuotaResult, error) {
+			return cacheApplyTokenQuotaDeltaForGeneration(id, key, int64(delta), generation)
+		})
 		if cacheErr == nil && (result == cacheQuotaOK || result == cacheQuotaMiss) {
 			return nil
 		}
 		common.SysLog(fmt.Sprintf("failed to sync committed token quota credit: token=%d delta=%d result=%d error=%v", id, delta, result, cacheErr))
+		if errors.Is(cacheErr, errQuotaMutationPending) {
+			// Lua confirmed no credit was applied. Leave the stale-low cache
+			// and its owner's generation intact until it is safe to refresh.
+			return nil
+		}
 		if fenceErr := invalidateTokenCacheForMutation(key); fenceErr != nil {
 			common.SysError(fmt.Sprintf("failed to fence token after credit cache sync error: token=%d error=%v", id, fenceErr))
 		}
@@ -520,17 +530,13 @@ func applyTokenQuotaDelta(id int, key string, delta int) error {
 	if !common.RedisEnabled {
 		return persistTokenQuotaDeltaDirect(id, delta)
 	}
-	if err := resolveTaskBillingTokenQuotaFences(key, id); err != nil {
-		return err
-	}
-
-	result, err := cacheApplyTokenQuotaDelta(id, key, int64(delta))
+	result, err := debitTokenQuotaCache(id, key, -delta, false)
 	if err == nil && result == cacheQuotaMiss {
 		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeTokenQuota, id) {
 			return fmt.Errorf("%w: token %d", ErrQuotaCacheUnavailable, id)
 		}
 		if _, hydrateErr := GetTokenByKey(key, true); hydrateErr == nil {
-			result, err = cacheApplyTokenQuotaDelta(id, key, int64(delta))
+			result, err = debitTokenQuotaCache(id, key, -delta, false)
 		} else {
 			err = hydrateErr
 		}
@@ -579,17 +585,13 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 	if !common.RedisEnabled {
 		return reserveUserQuotaDB(id, quota)
 	}
-	if err := resolveUserQuotaCacheUncertainty(id); err != nil {
-		return false, err
-	}
-
-	result, err := cacheTryReserveUserQuota(id, int64(quota))
+	result, err := debitUserQuotaCache(id, quota, true)
 	if err == nil && result == cacheQuotaMiss {
 		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeUserQuota, id) {
 			return false, ErrQuotaCacheUnavailable
 		}
 		if _, hydrateErr := GetUserCache(id); hydrateErr == nil {
-			result, err = cacheTryReserveUserQuota(id, int64(quota))
+			result, err = debitUserQuotaCache(id, quota, true)
 		}
 	}
 	if err != nil || result == cacheQuotaMiss || result == cacheQuotaFenced {
@@ -623,17 +625,13 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 	if !common.RedisEnabled {
 		return reserveTokenQuotaDB(id, quota)
 	}
-	if err := resolveTaskBillingTokenQuotaFences(key, id); err != nil {
-		return false, err
-	}
-
-	result, err := cacheTryReserveTokenQuota(id, key, int64(quota))
+	result, err := debitTokenQuotaCache(id, key, quota, true)
 	if err == nil && result == cacheQuotaMiss {
 		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeTokenQuota, id) {
 			return false, ErrQuotaCacheUnavailable
 		}
 		if _, hydrateErr := GetTokenByKey(key, true); hydrateErr == nil {
-			result, err = cacheTryReserveTokenQuota(id, key, int64(quota))
+			result, err = debitTokenQuotaCache(id, key, quota, true)
 		}
 	}
 	if err != nil || result == cacheQuotaMiss || result == cacheQuotaFenced {

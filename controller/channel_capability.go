@@ -19,6 +19,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 )
@@ -71,6 +72,7 @@ type capabilityView struct {
 	ProtocolSelection capabilityProtocolSelection `json:"protocol_selection"`
 	model.ChannelCapability
 	Behavior         service.BehaviorSummary `json:"behavior"`
+	EffectiveTokens  int                     `json:"effective_tokens"`
 	ProbeOutputLimit int                     `json:"probe_output_limit"`
 }
 
@@ -95,7 +97,26 @@ func channelCapabilityView(p model.ChannelCapability, peers ...model.ChannelCapa
 		}
 	}
 	p.BehaviorData, p.ProtocolData = "", ""
-	return capabilityView{ChannelCapability: p, ProtocolSelection: selection, Behavior: summary, ProbeOutputLimit: capabilityProbeOutputLimit(p)}
+	window := service.CapabilityProtectionWindow(p)
+	if p.State == "stale" {
+		window, p.ProtectionReason = 0, "route_changed"
+	} else if p.ProtectionAt == 0 {
+		switch {
+		case p.Strategy == "monitor" && p.ReinforceAt == 0:
+			p.ProtectionReason = "monitor"
+		case p.Strategy == "auto" && p.DeclineUntil > time.Now().Unix():
+			p.ProtectionReason = "instruction_decline"
+		case p.Strategy == "auto" && p.State == "pending":
+			p.ProtectionReason = "usage_anomaly"
+		case p.Strategy == "auto" && window == 0:
+			p.ProtectionReason = "unconfirmed"
+		case window == 0:
+			p.ProtectionReason = "unknown_window"
+		default:
+			p.ProtectionReason = "within_window"
+		}
+	}
+	return capabilityView{EffectiveTokens: window, ChannelCapability: p, ProtocolSelection: selection, Behavior: summary, ProbeOutputLimit: capabilityProbeOutputLimit(p)}
 }
 
 func ListChannelCapabilities(c *gin.Context) {
@@ -151,7 +172,11 @@ func ListChannelCapabilities(c *gin.Context) {
 				key.key = ""
 				peers = slices.Concat(matching, grouped[key])
 			}
-			views = append(views, channelCapabilityView(p, peers...))
+			view := channelCapabilityView(p, peers...)
+			if !settings.Enabled {
+				view.EffectiveTokens, view.ProtectionReason = 0, "disabled"
+			}
+			views = append(views, view)
 		}
 	}
 	if settings.GeminiDefaults == nil {
@@ -219,7 +244,7 @@ type capabilityEdit struct {
 
 func (edit capabilityEdit) apply(p *model.ChannelCapability) error {
 	if !slices.Contains([]string{"", "on_demand", "health_check"}, edit.InitialProbeMode) ||
-		!slices.Contains([]string{"monitor", "reject", "reroute", "trim"}, edit.Strategy) ||
+		!slices.Contains([]string{"auto", "monitor", "reject", "reroute", "trim"}, edit.Strategy) ||
 		edit.ContextLimit < 0 || edit.ContextLimit > 2000000 || edit.ReserveTokens < 0 || edit.ReserveTokens > 2000000 ||
 		(edit.ContextLimit > 0 && edit.ReserveTokens >= edit.ContextLimit) ||
 		edit.ReinforceAt < 0 || edit.ReinforceAt > 2000000 || (edit.ReinforceAt > 0 && strings.TrimSpace(edit.Reminder) == "") ||
@@ -257,6 +282,7 @@ func (edit capabilityEdit) apply(p *model.ChannelCapability) error {
 			p.RequiredText != edit.RequiredText || p.ForbiddenText != edit.ForbiddenText ||
 			p.ReplyLanguage != edit.ReplyLanguage || p.RequiredTool != edit.RequiredTool {
 			p.BehaviorData = ""
+			p.DeclineTokens, p.DeclineUntil, p.DeclineKey, p.DeclineStream = 0, 0, "", false
 		}
 		p.BehaviorMode, p.RequireJSON = edit.BehaviorMode, edit.RequireJSON
 		p.RequiredText, p.ForbiddenText = edit.RequiredText, edit.ForbiddenText
@@ -264,6 +290,7 @@ func (edit capabilityEdit) apply(p *model.ChannelCapability) error {
 		p.BehaviorRetest = edit.BehaviorMode != "off" && edit.BehaviorRetest
 	}
 	p.BehaviorTarget, p.BehaviorPendingAt, p.BehaviorKey = 0, 0, ""
+	p.ProtectionAction, p.ProtectionReason, p.ProtectionAt = "", "", 0
 	p.Strategy, p.ContextLimit, p.ReserveTokens = edit.Strategy, edit.ContextLimit, edit.ReserveTokens
 	p.ReinforceAt, p.Reminder = edit.ReinforceAt, strings.TrimSpace(edit.Reminder)
 	if edit.InitialProbeMode != "" {
@@ -353,17 +380,6 @@ func CreateChannelCapability(c *gin.Context) {
 	common.ApiSuccess(c, channelCapabilityView(p))
 }
 
-// Keep budget use, cooldown and configuration, but never carry evidence
-// or pending retests to a different upstream model or credential.
-func resetCapabilityRoute(p *model.ChannelCapability, hash, upstream string) {
-	p.RouteHash, p.UpstreamModel = hash, upstream
-	p.ProtocolData = ""
-	p.State, p.LastResult, p.LastActor = "unknown", "", ""
-	p.BehaviorData, p.BehaviorKey, p.BehaviorTarget, p.BehaviorPendingAt = "", "", 0, 0
-	p.VerifiedTokens, p.InstructionTokens, p.FailedTokens, p.ObservedTokens, p.SuspectTokens = 0, 0, 0, 0, 0
-	p.Samples, p.UnknownSamples, p.Anomalies, p.Consecutive, p.LastAnomalyAt, p.LastObservedAt = 0, 0, 0, 0, 0, 0
-}
-
 func UpdateChannelCapability(c *gin.Context) {
 	id, err := strconv.Atoi(c.Param("id"))
 	var edit capabilityEdit
@@ -394,7 +410,7 @@ func UpdateChannelCapability(c *gin.Context) {
 		}
 		p.GeminiDefault = false
 		if old.RouteHash != p.RouteHash || old.UpstreamModel != p.UpstreamModel {
-			resetCapabilityRoute(p, old.RouteHash, old.UpstreamModel)
+			p.ResetRoute(old.RouteHash, old.UpstreamModel)
 		}
 		old = *p
 		return nil
@@ -453,4 +469,65 @@ func ProbeChannelCapability(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, probe)
+}
+
+// Reset only evidence. Retain leases, spending and cooldown to prevent
+// administrator retries from creating an unbudgeted second job.
+func ResetChannelCapability(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("id"))
+	var request struct {
+		Version int64 `json:"config_version"`
+	}
+	if err != nil || id <= 0 || common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &request) != nil || request.Version <= 0 {
+		capabilityError(c, errCapabilityInvalid)
+		return
+	}
+	err = model.ResetCapabilityLearning(c.Request.Context(), id, request.Version)
+	if err != nil {
+		capabilityError(c, err)
+		return
+	}
+	refreshCapabilityPolicies()
+	common.ApiSuccess(c, nil)
+}
+
+func ListChannelToolStrategies(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("channel_id"))
+	if err != nil || id <= 0 {
+		capabilityError(c, errCapabilityInvalid)
+		return
+	}
+	ch, err := model.GetChannelById(id, false)
+	if err != nil {
+		capabilityError(c, err)
+		return
+	}
+	settings := ch.GetSetting()
+	rows, err := model.ListChannelToolStrategies(c.Request.Context(), id)
+	if err != nil {
+		capabilityError(c, err)
+		return
+	}
+	common.ApiSuccess(c, gin.H{"enabled": settings.ToolCallCompatibilityEnabled, "passthrough": settings.PassThroughBodyEnabled || model_setting.GetGlobalSettings().PassThroughRequestEnabled, "strategies": rows})
+}
+
+func SetChannelToolStrategy(c *gin.Context) {
+	id, err := strconv.Atoi(c.Param("channel_id"))
+	var request model.ToolStrategyEdit
+	if err != nil || id <= 0 || common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &request) != nil ||
+		(request.ExpectedLocked == nil) != (request.ExpectedStrategy == nil) ||
+		!slices.Contains([]string{"reset", "auto", "native", "repair", "prompt"}, request.Strategy) || len(request.CacheKey) != 64 {
+		capabilityError(c, errCapabilityInvalid)
+		return
+	}
+	if _, err := hex.DecodeString(request.CacheKey); err != nil || request.CacheKey != strings.ToLower(request.CacheKey) {
+		capabilityError(c, errCapabilityInvalid)
+		return
+	}
+	if err := model.SetChannelToolStrategy(c.Request.Context(), id, request); err != nil {
+		capabilityError(c, err)
+		return
+	}
+	service.ForgetToolStrategy(request.CacheKey)
+	common.ApiSuccess(c, nil)
 }

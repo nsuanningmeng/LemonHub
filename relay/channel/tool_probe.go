@@ -12,6 +12,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -36,6 +37,7 @@ type toolProbe struct {
 	url     string
 	model   string
 	stream  bool
+	target  model.ToolCompatibility
 
 	// Refreshes and channel checks can reuse precomputed synthetic headers.
 	header http.Header
@@ -66,10 +68,10 @@ func (p toolProbe) detachedDetector(promptOnly bool) func(context.Context) servi
 	// complete conversation, tool definitions or runtime header overrides.
 	settings := p.info.ChannelSetting
 	detached := toolProbe{
-		format: p.format, url: strings.Clone(p.url), model: strings.Clone(p.model), stream: p.stream,
+		format: p.format, url: strings.Clone(p.url), model: strings.Clone(p.model), stream: p.stream, target: p.target,
 		header: req.Header.Clone(), host: strings.Clone(req.Host),
 		info: &relaycommon.RelayInfo{IsChannelTest: true, ChannelMeta: &relaycommon.ChannelMeta{
-			ChannelType: p.info.ChannelType,
+			ChannelType: p.info.ChannelType, ChannelId: p.info.ChannelId,
 			ChannelSetting: dto.ChannelSettings{
 				Proxy:                 strings.Clone(settings.Proxy),
 				HTTPProtocol:          settings.HTTPProtocol,
@@ -94,15 +96,81 @@ func (p toolProbe) detectPrompt(ctx context.Context) service.ToolStrategy {
 	return p.run(ctx, true)
 }
 
-func (p toolProbe) run(ctx context.Context, promptOnly bool) service.ToolStrategy {
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+func (p toolProbe) route(key string) model.ToolCompatibility {
+	protocol := "chat"
+	switch p.format {
+	case types.RelayFormatOpenAIResponses:
+		protocol = "responses"
+	case types.RelayFormatGemini:
+		protocol = "gemini"
+	case types.RelayFormatClaude:
+		protocol = "claude"
+	}
+	return model.ToolCompatibility{CacheKey: key, ChannelID: p.info.ChannelId, KeyFingerprint: service.CapabilityKeyFingerprint(p.info.ApiKey), UpstreamProtocol: protocol, UpstreamModel: strings.Clone(p.model), Stream: p.stream}
+}
+
+func (p toolProbe) run(ctx context.Context, promptOnly bool) (strategy service.ToolStrategy) {
+	timeout := 8 * time.Second
+	if p.check == nil && p.header != nil && p.target.CacheKey != "" {
+		// A detached job may outlive the 500 ms foreground budget. Keep
+		// synchronous health tests on their own short deadline.
+		timeout = 180 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
+	measured, estimate := 0, 1024
+	var previous model.ToolCompatibility
+	var reservation model.CapabilityProbe
+	overrun, verifyRequired := false, false
+	if p.target.CacheKey != "" {
+		// One reservation spans both possible sends, including a challenge
+		// after explicit rejection. Never put a user request on this ledger.
+		key := p.target.CacheKey
+		// A provider can pass an automatic challenge yet ignore mandatory
+		// calls. Reproduce that constraint on recovery. A concurrent manual
+		// lock also cancels a pending prompt-only challenge.
+		var err error
+		previous, err = model.GetToolCompatibility(ctx, key)
+		if err != nil || previous.Locked {
+			return service.ToolUnknown
+		}
+		verifyRequired = previous.DegradedAt > 0
+		if p.check != nil {
+			for _, field := range p.check.fields {
+				estimate += len(field)
+			}
+		}
+		cost := estimate
+		if promptOnly {
+			key += "/prompt"
+		} else {
+			cost *= 2
+		}
+		_ = model.BindToolTarget(ctx, p.target)
+		reservation, err = model.ReserveToolProbe(ctx, p.target.ChannelID, key, p.target.UpstreamProtocol, cost, int(timeout/time.Second))
+		if err != nil {
+			return service.ToolUnknown
+		}
+		defer func() {
+			result := string(strategy)
+			if ctx.Err() == context.DeadlineExceeded {
+				result = "timeout"
+			}
+			if overrun {
+				result = "output_overrun"
+			}
+			_ = model.FinishToolProbeBudget(reservation, result, measured)
+		}()
+	}
 	for _, prompt := range []bool{false, true} {
-		if ctx.Err() != nil {
+		if ctx.Err() != nil || measured > estimate {
 			return service.ToolUnknown
 		}
 		if !prompt && promptOnly {
 			continue
+		}
+		if prompt && !promptOnly && reservation.ID != 0 && !model.CanContinueToolProbe(ctx, reservation, previous) {
+			return service.ToolUnknown
 		}
 		nonce := common.GetUUID()[:12]
 		probe := dto.GeneralOpenAIRequest{
@@ -121,13 +189,19 @@ func (p toolProbe) run(ctx context.Context, promptOnly bool) service.ToolStrateg
 		} else {
 			probe.MaxTokens = &limit
 		}
-		policy := &toolcompat.Policy{Allowed: map[string]bool{probeFunction: true}, Repair: !prompt}
+		if verifyRequired {
+			probe.ToolChoice = "required"
+		}
+		policy := &toolcompat.Policy{Allowed: map[string]bool{probeFunction: true}, Repair: !prompt, Required: verifyRequired}
 		if prompt {
 			if err := policy.ApplyPrompt(&probe); err != nil {
 				return service.ToolUnknown
 			}
 		}
 		started := time.Now()
+		// The upstream may start charging before an error, timeout or
+		// adapter panic. Retain this attempt's estimate until metered.
+		measured += estimate
 		resp, err := p.send(ctx, &probe)
 		if err != nil {
 			return service.ToolUnknown
@@ -135,15 +209,32 @@ func (p toolProbe) run(ctx context.Context, promptOnly bool) service.ToolStrateg
 		var call dto.ToolCallResponse
 		var text string
 		var conclusive bool
+		var wire bytes.Buffer
+		if p.target.CacheKey != "" {
+			resp.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.TeeReader(resp.Body, &wire), resp.Body}
+		}
 		if p.check != nil {
 			call, text, conclusive = p.readCheckReply(resp, started)
 		} else {
 			call, text, conclusive = p.readReply(resp)
 		}
+		if p.target.CacheKey != "" {
+			tokens, excess := toolProbeUsage(wire.String(), estimate)
+			// Absence of metering may be deliberate. Keep a conservative
+			// per-attempt estimate even if the first reply was measured.
+			measured += tokens - estimate
+			if excess {
+				overrun = true
+				return service.ToolUnknown
+			}
+		}
 		if !conclusive {
 			return service.ToolUnknown
 		}
-		if !prompt && call.ID != "" && matchesToolProbe(call, nonce) {
+		if !prompt && len(call.ID) <= 512 && strings.TrimSpace(call.ID) != "" && !strings.HasPrefix(call.ID, toolcompat.EmulatedCallIDPrefix) && matchesToolProbe(call, nonce) {
 			return service.ToolNative
 		}
 		calls := policy.Parse(text)
@@ -158,9 +249,16 @@ func (p toolProbe) run(ctx context.Context, promptOnly bool) service.ToolStrateg
 }
 
 func matchesToolProbe(call dto.ToolCallResponse, nonce string) bool {
-	var args map[string]string
-	return call.Type == "function" && call.Function.Name == probeFunction &&
-		common.UnmarshalJsonStr(call.Function.Arguments, &args) == nil && len(args) == 1 && args["key"] == nonce
+	if call.Type != "function" || call.Function.Name != probeFunction || common.UnmarshalJsonStr(call.Function.Arguments, &struct{}{}) != nil {
+		return false
+	}
+	count, valid := 0, false
+	gjson.Parse(call.Function.Arguments).ForEach(func(key, value gjson.Result) bool {
+		count++
+		valid = count == 1 && key.Str == "key" && value.Type == gjson.String && value.Str == nonce
+		return valid
+	})
+	return valid
 }
 
 // Use the channel's transport, credentials and static overrides. A fresh
@@ -325,4 +423,51 @@ func (p toolProbe) readReply(resp *http.Response) (dto.ToolCallResponse, string,
 	call.Function.Name = name.String()
 	call.Function.Arguments = args.String()
 	return call, text.String(), finished && reader.N > 0 && scanner.Err() == nil && (text.Len() != 0 || name.Len() != 0)
+}
+
+// Capture only cumulative totals; never sum repeated SSE usage snapshots.
+// Candidate and thought counts can overlap on Gemini-compatible providers.
+func toolProbeUsage(body string, estimate int) (int, bool) {
+	var input, output, total, candidates, thoughts int64
+	const limit = 100000000
+	consume := func(root gjson.Result) {
+		usage := root.Get("usage")
+		if !usage.IsObject() {
+			usage = root.Get("data.usage")
+		}
+		if !usage.IsObject() {
+			usage = root.Get("usageMetadata")
+		}
+		if !usage.IsObject() {
+			usage = root.Get("response.usage")
+		}
+		if !usage.IsObject() {
+			usage = root.Get("message.usage")
+		}
+		input = min(limit, max(input, usage.Get("prompt_tokens").Int(), usage.Get("input_tokens").Int(), usage.Get("promptTokenCount").Int()))
+		output = min(limit, max(output, usage.Get("completion_tokens").Int(), usage.Get("output_tokens").Int()))
+		total = min(limit, max(total, usage.Get("total_tokens").Int(), usage.Get("totalTokenCount").Int()))
+		candidates = min(limit, max(candidates, usage.Get("candidatesTokenCount").Int()))
+		thoughts = min(limit, max(thoughts, usage.Get("thoughtsTokenCount").Int()))
+	}
+	if strings.HasPrefix(strings.TrimSpace(body), "{") {
+		consume(gjson.Parse(body))
+	} else {
+		for line := range strings.Lines(body) {
+			if data, ok := strings.CutPrefix(line, "data:"); ok {
+				consume(gjson.Parse(data))
+			}
+		}
+	}
+	if input > 0 && candidates >= thoughts && input+candidates == total {
+		output = max(output, candidates)
+	} else {
+		output = max(output, candidates+thoughts)
+	}
+	used := max(total, input+output)
+	excess := output > 128 || input > 0 && total-input > 128
+	if input <= 0 || output <= 0 {
+		return max(estimate, int(used)), excess
+	}
+	return int(used), excess
 }

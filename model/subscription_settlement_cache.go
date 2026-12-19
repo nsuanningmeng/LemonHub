@@ -122,15 +122,34 @@ func (prepared subscriptionBillingPreparedCaches) begin(kind string, delta int64
 	}
 	// A credit can leave an absent/stale-low mirror untouched; it must never
 	// hydrate and overwrite a concurrently created cache generation.
-	if delta > 0 && target.creditGeneration == "" {
-		return nil, nil
+	if target.creditGeneration == "" {
+		if delta > 0 {
+			return nil, nil
+		}
+		return nil, ErrQuotaCacheUnavailable
 	}
 	target.operationFence = subscriptionBillingFencePrefix + requestID + "|" + common.GetUUID()
 	mutation := &subscriptionBillingCacheMutation{target: target, requireAvailable: requireAvailable}
-	const register = `redis.call('SADD', KEYS[1], ARGV[1]); return 1`
-	if err := common.RDB.Eval(context.Background(), register, []string{mutation.fenceKey()}, target.operationFence).Err(); err != nil {
+	// Do not install an owner on a replaced generation. Keep a nearly
+	// expired balance alive through the SQL round trip without extending
+	// the signed authentication expiry or expiring the owner itself.
+	cacheKey := getUserCacheKey(target.userId)
+	if target.kind == taskBillingCacheToken {
+		cacheKey = getTokenCacheKey(target.tokenKey)
+	}
+	added, err := registerBillingFence(mutation.fenceKey(), target.operationFence, cacheKey, target.creditGeneration)
+	if errors.Is(err, errQuotaMutationPending) {
+		return nil, err
+	}
+	if err != nil {
 		mutation.uncertain = true
 		return mutation, fmt.Errorf("%w: register subscription cache fence: %v", ErrQuotaCacheUnavailable, err)
+	}
+	if !added {
+		if delta > 0 {
+			return nil, nil
+		}
+		return nil, ErrQuotaCacheUnavailable
 	}
 	if delta < 0 {
 		if err := mutation.apply(delta); err != nil {

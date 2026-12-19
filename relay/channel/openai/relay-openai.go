@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -240,9 +241,30 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		return HandleStreamFormat(c, info, data, info.ChannelSetting.ForceFormat, info.ChannelSetting.ThinkingToContent, true)
 	}
 	var fatal *types.NewAPIError
+	var quality answerQuality
+	var pending chatCallBuffer
+	var progress chatProgress
+	var geminiFinishes []dto.ChatCompletionsStreamResponseChoice
+	var deferGeminiUsage bool
+	deliveredBytes := 0
+	failureReason := "stream_error"
+	// The scanner joins callbacks before inspecting this state. Only generate
+	// a partial estimate when actual output survived compatibility filtering.
+	failGeneration := func(reason string) *types.NewAPIError {
+		var partial *dto.Usage
+		if quality.visible || quality.tool && quality.finished {
+			partial = usage
+			if !containStreamUsage {
+				partial = service.ResponseText2Usage(c, responseTextBuilder.String()[:deliveredBytes], info.UpstreamModelName, info.GetEstimatePromptTokens())
+			}
+			applyUsagePostProcessing(info, partial, common.StringToByteSlice(usageStreamData))
+		}
+		return info.MarkResponseFailure(reason, partial)
+	}
 	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, tools.hasStreamOutput, func(data string, sr *helper.StreamResult) {
 		fail := func(err *types.NewAPIError) { fatal = err; sr.Stop(err) }
 		if err := tools.frame(data, "delta"); err != nil {
+			failureReason = "invalid_tool"
 			fail(toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse))
 			return
 		}
@@ -252,7 +274,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			return
 		}
 		if embedded := ClassifyOpenAIEmbeddedError(envelope.Error); embedded != nil {
-			tools.embeddedError(embedded.StatusCode, common.StringToByteSlice(data))
+			if tools.embeddedError(embedded.StatusCode, common.StringToByteSlice(data)) {
+				failureReason = "invalid_tool"
+			}
 			fail(embedded)
 			return
 		}
@@ -260,6 +284,10 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		var chunk dto.ChatCompletionsStreamResponse
 		if err := common.UnmarshalJsonStr(data, &chunk); err != nil {
 			fail(types.NewOpenAIError(fmt.Errorf("invalid upstream stream frame"), types.ErrorCodeBadResponse, http.StatusBadGateway))
+			return
+		}
+		if !progress.observe(&chunk) {
+			fail(info.MarkResponseFailure("abnormal_end", nil))
 			return
 		}
 		evidence.observe(&chunk)
@@ -285,12 +313,15 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		var err error
 		if tools != nil {
 			if err := tools.observe(&chunk); err != nil {
+				failureReason = "invalid_tool"
 				fail(toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse))
 				return
 			}
-			err = ProcessStreamResponse(chunk, &responseTextBuilder, &toolCount)
-		} else {
+		}
+		if info.RelayMode == relayconstant.RelayModeCompletions {
 			err = processTokenData(info.RelayMode, data, &responseTextBuilder, &toolCount)
+		} else {
+			err = ProcessStreamResponse(chunk, &responseTextBuilder, &toolCount)
 		}
 		if err != nil {
 			fail(types.NewOpenAIError(fmt.Errorf("invalid upstream stream frame"), types.ErrorCodeBadResponse, http.StatusBadGateway))
@@ -298,8 +329,66 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 		output, err := tools.chunk(&chunk, data)
 		if err != nil {
+			failureReason = "invalid_tool"
 			fail(toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse))
 			return
+		}
+		if held, err := pending.hold(&chunk, output, output != data, info); err != nil {
+			failureReason = "invalid_tool"
+			fail(toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse))
+			return
+		} else if held {
+			return
+		}
+		next := quality
+		next.observeChat(&chunk, output, info)
+		if next.tool && noFunctionTools(info) {
+			failureReason = "invalid_tool"
+			fail(info.MarkResponseFailure(failureReason, nil))
+			return
+		}
+		if next.failed {
+			fail(info.MarkResponseFailure("stream_error", nil))
+			return
+		}
+		if next.finished && next.failure() != "" {
+			// A fabricated stop must not escape before an error event.
+			quality = next
+			return
+		}
+		// The native Gemini finish is the client terminal. Keep text
+		// incremental but do not emit STOP ahead of a late error frame.
+		if info.RelayFormat == types.RelayFormatGemini && next.finished {
+			// Keep an upstream usage tail after the deferred finish.
+			changed := chunk.Usage != nil
+			if changed {
+				deferGeminiUsage = true
+				if len(chunk.Choices) == 0 {
+					return
+				}
+				chunk.Usage = nil
+			}
+			for i := range chunk.Choices {
+				choice := &chunk.Choices[i]
+				if choice.FinishReason == nil || *choice.FinishReason == "" {
+					continue
+				}
+				if len(geminiFinishes) >= maxChatToolChoices {
+					fail(info.MarkResponseFailure("abnormal_end", nil))
+					return
+				}
+				geminiFinishes = append(geminiFinishes, dto.ChatCompletionsStreamResponseChoice{Index: choice.Index, FinishReason: choice.FinishReason})
+				choice.FinishReason = nil
+				changed = true
+			}
+			if changed {
+				encoded, err := common.Marshal(chunk)
+				if err != nil {
+					fail(info.MarkResponseFailure("abnormal_end", nil))
+					return
+				}
+				output = string(encoded)
+			}
 		}
 		if err := emit(output, output != data); err != nil {
 			if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
@@ -309,33 +398,57 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			}
 			return
 		}
+		quality = next
+		deliveredBytes = responseTextBuilder.Len()
 	})
 	// A scanner can hand its callback a partial line after a read error.
 	// The original overflow, not that secondary decode error, controls retry.
 	if tools != nil && tools.body.Overflowed() {
+		failGeneration("invalid_tool")
 		return nil, toolcompat.ResponseErrorWithCode(errToolResponseTooLarge, types.ErrorCodeBadResponse)
 	}
 	// A callback fatal wins even if the scanner recorded DONE while it was queued.
-	if fatal != nil {
+	if fatal != nil && (c.Request.Context().Err() == nil || !errors.Is(fatal, c.Request.Context().Err())) {
+		if failureReason == "invalid_tool" || helper.StreamDataWritten(c) || quality.visible || quality.thinking {
+			failGeneration(failureReason)
+		}
 		return nil, fatal
 	}
-	if info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonClientGone {
-		if requestErr := c.Request.Context().Err(); requestErr != nil {
-			return nil, types.NewErrorWithStatusCode(requestErr, types.ErrorCodeBadResponse, http.StatusBadGateway)
-		}
-	}
-	if requestErr := c.Request.Context().Err(); requestErr != nil && info.IsPureDownstreamCancellation() {
+	if requestErr := c.Request.Context().Err(); requestErr != nil && !info.StreamOutcome().UpstreamFailed {
 		status := info.StreamStatus
-		if status == nil || (status.EndReason != relaycommon.StreamEndReasonTimeout && status.EndReason != relaycommon.StreamEndReasonPanic && (status.EndError == nil || errors.Is(status.EndError, requestErr))) {
-			return nil, types.NewErrorWithStatusCode(requestErr, types.ErrorCodeBadResponse, http.StatusBadGateway)
+		if status == nil || status.EndReason != relaycommon.StreamEndReasonTimeout && status.EndReason != relaycommon.StreamEndReasonPanic && (status.EndError == nil || errors.Is(status.EndError, requestErr)) {
+			info.MarkDownstreamCancelled()
+			if !containStreamUsage && !quality.visible && !quality.thinking && !quality.tool {
+				info.MarkCancelledWithoutBillableOutput()
+			} else if !containStreamUsage {
+				usage = service.ResponseText2Usage(c, responseTextBuilder.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
+			}
+			applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageStreamData))
+			return usage, nil
 		}
 	}
-	if info.StreamStatus != nil && (!info.StreamStatus.IsNormalEnd() || info.StreamStatus.HasErrors()) {
-		return nil, types.NewOpenAIError(fmt.Errorf("upstream stream ended unsuccessfully"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+	if info.StreamStatus != nil && (!info.StreamStatus.IsNormalEnd() || info.StreamStatus.HasErrors() || info.StreamStatus.EndReason == relaycommon.StreamEndReasonEOF && !progress.complete()) {
+		return nil, failGeneration("abnormal_end")
 	}
 	tail, err := tools.tail(info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone)
 	if err != nil {
+		failGeneration("invalid_tool")
 		return nil, toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse)
+	}
+	if err := pending.stripTruncatedCalls(tools); err != nil {
+		return nil, failGeneration("invalid_tool")
+	}
+	if info.RelayFormat == types.RelayFormatGemini && tools != nil {
+		if err := pending.assembleGeminiCalls(tools); err != nil {
+			return nil, failGeneration("invalid_tool")
+		}
+	}
+	for i := range pending.frames {
+		frame := &pending.frames[i]
+		if err := emit(frame.raw, frame.changed); err != nil {
+			return nil, failGeneration("abnormal_end")
+		}
+		quality.observeChat(&frame.chunk, frame.raw, info)
 	}
 	if tail != nil {
 		tail.Id, tail.Created, tail.Model = responseId, createAt, model
@@ -345,7 +458,17 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
 		}
 		if err := emit(string(encoded), true); err != nil {
-			return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponse, http.StatusBadGateway)
+			return nil, failGeneration("abnormal_end")
+		}
+		quality.observeChat(tail, "", info)
+	}
+	if reason := quality.failure(); reason != "" {
+		return nil, failGeneration(reason)
+	}
+	if len(geminiFinishes) > 0 {
+		encoded, err := common.Marshal(dto.ChatCompletionsStreamResponse{Id: responseId, Created: createAt, Model: model, Choices: geminiFinishes})
+		if err != nil || emit(string(encoded), false) != nil {
+			return nil, failGeneration("abnormal_end")
 		}
 	}
 	if !containStreamUsage {
@@ -356,7 +479,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		usageStreamData = lastObservedData
 	}
 	applyUsagePostProcessing(info, usage, common.StringToByteSlice(usageStreamData))
-	if err := finalizeObservedOpenAIStream(c, info, responseId, createAt, info.PublicResponseModelName(model), systemFingerprint, usage, containStreamUsage); err != nil {
+	if err := finalizeObservedOpenAIStream(c, info, responseId, createAt, info.PublicResponseModelName(model), systemFingerprint, usage, containStreamUsage && !deferGeminiUsage); err != nil {
+		info.MarkResponseFailure("abnormal_end", quality.partial(usage))
 		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
 			return nil, types.NewErrorWithStatusCode(requestErr, types.ErrorCodeBadResponse, http.StatusBadGateway)
 		}
@@ -409,6 +533,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	var simpleResponse dto.OpenAITextResponse
 	responseBody, err := io.ReadAll(resp.Body)
 	if errors.Is(err, errToolResponseTooLarge) {
+		info.MarkResponseFailure("invalid_tool", nil)
 		return nil, toolcompat.ResponseError(err)
 	}
 	if err != nil {
@@ -436,13 +561,16 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	if tools != nil {
 		if err := tools.frame(string(responseBody), "message"); err != nil {
+			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
 	}
 	var envelope chatResponseEnvelope
 	if err := common.Unmarshal(responseBody, &envelope); err == nil {
 		if embedded := ClassifyOpenAIEmbeddedError(envelope.Error); embedded != nil {
-			tools.embeddedError(embedded.StatusCode, responseBody)
+			if tools.embeddedError(embedded.StatusCode, responseBody) {
+				info.MarkResponseFailure("invalid_tool", nil)
+			}
 			return nil, embedded
 		}
 	}
@@ -505,7 +633,11 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	responseBody, err = tools.response(&simpleResponse, responseBody)
 	if err != nil {
+		info.MarkResponseFailure("invalid_tool", nil)
 		return nil, toolcompat.ResponseError(err)
+	}
+	if apiErr := checkChatAnswer(info, &simpleResponse, responseBody); apiErr != nil {
+		return nil, apiErr
 	}
 	hasTool := false
 	for _, choice := range simpleResponse.Choices {

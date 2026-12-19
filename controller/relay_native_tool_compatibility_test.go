@@ -60,7 +60,7 @@ func TestRelayNativeToolCompatibility(t *testing.T) {
 	} {
 		t.Run(string(tc.format), func(t *testing.T) {
 			db, user, token, _ := cancellationHostFixture(t, "openai")
-			require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+			setupToolProbeBudget(t)
 			model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 			var calls atomic.Int32
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -164,7 +164,7 @@ func TestGeminiNativeStreamCorrectsRejectedTools(t *testing.T) {
 	operation_setting.SetToolPriceForTest("weather:gpt-4o*", 1)
 	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("weather:gpt-4o*") })
 	db, user, token, _ := cancellationHostFixture(t, "openai")
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	var calls atomic.Int32
 	nonce := regexp.MustCompile(`"enum":\["([a-f0-9]+)"\]`)
@@ -232,7 +232,7 @@ func TestGeminiNativeStreamCorrectsRejectedTools(t *testing.T) {
 
 func TestGeminiToolCompatibilityBypass(t *testing.T) {
 	db, user, token, _ := cancellationHostFixture(t, "openai")
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 	var calls atomic.Int32
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -277,7 +277,7 @@ func TestGeminiNativeToolChoiceOnFirstRequest(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, user, token, _ := cancellationHostFixture(t, "openai")
-			require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+			setupToolProbeBudget(t)
 			model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
 			var attempts atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

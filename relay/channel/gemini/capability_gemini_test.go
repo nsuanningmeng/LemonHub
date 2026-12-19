@@ -34,23 +34,24 @@ func TestCapabilityGeminiRequiresCompletedOutput(t *testing.T) {
 		format         types.RelayFormat
 		body, protocol string
 		stream         bool
+		failure        string
 	}{
-		{"native error in HTTP 200", types.RelayFormatGemini, embedded, "", false},
-		{"native output with error", types.RelayFormatGemini, strings.Replace(text, "{", `{"error":{"code":400},`, 1), "", false},
-		{"native null error", types.RelayFormatGemini, strings.Replace(text, "{", `{"error":null,`, 1), "gemini", false},
-		{"nested tool error is data", types.RelayFormatGemini, strings.Replace(tool, `"args":{}`, `"args":{"error":true}`, 1), "gemini", false},
-		{"native empty", types.RelayFormatGemini, `{}`, "", false},
-		{"native truncated", types.RelayFormatGemini, strings.Replace(text, "STOP", "MAX_TOKENS", 1), "", false},
-		{"native named tool", types.RelayFormatGemini, tool, "gemini", false},
-		{"chat empty candidate", types.RelayFormatOpenAI, `{"candidates":[{"content":{"role":"model","parts":[{"text":"   "}]},"finishReason":"STOP"}],` + usage + `}`, "", false},
-		{"messages completed", types.RelayFormatClaude, text, "gemini", false},
-		{"responses reasoning only", types.RelayFormatOpenAIResponses, `{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"thinking"}]},"finishReason":"STOP"}],` + usage + `}`, "", false},
-		{"native stream with late usage", types.RelayFormatGemini, delta + end + metadata, "gemini", true},
-		{"native stream mismatched candidate", types.RelayFormatGemini, delta + strings.Replace(end, `"index":0`, `"index":1`, 1), "", true},
-		{"native stream trailing error", types.RelayFormatGemini, delta + end + "data: " + embedded + "\n\n", "", true},
-		{"native stream error with late usage", types.RelayFormatGemini, delta + end + strings.Replace(metadata, "{", `{"error":{"message":"failed"},`, 1), "", true},
-		{"chat stream premature EOF", types.RelayFormatOpenAI, delta + metadata, "", true},
-		{"responses stream premature EOF", types.RelayFormatOpenAIResponses, delta + metadata, "", true},
+		{"native error in HTTP 200", types.RelayFormatGemini, embedded, "", false, "stream_error"},
+		{"native output with error", types.RelayFormatGemini, strings.Replace(text, "{", `{"error":{"code":400},`, 1), "", false, "stream_error"},
+		{"native null error", types.RelayFormatGemini, strings.Replace(text, "{", `{"error":null,`, 1), "gemini", false, ""},
+		{"nested tool error is data", types.RelayFormatGemini, strings.Replace(tool, `"args":{}`, `"args":{"error":true}`, 1), "gemini", false, ""},
+		{"native empty", types.RelayFormatGemini, `{}`, "", false, "empty"},
+		{"native truncated", types.RelayFormatGemini, strings.Replace(text, "STOP", "MAX_TOKENS", 1), "", false, ""},
+		{"native named tool", types.RelayFormatGemini, tool, "gemini", false, ""},
+		{"chat empty candidate", types.RelayFormatOpenAI, `{"candidates":[{"content":{"role":"model","parts":[{"text":"   "}]},"finishReason":"STOP"}],` + usage + `}`, "", false, "empty"},
+		{"messages completed", types.RelayFormatClaude, text, "gemini", false, ""},
+		{"responses reasoning only", types.RelayFormatOpenAIResponses, `{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"thinking"}]},"finishReason":"STOP"}],` + usage + `}`, "", false, "reasoning_only"},
+		{"native stream with late usage", types.RelayFormatGemini, delta + end + metadata, "gemini", true, ""},
+		{"native stream mismatched candidate", types.RelayFormatGemini, delta + strings.Replace(end, `"index":0`, `"index":1`, 1), "", true, "abnormal_end"},
+		{"native stream trailing error", types.RelayFormatGemini, delta + end + "data: " + embedded + "\n\n", "", true, "stream_error"},
+		{"native stream error with late usage", types.RelayFormatGemini, delta + end + strings.Replace(metadata, "{", `{"error":{"message":"failed"},`, 1), "", true, "stream_error"},
+		{"chat stream premature EOF", types.RelayFormatOpenAI, delta + metadata, "", true, "abnormal_end"},
+		{"responses stream premature EOF", types.RelayFormatOpenAIResponses, delta + metadata, "", true, "abnormal_end"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
@@ -70,11 +71,27 @@ func TestCapabilityGeminiRequiresCompletedOutput(t *testing.T) {
 				info.RelayMode = relayconstant.RelayModeResponses
 			}
 			usageResult, apiErr := (&Adaptor{}).DoResponse(c, resp, info)
+			assert.Equal(t, tc.protocol, info.CapabilityProtocol)
+			outcome := info.StreamOutcome()
+			assert.Equal(t, tc.failure, outcome.ResponseFailure)
+			if tc.failure != "" {
+				require.NotNil(t, apiErr)
+				assert.True(t, types.IsSkipRetryError(apiErr))
+				assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+				if tc.stream {
+					assert.Contains(t, w.Body.String(), "hello")
+					require.NotNil(t, outcome.PartialUsage)
+					assert.Same(t, outcome.PartialUsage, usageResult)
+				} else {
+					assert.Nil(t, outcome.PartialUsage)
+					assert.Empty(t, w.Body.String())
+				}
+				return
+			}
 			require.Nil(t, apiErr)
 			require.IsType(t, (*dto.Usage)(nil), usageResult)
 			u := usageResult.(*dto.Usage)
 			require.NotNil(t, u)
-			assert.Equal(t, tc.protocol, info.CapabilityProtocol)
 			assert.Equal(t, http.StatusOK, w.Code)
 			if strings.Contains(tc.body, usage) {
 				assert.Equal(t, 9, u.PromptTokens)

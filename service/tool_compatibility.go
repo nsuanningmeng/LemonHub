@@ -133,27 +133,34 @@ func (g *toolProbeGroup) resolve(ctx context.Context, key string, detect func(co
 			return ToolUnknown, call.err
 		}
 		defer g.slots.Release(1)
-		call.strategy, call.err = resolveLeasedToolProbe(ctx, key, detect)
+		call.strategy, call.err = resolveLeasedToolProbe(ctx, key, detect, true)
 		return call.strategy, call.err
 	}
 }
 
 // Only one local caller polls for a result owned by another instance. Its
 // deadline also bounds the wait if a different instance dies with the lease.
-func resolveLeasedToolProbe(ctx context.Context, key string, detect func(context.Context) ToolStrategy) (ToolStrategy, error) {
+func resolveLeasedToolProbe(ctx context.Context, key string, detect func(context.Context) ToolStrategy, waitOwner bool) (ToolStrategy, error) {
 	for {
 		now := time.Now()
-		cached, probeID, err := model.GetOrClaimToolCompatibility(ctx, key, now.Unix(), now.Add(20*time.Second).Unix())
+		leaseUntil := now.Add(20 * time.Second)
+		if deadline, ok := ctx.Deadline(); ok && deadline.After(leaseUntil) {
+			leaseUntil = deadline.Add(10 * time.Second)
+		}
+		cached, probeID, err := model.GetOrClaimToolCompatibility(ctx, key, now.Unix(), leaseUntil.Unix())
 		if err != nil {
 			return ToolUnknown, err
 		}
 		if cached != "" {
 			// A remote owner finished. Reload the actual expiry on the
 			// next read instead of extending its lifetime locally.
-			forgetToolStrategy(key)
+			ForgetToolStrategy(key)
 			return ToolStrategy(cached), nil
 		}
 		if probeID == "" {
+			if !waitOwner {
+				return ToolUnknown, nil
+			}
 			select {
 			case <-ctx.Done():
 				return ToolUnknown, ctx.Err()
@@ -180,7 +187,7 @@ func resolveLeasedToolProbe(ctx context.Context, key string, detect func(context
 		if err == nil && ttl > 0 {
 			rememberToolStrategy(key, strategy, expiresAt)
 		} else {
-			forgetToolStrategy(key)
+			ForgetToolStrategy(key)
 		}
 		if ctx.Err() != nil {
 			return ToolUnknown, ctx.Err()
@@ -243,4 +250,35 @@ func InvalidateToolStrategy(ctx context.Context, key string, expected ToolStrate
 	defer cancel()
 	now := time.Now()
 	return model.InvalidateToolCompatibility(ctx, key, string(expected), now.Unix(), now.Add(time.Minute).Unix())
+}
+
+// Only new or conflicting evidence needs storage. Keep this synchronous but
+// bounded on the exceptional path so the next turn immediately sees a change.
+var toolObservationSlots = semaphore.NewWeighted(4)
+
+func ObserveToolStrategy(target model.ToolCompatibility, expected ToolStrategy, reason string) {
+	if target.ChannelID <= 0 || target.CacheKey == "" {
+		return
+	}
+	now := time.Now().Unix()
+	toolStrategies.Lock()
+	read, found := toolStrategies.entries.Peek(target.CacheKey)
+	if found && read.ready == nil && read.entry.ExpiresAt > now {
+		entry := read.entry
+		if entry.Locked || reason == "" && entry.ChannelID > 0 && entry.Failures == 0 && entry.Strategy != "" && entry.Strategy != "unknown" ||
+			reason != "" && entry.Strategy == "prompt" && entry.Failures >= 2 && entry.ObservedAt > now-60 {
+			toolStrategies.Unlock()
+			return
+		}
+	}
+	toolStrategies.Unlock()
+	if !toolObservationSlots.TryAcquire(1) {
+		return
+	}
+	defer toolObservationSlots.Release(1)
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	if model.RecordToolObservation(ctx, target, string(expected), reason, now) == nil {
+		ForgetToolStrategy(target.CacheKey)
+	}
 }

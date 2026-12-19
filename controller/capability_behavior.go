@@ -302,7 +302,14 @@ func (job behaviorWork) analyze() {
 	}
 	// The same profile can rotate credentials or be routed to a different
 	// underlying model. Never compare those populations with one another.
-	id, err := common.Marshal([]string{job.profile.RouteHash, job.key, job.upstream, answer.Model, job.check.rules.Fingerprint})
+	scope := []string{job.profile.RouteHash, job.key, job.upstream, answer.Model, job.check.rules.Fingerprint}
+	if job.stream {
+		scope = append(scope, "stream")
+	}
+	if obs.Protocol != nil && obs.Protocol.UpstreamProtocol != job.profile.Protocol {
+		scope = append(scope, obs.Protocol.UpstreamProtocol)
+	}
+	id, err := common.Marshal(scope)
 	if err != nil {
 		return
 	}
@@ -311,6 +318,7 @@ func (job behaviorWork) analyze() {
 	sample.KeyFingerprint = job.key
 	sample.Duplicate = job.check.duplicate
 	sample.Tokens = obs.Reported
+	sample.Stream = job.stream
 	sample.Failure = reason
 	sample.Skipped = false
 }

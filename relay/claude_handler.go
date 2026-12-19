@@ -155,12 +155,10 @@ func claudeHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 		}
 
 		usage, newApiErr := chatCompletionsViaResponses(c, info, adaptor, openAIRequest, probe)
-		if newApiErr != nil || probe != nil {
+		if probe != nil {
 			return newApiErr
 		}
-
-		service.PostTextConsumeQuota(c, info, usage, nil)
-		return nil
+		return finishGeneration(c, info, usage, newApiErr)
 	}
 
 	var requestBody io.Reader
@@ -236,18 +234,7 @@ func claudeHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 
 	usage, newAPIError := adaptor.DoResponse(c, httpResp, info)
 	if newAPIError != nil {
-		// reset status code 重置状态码
 		service.ResetStatusCode(newAPIError, statusCodeMappingStr)
-		return newAPIError
 	}
-
-	if outcome := info.StreamOutcome(); info.IsPureDownstreamCancellation() && outcome.CancelledWithoutBillableOutput {
-		if info.Billing != nil {
-			info.Billing.Refund(c)
-		}
-		return nil
-	}
-
-	service.PostTextConsumeQuota(c, info, usage.(*dto.Usage), nil)
-	return nil
+	return finishGeneration(c, info, usage, newAPIError)
 }

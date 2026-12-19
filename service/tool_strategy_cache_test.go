@@ -287,3 +287,29 @@ func TestColdToolProbeOutlivesForegroundWaitWithoutDuplicate(t *testing.T) {
 		assert.Equal(t, ToolNative, got)
 	})
 }
+
+func TestToolCompatibilityRecoveryRequiresSeparatedSuccesses(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := toolCompatibilityKey(t)
+		target := model.ToolCompatibility{CacheKey: key, ChannelID: 355, UpstreamProtocol: "chat"}
+		for range 2 {
+			ObserveToolStrategy(target, ToolNative, "missing_required")
+		}
+		var probes int
+		prepare := func() func(context.Context) ToolStrategy {
+			return func(context.Context) ToolStrategy { probes++; return ToolNative }
+		}
+		for _, want := range []ToolStrategy{ToolPrompt, ToolPrompt, ToolNative} {
+			strategy, hit, err := CachedToolStrategy(t.Context(), key, 1024, prepare)
+			require.NoError(t, err)
+			require.True(t, hit)
+			require.Equal(t, ToolPrompt, strategy)
+			synctest.Wait()
+			actual, err := model.GetToolCompatibility(t.Context(), key)
+			require.NoError(t, err)
+			assert.Equal(t, string(want), actual.Strategy)
+			time.Sleep(24*time.Hour + time.Second)
+		}
+		assert.Equal(t, 2, probes)
+	})
+}

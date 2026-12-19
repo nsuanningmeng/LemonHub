@@ -20,7 +20,13 @@ type capabilityRoute struct {
 	channel              int
 	model, protocol, key string
 }
+type capabilityHealthRoute struct {
+	channel int
+	model   string
+	stream  bool
+}
 type capabilityPolicies struct {
+	healthRoutes   map[capabilityHealthRoute]service.CapabilityProtocolEvent
 	settings       model.CapabilitySettings
 	profiles       map[capabilityRoute]*model.ChannelCapability
 	protocolOwners map[capabilityRoute]*model.ChannelCapability
@@ -103,6 +109,7 @@ func loadCapabilityProfiles(ctx context.Context, onlyEnabled bool) ([]model.Chan
 			p.State = "stale"
 		}
 	}
+	shareGeminiProbeEvidence(profiles, time.Now())
 	return profiles, settings, priority, nil
 }
 
@@ -130,6 +137,7 @@ func refreshCapabilityPolicies() {
 		keyed:          make(map[int]bool),
 		alternatives:   make(map[capabilityRoute][]*model.ChannelCapability),
 		health:         make(map[int]*capabilityHealthTargets),
+		healthRoutes:   make(map[capabilityHealthRoute]service.CapabilityProtocolEvent),
 		gemini:         make(map[int]bool),
 	}
 	managed := make(map[capabilityRoute]bool)
@@ -139,7 +147,8 @@ func refreshCapabilityPolicies() {
 			managed[capabilityRoute{channel: p.ChannelID, model: p.Model}] = true
 		}
 	}
-	now := time.Now().Unix()
+	refreshed := time.Now()
+	now := refreshed.Unix()
 	// A long response may keep its own profile past multiple refreshes.
 	// Do not pin the complete backing array for the lifetime of each stream.
 	for _, profile := range profiles {
@@ -150,13 +159,23 @@ func refreshCapabilityPolicies() {
 		if p.GeminiChannel {
 			snapshot.gemini[p.ChannelID] = true
 		}
+		// Keep only bounded, credential-free routing metadata. Multi-key
+		// health checks select a key later and cannot safely use this hint.
+		if p.ProtocolData != "" && p.KeyFingerprint == "" {
+			for _, e := range service.RecordedHealthIngresses(*p, refreshed) {
+				route := capabilityHealthRoute{p.ChannelID, p.Model, e.Stream}
+				if e.At > snapshot.healthRoutes[route].At {
+					snapshot.healthRoutes[route] = e
+				}
+			}
+		}
 		// Only the worker and the admin API decode protocol history.
 		p.ProtocolData = ""
 		snapshot.profiles[capabilityRoute{p.ChannelID, p.Model, p.Protocol, p.KeyFingerprint}] = p
 		snapshot.protocolOwners[capabilityRoute{channel: p.ChannelID, model: p.Model, key: p.KeyFingerprint}] = p
 		if p.KeyFingerprint != "" {
 			snapshot.keyed[p.ChannelID] = true
-		} else if !p.GeminiDefault && p.State != "unstable" && (p.ContextLimit > 0 || p.VerifiedTokens > 0) {
+		} else if p.State != "unstable" && (p.ContextLimit > 0 || p.VerifiedTokens > 0 || p.ReliableTokens > 0) {
 			key := capabilityRoute{model: p.Model, protocol: p.Protocol}
 			snapshot.alternatives[key] = append(snapshot.alternatives[key], p)
 		}
@@ -164,7 +183,7 @@ func refreshCapabilityPolicies() {
 			continue
 		}
 		if settings.ProbesEnabled && (!settings.GeminiOnly || p.GeminiChannel) && min(settings.ChannelDailyTokens, settings.DailyTokens) > 0 && p.AutoProbe &&
-			p.InitialProbeMode == "health_check" && p.NeedsInitialProbe() && !p.Locked && p.RunningUntil <= now &&
+			p.InitialProbeMode == "health_check" && p.NeedsHealthProbe(now) && !p.Locked && p.RunningUntil <= now &&
 			now-p.LastProbeAt >= int64(settings.CooldownHours)*3600 {
 			targets := snapshot.health[p.ChannelID]
 			if targets == nil {

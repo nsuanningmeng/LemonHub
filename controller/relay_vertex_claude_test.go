@@ -28,6 +28,7 @@ import (
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 )
 
 const vertexClaudeBody = `{"model":"gpt-4o","max_tokens":16,"system":"system text","messages":[{"role":"user","content":[{"type":"text","text":"hello"},{"type":"image","source":{"type":"base64","media_type":"image/png","data":"aGVsbG8="}}]},{"role":"assistant","content":[{"type":"tool_use","id":"call_1","name":"lookup","input":{"city":"Paris"}}]},{"role":"user","content":[{"type":"tool_result","tool_use_id":"call_1","content":"found"}]}],"tools":[{"name":"lookup","input_schema":{"type":"object","properties":{"city":{"type":"string"}}}}]}`
@@ -92,7 +93,10 @@ func TestVertexGeminiClaudeProductionRoundTrip(t *testing.T) {
 			assert.Contains(t, string(encoded), "inlineData")
 			assert.Contains(t, string(encoded), "functionResponse")
 			assert.Contains(t, string(encoded), "found")
-			assert.NotContains(t, string(encoded), `"id":"call_1"`, "Vertex compatibility strips unsupported functionResponse.id")
+			assert.Equal(t, "call_1", gjson.GetBytes(encoded, "contents.1.parts.0.functionCall.id").String())
+			result := gjson.GetBytes(encoded, "contents.2.parts.0.functionResponse")
+			require.Equal(t, "lookup", result.Get("name").String())
+			assert.False(t, result.Get("id").Exists(), "Vertex compatibility strips unsupported functionResponse.id")
 			if !stream {
 				var msg struct {
 					Type, Role, Model, StopReason string

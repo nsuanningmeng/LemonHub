@@ -41,9 +41,10 @@ func newSubscriptionSessionFixture(t *testing.T, preference string, total int64,
 		require.NoError(t, model.DB.Where("1 = 1").Delete(&model.SubscriptionPreConsumeRecord{}).Error)
 		require.NoError(t, model.DB.Where("1 = 1").Delete(&model.SubscriptionPlan{}).Error)
 	})
-	previousRedis, previousBatch := common.RedisEnabled, common.BatchUpdateEnabled
-	common.RedisEnabled, common.BatchUpdateEnabled = false, false
-	t.Cleanup(func() { common.RedisEnabled, common.BatchUpdateEnabled = previousRedis, previousBatch })
+	// TestMain already disables both. Async performance samples still read
+	// RedisEnabled after settlement, so avoid rewriting it during cleanup.
+	require.False(t, common.RedisEnabled)
+	require.False(t, common.BatchUpdateEnabled)
 	// Service TestMain installs the shared database directly. Initialize the
 	// model's dialect-specific quoted columns through its normal DB setup path.
 	t.Setenv("LOG_SQL_DSN", "")

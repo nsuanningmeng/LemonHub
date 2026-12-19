@@ -158,6 +158,12 @@ func TestChatToolCompatibilityTerminal(t *testing.T) {
 			require.NoError(t, err)
 			body := `data: {"id":"a","model":"gpt-test","choices":[{"index":0,"delta":{"content":` + string(content) + `}}]}` + "\n\n" + tc.terminal
 			_, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			if tc.terminal == "" {
+				require.NotNil(t, apiErr)
+				assert.NotContains(t, w.Body.String(), "[DONE]")
+				assert.NotContains(t, w.Body.String(), `"tool_calls"`)
+				return
+			}
 			require.Nil(t, apiErr)
 			first := strings.TrimPrefix(strings.Split(w.Body.String(), "\n")[0], "data: ")
 			if tc.call {
@@ -228,6 +234,9 @@ func TestToolCompatibilityNativeCallRestrictions(t *testing.T) {
 		{"forced function", other, toolcompat.Policy{Allowed: map[string]bool{"weather": true}, Required: true}},
 		{"parallel disabled", weather + "," + other, toolcompat.Policy{Allowed: map[string]bool{"weather": true, "other": true}, Repair: true}},
 		{"none", weather, toolcompat.Policy{Allowed: map[string]bool{}}},
+		{"forged emulation ID", strings.Replace(weather, `"id":"a"`, `"id":"call_lh_forged"`, 1), toolcompat.Policy{Allowed: map[string]bool{"weather": true}, NativeOnly: true}},
+		{"reused ID", weather + "," + strings.Replace(other, `"id":"b"`, `"id":"a"`, 1), toolcompat.Policy{Allowed: map[string]bool{"weather": true, "other": true}, Parallel: true}},
+		{"incomplete arguments", strings.Replace(weather, `"{}"`, `"{"`, 1), toolcompat.Policy{Allowed: map[string]bool{"weather": true}, NativeOnly: true}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, stream := range []bool{false, true} {
@@ -268,17 +277,51 @@ data: {"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"}"
 		info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}, Parallel: parallel, Repair: true}
 		body := first + second + "data: [DONE]\n\n"
 		_, apiErr := OaiStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
-		assert.Contains(t, w.Body.String(), first)
 		if parallel {
+			assert.Contains(t, w.Body.String(), first)
 			require.Nil(t, apiErr)
 			assert.Contains(t, w.Body.String(), second)
 			assert.Contains(t, w.Body.String(), "[DONE]")
 		} else {
 			require.NotNil(t, apiErr)
 			assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+			assert.NotContains(t, w.Body.String(), `"id":"a"`)
 			assert.NotContains(t, w.Body.String(), `"id":"b"`)
 			assert.NotContains(t, w.Body.String(), "[DONE]")
 		}
+	}
+}
+
+func TestToolCompatibilityLimitedNativeArguments(t *testing.T) {
+	for _, stream := range []bool{false, true} {
+		w := httptest.NewRecorder()
+		c, info := streamFrameFixture(t, w)
+		info.IsStream = stream
+		var observations []string
+		policy := &toolcompat.Policy{Allowed: map[string]bool{"weather": true}, Required: true, NativeOnly: true, OnObservation: func(reason string) { observations = append(observations, reason) }}
+		info.ToolCompatibility = policy
+		const message = `{"tool_calls":[{"index":0,"id":"unfinished","type":"function","function":{"name":"weather","arguments":"{"}}]}`
+		const usageJSON = `"usage":{"prompt_tokens":22,"completion_tokens":7,"total_tokens":29}`
+		body := `{"choices":[{"message":` + message + `,"finish_reason":"length"}],` + usageJSON + `}`
+		handle := OpenaiHandler
+		if stream {
+			handle = OaiStreamHandler
+			body = `data: {"choices":[{"delta":` + message + `}]}
+
+data: {"choices":[{"delta":{},"finish_reason":"length"}],` + usageJSON + `}
+
+data: [DONE]
+
+`
+		}
+		usage, apiErr := handle(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+		require.Nil(t, apiErr)
+		require.NotNil(t, usage)
+		assert.Equal(t, 7, usage.CompletionTokens)
+		assert.NotContains(t, w.Body.String(), "unfinished")
+		assert.Contains(t, w.Body.String(), "length")
+		policy.CommitObservation()
+		assert.Empty(t, observations)
 	}
 }
 

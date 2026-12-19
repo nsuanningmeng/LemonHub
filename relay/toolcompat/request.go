@@ -25,12 +25,15 @@ func toolPromptTooLarge() error {
 // across requests. The caller's choice and tool names must be resolved anew.
 type Policy struct {
 	// NativeOnly enforces the function choice without interpreting text as calls.
-	NativeOnly bool
-	Allowed    map[string]bool
-	Required   bool
-	Parallel   bool
-	Repair     bool
-	OnFailure  func()
+	NativeOnly    bool
+	Allowed       map[string]bool
+	Required      bool
+	Parallel      bool
+	Repair        bool
+	OnFailure     func()
+	OnObservation func(reason string)
+	validCall     bool
+	parameters    map[string]json.RawMessage
 	// Responses echoes instructions in its reply. Restore the original after emulation.
 	Prompt               bool
 	OriginalInstructions json.RawMessage
@@ -48,6 +51,14 @@ func NewPolicy(req *dto.GeneralOpenAIRequest) (*Policy, error) {
 	}
 	if mode == "none" {
 		return p, nil
+	}
+	p.parameters = make(map[string]json.RawMessage, len(req.Tools))
+	for _, tool := range req.Tools {
+		name := tool.Function.Name
+		if _, ok := p.parameters[name]; ok {
+			return nil, types.NewErrorWithStatusCode(errors.New("duplicate function declaration"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		p.parameters[name] = tool.Function.Parameters
 	}
 	// ResolveChatToolChoice has already checked the named subset against
 	// declared functions. Never expose the other definitions in the prompt.

@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -92,13 +93,28 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(streamErr)
 			return
 		}
-		if info.CapabilityProtocol != "" {
-			evidence.observe(&event)
-		}
-		if upstreamError := event.GetClaudeError(); upstreamError != nil && upstreamError.Type != "" {
+		if upstreamError := event.GetClaudeError(); upstreamError != nil && (upstreamError.Type != "" || upstreamError.Message != "") {
 			streamErr = types.WithClaudeError(*upstreamError, http.StatusBadGateway)
 			sr.Stop(streamErr)
 			return
+		}
+		if event.Type == "error" {
+			streamErr = info.MarkResponseFailure("stream_error", nil)
+			sr.Stop(streamErr)
+			return
+		}
+		evidence.observe(&event)
+		if evidence.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
+			streamErr = info.MarkResponseFailure("invalid_tool", nil)
+			sr.Stop(streamErr)
+			return
+		}
+		if event.Type == "message_stop" {
+			if reason := evidence.failure(); reason != "" {
+				streamErr = info.MarkResponseFailure(reason, nil)
+				sr.Stop(streamErr)
+				return
+			}
 		}
 		if event.Type == "message_start" && event.Message == nil {
 			streamErr = types.NewOpenAIError(errors.New("invalid Claude message_start event"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
@@ -155,7 +171,17 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(streamErr)
 		}
 	})
-	if streamErr == nil {
+	if streamErr == nil && c.Request.Context().Err() != nil && !info.StreamOutcome().UpstreamFailed {
+		info.MarkDownstreamCancelled()
+		if !evidence.visible && !evidence.tool && !evidence.thinking && claudeInfo.Usage.CompletionTokens == 0 {
+			info.MarkCancelledWithoutBillableOutput()
+		} else {
+			finalizeClaudeUsage(c, info, claudeInfo)
+		}
+		return claudeInfo.Usage, nil
+	}
+	if streamErr == nil && compatErr != nil {
+		evidence.interrupt(c, info, claudeInfo, "invalid_tool")
 		streamErr = compatErr
 	}
 	if info.CapabilityProtocol != "" && (streamErr != nil || !evidence.complete()) {
@@ -163,6 +189,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	}
 	if streamErr != nil {
 		original := streamErr
+		if helper.StreamDataWritten(c) {
+			evidence.interrupt(c, info, claudeInfo, "stream_error")
+		}
 		abort()
 		return nil, original
 	}
@@ -175,7 +204,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	}
 	if c.Request.Context().Err() != nil || !sawStart || !sawStop || abnormalEnd {
 		abort()
-		return nil, types.NewOpenAIError(errors.New("Claude stream ended before message_stop"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+		return nil, evidence.interrupt(c, info, claudeInfo, "abnormal_end")
 	}
 	HandleStreamFinalResponse(c, info, claudeInfo)
 	state.SetUsage(relayconvert.UsageFromClaudeUsage(claudeInfo.Usage))

@@ -429,6 +429,9 @@ func usageSemanticFromUsage(relayInfo *relaycommon.RelayInfo, usage *dto.Usage) 
 }
 
 func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.Usage, extraContent []string) {
+	if !beginResponseSettlement(ctx, relayInfo) {
+		return
+	}
 	if relayInfo.CapabilityInput != nil {
 		captureCapabilityUsage(ctx, relayInfo, usage)
 	}
@@ -488,13 +491,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 	if !summary.hasBillableUsage() && exemptionReason == "" {
 		extraContent = append(extraContent, "上游没有返回计费信息，无法扣费（可能是上游超时）")
 		logger.LogError(ctx, fmt.Sprintf("total tokens is 0, cannot consume quota, userId %d, channelId %d, tokenId %d, model %s， pre-consumed quota %d", relayInfo.UserId, relayInfo.ChannelId, relayInfo.TokenId, summary.ModelName, relayInfo.FinalPreConsumedQuota))
-	} else {
-		model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, summary.Quota)
-		model.UpdateChannelUsedQuota(relayInfo.ChannelId, summary.Quota)
 	}
 
-	if err := SettleBilling(ctx, relayInfo, summary.Quota); err != nil {
-		logger.LogError(ctx, "error settling billing: "+err.Error())
+	if !settleResponseQuota(ctx, relayInfo, summary.Quota, summary.hasBillableUsage() || exemptionReason != "") {
+		return
 	}
 
 	logModel := summary.ModelName
@@ -594,6 +594,10 @@ func PostTextConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, us
 		Group:            relayInfo.UsingGroup,
 		Other:            other,
 	})
+	if relayInfo.StreamOutcome().ResponseFailure != "" {
+		// The controller records the single failed performance sample.
+		return
+	}
 	sample := perfmetrics.BuildRelaySample(relayInfo, true, int64(summary.CompletionTokens), time.Now())
 	gopool.Go(func() {
 		perfmetrics.Record(sample)

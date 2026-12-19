@@ -19,6 +19,7 @@ type CapabilityProtocolEvent struct {
 	At               int64  `json:"at"` // Unix milliseconds
 	Unsupported      bool   `json:"unsupported,omitempty"`
 	Stream           bool   `json:"stream,omitempty"`
+	DurationMS       int    `json:"duration_ms,omitempty"`
 }
 
 func validCapabilityProtocol(name string) bool {
@@ -30,7 +31,7 @@ func validCapabilityProtocol(name string) bool {
 }
 
 func (e CapabilityProtocolEvent) valid(profileKey string) bool {
-	if e.At <= 0 || !validCapabilityProtocol(e.Ingress) || !validCapabilityProtocol(e.UpstreamProtocol) ||
+	if e.At <= 0 || e.DurationMS < 0 || e.DurationMS > 300000 || !validCapabilityProtocol(e.Ingress) || !validCapabilityProtocol(e.UpstreamProtocol) ||
 		(e.Source != "relay" && e.Source != "health_check" && e.Source != "probe") ||
 		(e.Stream && (e.Source == "probe" || e.Unsupported)) ||
 		(profileKey != "" && profileKey != e.KeyFingerprint) {
@@ -124,12 +125,12 @@ func readCapabilityProtocols(data string) []capabilityProtocolRecord {
 
 func (e CapabilityProtocolEvent) repeats(old CapabilityProtocolEvent, rejectedAt int64) bool {
 	return !e.Unsupported && !old.Unsupported && e.Source == old.Source && e.Ingress == old.Ingress &&
-		old.At > rejectedAt && e.At-old.At < (5*time.Minute).Milliseconds()
+		e.DurationMS <= max(45000, 2*old.DurationMS) && old.At > rejectedAt && e.At-old.At < (5*time.Minute).Milliseconds()
 }
 
 func (r *capabilityProtocolRecord) record(e CapabilityProtocolEvent, rejectedAt int64) bool {
 	if e.Stream {
-		if r.Unsupported || e.At <= max(r.RejectedAt, r.DirectAt) {
+		if e.At <= r.RejectedAt {
 			return false
 		}
 		if r.At == 0 || r.Stream {
@@ -161,16 +162,20 @@ func (r *capabilityProtocolRecord) record(e CapabilityProtocolEvent, rejectedAt 
 	} else if e.repeats(r.CapabilityProtocolEvent, rejectedAt) {
 		return false
 	}
+	// Short greetings and synthetic controls should not immediately
+	// discard the latency of a long completion on this exact route.
+	if !e.Unsupported && !r.Unsupported && e.Source != "relay" && e.At-r.At < 86400000 {
+		e.DurationMS = max(e.DurationMS, r.DurationMS*3/4)
+	}
 	r.CapabilityProtocolEvent = e
 	if e.Unsupported {
 		r.RejectedAt = e.At
 		r.DirectAt, r.DirectIngress, r.DirectSource = 0, "", ""
-		r.Streaming = nil
-	} else if e.Source != "probe" {
-		r.DirectAt, r.DirectIngress, r.DirectSource = e.At, e.Ingress, e.Source
 		if r.Streaming != nil && r.Streaming.At <= e.At {
 			r.Streaming = nil
 		}
+	} else if e.Source != "probe" {
+		r.DirectAt, r.DirectIngress, r.DirectSource = e.At, e.Ingress, e.Source
 	}
 	return true
 }
@@ -268,6 +273,10 @@ func CapabilityProtocolCandidates(p model.ChannelCapability, peers []model.Chann
 			id := scope{row.KeyFingerprint, row.UpstreamProtocol}
 			best := merged[id]
 			if !row.Stream && row.supersedes(best.CapabilityProtocolEvent) {
+				if !row.Unsupported && !best.Unsupported && row.At-best.At < 86400000 {
+					// The authorizing health check may still be waiting to flush.
+					row.DurationMS = max(row.DurationMS, best.DurationMS)
+				}
 				best.CapabilityProtocolEvent = row.CapabilityProtocolEvent
 			}
 			stream := row.Streaming
@@ -305,4 +314,29 @@ func CapabilityProtocolCandidates(p model.ChannelCapability, peers []model.Chann
 			cmp.Compare(a.UpstreamProtocol, b.UpstreamProtocol), cmp.Compare(a.KeyFingerprint, b.KeyFingerprint))
 	})
 	return candidates
+}
+
+// RecordedHealthIngresses keeps recent ingress evidence for each transport
+// mode. A successful conversion only establishes its client-facing ingress.
+func RecordedHealthIngresses(p model.ChannelCapability, now time.Time) [2]CapabilityProtocolEvent {
+	var best [2]CapabilityProtocolEvent
+	cutoff := now.Add(-30 * 24 * time.Hour).UnixMilli()
+	for _, r := range readCapabilityProtocols(p.ProtocolData) {
+		if r.KeyFingerprint != "" {
+			continue
+		}
+		if !r.Unsupported && r.DirectAt > max(r.RejectedAt, cutoff, best[0].At) && r.DirectAt <= now.UnixMilli() {
+			e := r.CapabilityProtocolEvent
+			e.At, e.Source, e.Ingress = r.DirectAt, r.DirectSource, r.DirectIngress
+			best[0] = e
+		}
+		stream := r.Streaming
+		if r.Stream {
+			stream = &r.CapabilityProtocolEvent
+		}
+		if stream != nil && stream.At > max(r.RejectedAt, cutoff, best[1].At) && stream.At <= now.UnixMilli() {
+			best[1] = *stream
+		}
+	}
+	return best
 }

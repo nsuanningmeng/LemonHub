@@ -49,6 +49,25 @@ func (info *RelayInfo) NewObservedJSONBody(data []byte) (common.ReplayableBody, 
 	if info.ChannelMeta != nil && info.NativeToolFormat != "" {
 		chat, emulated := toolcompat.NativeFunctions(info.NativeToolFormat, data, info.IsStream)
 		if chat != nil && (info.NativeToolFormat == info.RelayFormat && len(info.ParamOverride) == 0 || supportsSourceToolCompatibility(info.Request)) {
+			// Gemini ANY with one allowed name represents both a forced
+			// function and a parallel-capable subset. Retain the source
+			// cardinality without changing the Gemini wire request.
+			if info.NativeToolFormat == types.RelayFormatGemini && len(chat.Tools) > 0 {
+				var single bool
+				switch source := info.Request.(type) {
+				case *dto.GeneralOpenAIRequest:
+					choice, _ := source.ToolChoice.(map[string]any)
+					single = choice["type"] == "function"
+				case *dto.OpenAIResponsesRequest:
+					single = gjson.GetBytes(source.ToolChoice, "type").Str == "function"
+				case *dto.ClaudeRequest:
+					choice, _ := source.ToolChoice.(map[string]any)
+					single = choice["type"] == "tool"
+				}
+				if single {
+					chat.ParallelTooCalls = common.GetPointer(false)
+				}
+			}
 			if !emulated && len(chat.Tools) == 0 {
 				emulated = info.hasEmulatedSourceResult()
 			}

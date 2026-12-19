@@ -158,7 +158,7 @@ func TestRelaySensitiveFilterKeepsMediaOpaqueAndHonorsSavedWholeWordPolicy(t *te
 				if tc.format == types.RelayFormatOpenAI {
 					_, _ = w.Write([]byte(`{"id":"chat","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"hello"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1,"total_tokens":2}}`))
 				} else {
-					_, _ = w.Write([]byte(`{"id":"resp","object":"response","status":"completed","output":[],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`))
+					_, _ = w.Write([]byte(`{"id":"resp","object":"response","status":"completed","output":[{"type":"message","role":"assistant","content":[{"type":"output_text","text":"hello"}]}],"usage":{"input_tokens":1,"output_tokens":1,"total_tokens":2}}`))
 				}
 			}))
 			t.Cleanup(upstream.Close)

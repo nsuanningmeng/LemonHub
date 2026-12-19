@@ -26,7 +26,7 @@ func TestGeminiChatStreamDedicatedFinishAndUsage(t *testing.T) {
 		wantTools                int
 	}{
 		{"length", `data: {"candidates":[{"content":{"parts":[{"text":"par"},{"text":"tial"}]},"finishReason":"MAX_TOKENS"}]}`, "length", 0},
-		{"end of stream", `data: {"candidates":[{"content":{"parts":[{"text":"partial"}]}}]}`, "stop", 0},
+		{"stop", `data: {"candidates":[{"content":{"parts":[{"text":"partial"}]},"finishReason":"STOP"}]}`, "stop", 0},
 		{"tools across frames", `data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"run","args":{"id":1}}}]}}]}
 
 data: {"candidates":[{"content":{"parts":[{"functionCall":{"name":"check","args":{"id":2}}}]},"finishReason":"STOP"}]}

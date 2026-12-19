@@ -3,7 +3,9 @@ package openai
 import (
 	"cmp"
 	"encoding/json"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -34,11 +36,18 @@ type responseTools struct {
 	refused   bool
 	sequence  int64
 	native    map[int]string
+	arguments map[int]*responseCallArguments
 	unnamed   int
 	ids       map[string]int
 	seen      map[string]bool
 	generated int
 	calls     []responseFunction
+}
+
+type responseCallArguments struct {
+	callID   string
+	deltas   strings.Builder
+	snapshot string
 }
 
 type responseToolEvent struct {
@@ -65,7 +74,7 @@ func newResponseTools(info *relaycommon.RelayInfo, resp *http.Response, stream b
 	}
 	return &responseTools{
 		policy: info.ToolCompatibility, index: -1, body: body,
-		native: make(map[int]string), ids: make(map[string]int), seen: make(map[string]bool),
+		native: make(map[int]string), arguments: make(map[int]*responseCallArguments), ids: make(map[string]int), seen: make(map[string]bool),
 		plain: info.ToolCompatibility.NativeOnly || len(info.ToolCompatibility.Allowed) == 0 && !info.ToolCompatibility.Required,
 	}
 }
@@ -209,11 +218,11 @@ func (t *responseTools) decodeEvent(data string, event *dto.ResponsesStreamRespo
 	return nil
 }
 
-func (t *responseTools) embeddedError(data string) {
+func (t *responseTools) embeddedError(data string) bool {
 	if gjson.Get(data, "response.error").Type != gjson.Null {
 		data = gjson.Get(data, "response").Raw
 	}
-	t.policy.EmbeddedError(common.StringToByteSlice(data))
+	return t.policy.EmbeddedError(common.StringToByteSlice(data))
 }
 
 // Restore only an echoed instructions field. Preserve the remaining upstream
@@ -273,7 +282,7 @@ func (t *responseTools) nativeCall(index *int, id, name string, done bool) error
 		name = prev
 	}
 	if prev != "" && name != prev || done && strings.TrimSpace(name) == "" {
-		return errToolResponseInvalid
+		return t.policy.InvalidCall()
 	}
 	if !exists && name == "" {
 		t.unnamed++
@@ -287,6 +296,66 @@ func (t *responseTools) nativeCall(index *int, id, name string, done bool) error
 		return nil
 	}
 	return t.policy.CheckNative(name, len(t.native))
+}
+
+// Responses repeats the same function in streamed argument fragments, an
+// item and the final snapshot. Never release conflicting versions of a call.
+// Keep fragments within the existing per-response and per-call budgets.
+func (t *responseTools) observeCall(index *int, id, callID, name, delta, snapshot string, done bool) error {
+	if index == nil && id == "" {
+		id = callID
+	}
+	if err := t.nativeCall(index, id, name, done); err != nil {
+		return err
+	}
+	i := 0
+	if index != nil {
+		i = *index
+	}
+	if id != "" {
+		i = t.ids[id]
+	}
+	args := t.arguments[i]
+	if args == nil {
+		args = &responseCallArguments{}
+		t.arguments[i] = args
+	}
+	if callID != "" {
+		if strings.TrimSpace(callID) == "" || len(callID) > 512 || strings.HasPrefix(callID, toolcompat.EmulatedCallIDPrefix) || args.callID != "" && args.callID != callID {
+			return t.policy.InvalidCall()
+		}
+		args.callID = callID
+	}
+	if len(delta) > toolcompat.MaxCallBytes-args.deltas.Len() || len(snapshot) > toolcompat.MaxCallBytes {
+		return toolcompat.ErrResponseTooLarge
+	}
+	if delta != "" {
+		if args.snapshot != "" {
+			return t.policy.InvalidCall()
+		}
+		args.deltas.WriteString(delta)
+	}
+	if snapshot != "" {
+		if args.snapshot != "" && args.snapshot != snapshot || args.deltas.Len() > 0 && args.deltas.String() != snapshot {
+			return t.policy.InvalidCall()
+		}
+		args.snapshot = snapshot
+	}
+	return nil
+}
+
+func (t *responseTools) validateCalls() error {
+	seen := make(map[string]bool, len(t.arguments))
+	for index, call := range t.arguments {
+		if call.callID == "" || seen[call.callID] {
+			return t.policy.InvalidCall()
+		}
+		seen[call.callID] = true
+		if err := t.policy.CheckArguments(t.native[index], cmp.Or(call.snapshot, call.deltas.String())); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (t *responseTools) identify(index *int, id string) {
@@ -339,6 +408,49 @@ func (t *responseTools) observeSnapshot(text string) {
 	t.snapshot = text
 }
 
+// A length or safety terminal may interrupt function arguments. Discard
+// unfinished calls and validate only completed items in the final snapshot.
+// Missing fragments under these conditions are not a tool failure signal.
+func (t *responseTools) dropTruncatedCalls(resp *dto.OpenAIResponsesResponse, data, prefix string) (string, error) {
+	if resp == nil || resp.IncompleteDetails == nil || resp.IncompleteDetails.Reason != "max_output_tokens" && resp.IncompleteDetails.Reason != "content_filter" {
+		return data, nil
+	}
+	if len(t.native) > 0 {
+		t.held = nil
+		clear(t.native)
+		clear(t.arguments)
+		clear(t.ids)
+		t.unnamed = 0
+	}
+	kept := resp.Output[:0]
+	for _, item := range resp.Output {
+		if item.Type == dto.BuildInCallFunctionCall && item.Status != "completed" {
+			if item.Name != "" {
+				if err := t.policy.CheckNative(item.Name, 1); err != nil {
+					return "", err
+				}
+			}
+			continue
+		}
+		kept = append(kept, item)
+	}
+	if len(kept) == len(resp.Output) {
+		return data, nil
+	}
+	resp.Output = kept
+	if data == "" {
+		return "", nil
+	}
+	output := make([]string, 0, len(kept))
+	gjson.Get(data, prefix+"output").ForEach(func(_, item gjson.Result) bool {
+		if item.Get("type").Str != dto.BuildInCallFunctionCall || item.Get("status").Str == "completed" {
+			output = append(output, item.Raw)
+		}
+		return true
+	})
+	return sjson.SetRaw(data, prefix+"output", "["+strings.Join(output, ",")+"]")
+}
+
 // A partial snapshot can contain finished calls even when the model ran out
 // of tokens later. Check those independently of eligibility for text parsing.
 func (t *responseTools) checkNativeSnapshot(resp *dto.OpenAIResponsesResponse, terminal bool) error {
@@ -348,13 +460,16 @@ func (t *responseTools) checkNativeSnapshot(resp *dto.OpenAIResponsesResponse, t
 			if item.Type != dto.BuildInCallFunctionCall {
 				continue
 			}
-			if err := t.nativeCall(&i, cmp.Or(item.ID, item.CallId), item.Name, terminal); err != nil {
+			if err := t.observeCall(&i, item.ID, item.CallId, item.Name, "", item.ArgumentsString(), terminal); err != nil {
 				return err
 			}
 		}
 	}
 	if terminal && t.unnamed > 0 {
 		return errToolResponseInvalid
+	}
+	if terminal && len(t.native) > 0 {
+		return t.validateCalls()
 	}
 	return nil
 }
@@ -368,11 +483,22 @@ func (t *responseTools) complete(resp *dto.OpenAIResponsesResponse, stream bool)
 	if err := t.checkNativeSnapshot(resp, true); err != nil {
 		return err
 	}
-	if len(t.native) > 0 || resp.IncompleteDetails != nil || resp.Error != nil {
+	if resp.IncompleteDetails != nil || resp.Error != nil {
 		return nil
 	}
 	status := strings.ToLower(strings.TrimSpace(gjson.ParseBytes(resp.Status).Str))
-	if status != "completed" && (status != "" || !stream) {
+	if status != "completed" && status != "" {
+		return nil
+	}
+	if !stream && status == "" {
+		if len(t.native) == 0 && t.policy.Required {
+			_, err := t.policy.ResolveText("")
+			return err
+		}
+		return nil
+	}
+	if len(t.native) > 0 {
+		t.policy.ValidCall()
 		return nil
 	}
 	messages := 0
@@ -396,7 +522,15 @@ func (t *responseTools) complete(resp *dto.OpenAIResponsesResponse, stream bool)
 	text := cmp.Or(t.snapshot, t.text.String())
 	if t.plain || messages == 0 && (len(resp.Output) != 0 || t.index > 0) || t.alias != "" && t.alias != text {
 		if t.policy.Required {
-			_, err := t.policy.ResolveText("")
+			if t.policy.NativeOnly && messages == 1 && len(resp.Output) > 0 {
+				item := resp.Output[len(resp.Output)-1]
+				if item.Type == "message" && len(item.Content) == 1 {
+					text = item.Content[0].Text
+				}
+			} else if !t.policy.NativeOnly {
+				text = ""
+			}
+			_, err := t.policy.ResolveText(text)
 			return err
 		}
 		return nil
@@ -512,7 +646,7 @@ func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error
 			t.observeMessage(item, event.OutputIndex, done)
 			return true, nil
 		case dto.BuildInCallFunctionCall:
-			return false, t.nativeCall(event.OutputIndex, cmp.Or(item.ID, item.CallId), item.Name, done)
+			return false, t.observeCall(event.OutputIndex, item.ID, item.CallId, item.Name, "", item.ArgumentsString(), done)
 		case "reasoning":
 		default:
 			t.plain = true
@@ -529,7 +663,7 @@ func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error
 		}
 		return true, nil
 	case "response.output_text.delta":
-		if t.policy.NativeOnly {
+		if t.policy.NativeOnly && !t.policy.Required {
 			return true, nil
 		}
 		t.identify(event.OutputIndex, event.ItemID)
@@ -554,7 +688,11 @@ func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error
 	case "response.refusal.delta", "response.refusal.done":
 		t.plain, t.refused = true, true
 	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
-		return false, t.nativeCall(event.OutputIndex, event.ItemID, event.Name, false)
+		var snapshot string
+		if event.Arguments != nil {
+			snapshot = *event.Arguments
+		}
+		return false, t.observeCall(event.OutputIndex, event.ItemID, "", event.Name, event.Delta, snapshot, false)
 	case "response.output_text.annotation.added":
 		t.plain = true
 	}
@@ -562,6 +700,13 @@ func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error
 }
 
 func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal, failed bool) ([]responseToolEvent, error) {
+	if completed || otherTerminal {
+		var err error
+		frame.data, err = t.dropTruncatedCalls(frame.event.Response, frame.data, "response.")
+		if err != nil {
+			return nil, err
+		}
+	}
 	data, err := t.publicData(frame.data, "response.")
 	if err != nil {
 		return nil, err
@@ -570,7 +715,7 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 	if resp := frame.event.Response; t.policy.Prompt && resp != nil && len(resp.Instructions) > 0 {
 		resp.Instructions = t.policy.OriginalInstructions
 	}
-	hadUnnamed := t.unnamed > 0
+	heldCalls := len(t.native) > 0
 	if completed {
 		if err := t.complete(frame.event.Response, true); err != nil {
 			return nil, err
@@ -585,7 +730,7 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 		}
 		// Keep the original upstream failure and usage, without exposing
 		// unvalidated calls from a failed snapshot or pending name fragments.
-		if hadUnnamed {
+		if heldCalls {
 			t.held = nil
 		}
 		if resp := frame.event.Response; resp != nil && len(resp.Output) > 0 {
@@ -604,7 +749,7 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 			t.plain = true
 		}
 		pendingText := !t.refused && len(t.native) == 0 && (message && !t.plain || t.policy.Required && (message || len(t.held) > 0))
-		if t.unnamed > 0 || pendingText {
+		if len(t.native) > 0 || pendingText {
 			// Raw event metadata and repeated done snapshots have a separate
 			// budget from the 1 MiB of candidate text.
 			if len(t.held) >= 16384 || len(data) > (8<<20)-t.heldBytes {
@@ -614,6 +759,9 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 			t.held = append(t.held, frame)
 			return nil, nil
 		}
+	}
+	if failed && (heldCalls || t.policy.Required) {
+		t.held = nil
 	}
 	t.sequence++
 	if seq := gjson.Get(data, "sequence_number"); seq.Type == gjson.Number && seq.Int() >= 0 && seq.Int() < 1<<53 {
@@ -632,4 +780,41 @@ func (t *responseTools) countConverted(info *relaycommon.RelayInfo) {
 	for _, call := range t.calls {
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, call.Name)
 	}
+}
+
+// The Responses-to-Gemini route goes through a stateless Chat converter.
+// Feed it a single complete terminal snapshot instead of per-delta calls.
+func (t *responseTools) geminiEvents(frames []responseToolEvent) []responseToolEvent {
+	if t == nil || len(frames) == 0 || len(t.native) == 0 && len(t.calls) == 0 {
+		return frames
+	}
+	terminal := frames[len(frames)-1]
+	response := terminal.event.Response
+	if response == nil {
+		return frames
+	}
+	kept := frames[:0]
+	for _, frame := range frames[:len(frames)-1] {
+		if frame.event.Item != nil && frame.event.Item.Type == dto.BuildInCallFunctionCall || frame.event.Type == "response.function_call_arguments.delta" || frame.event.Type == "response.function_call_arguments.done" {
+			continue
+		}
+		kept = append(kept, frame)
+	}
+	if len(t.native) > 0 {
+		output := response.Output[:0]
+		for _, item := range response.Output {
+			if item.Type != dto.BuildInCallFunctionCall {
+				output = append(output, item)
+			}
+		}
+		for _, index := range slices.Sorted(maps.Keys(t.native)) {
+			call := t.arguments[index]
+			output = append(output, dto.ResponsesOutput{
+				Type: dto.BuildInCallFunctionCall, CallId: call.callID, Name: t.native[index],
+				Arguments: json.RawMessage(cmp.Or(call.snapshot, call.deltas.String())), Status: "completed",
+			})
+		}
+		response.Output = output
+	}
+	return append(kept, terminal)
 }

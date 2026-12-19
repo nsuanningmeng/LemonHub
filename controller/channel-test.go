@@ -142,6 +142,34 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 		}
 	}
 
+	if strings.TrimSpace(endpointType) == "" && probeIdentity == nil && !channel.ChannelInfo.IsMultiKey {
+		if snapshot := capabilityRuntime.snapshot.Load(); snapshot != nil {
+			event := snapshot.healthRoutes[capabilityHealthRoute{channel.Id, testModel, isStream}]
+			if event.At > 0 {
+				owner := snapshot.protocolOwners[capabilityRoute{channel: channel.Id, model: testModel}]
+				if owner != nil && owner.RouteHash == service.CapabilityRouteHash(channel, testModel) {
+					// Health checks call the adaptor directly and skip the relay's
+					// Chat/Claude-to-Responses conversion. Use the proven wire here.
+					ingress := event.Ingress
+					if event.UpstreamProtocol == "responses" && (ingress == "chat" || ingress == "claude") &&
+						!channel.GetSetting().PassThroughBodyEnabled && !model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
+						service.ShouldChatCompletionsUseResponsesGlobal(channel.Id, channel.Type, testModel) {
+						ingress = "responses"
+					}
+					switch ingress {
+					case "chat":
+						endpointType = string(constant.EndpointTypeOpenAI)
+					case "responses":
+						endpointType = string(constant.EndpointTypeOpenAIResponse)
+					case "claude":
+						endpointType = string(constant.EndpointTypeAnthropic)
+					case "gemini":
+						endpointType = string(constant.EndpointTypeGemini)
+					}
+				}
+			}
+		}
+	}
 	endpointType = normalizeChannelTestEndpoint(channel, endpointType)
 
 	requestPath := "/v1/chat/completions"
@@ -167,11 +195,6 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 		// VolcEngine 图像生成模型
 		if channel.Type == constant.ChannelTypeVolcEngine && strings.Contains(testModel, "seedream") {
 			requestPath = "/v1/images/generations"
-		}
-
-		// responses-only models
-		if strings.Contains(strings.ToLower(testModel), "codex") {
-			requestPath = "/v1/responses"
 		}
 
 	}
@@ -468,7 +491,7 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 	// The channel snapshot already contains the next opportunity. Ordinary
 	// checks bypass body inspection, strategy lookups and probe admission.
 	if info.ChannelSetting.ToolCallCompatibilityEnabled && probeIdentity == nil && ctx.Value(capabilityHealthPermission{}) != false &&
-		channel.Status == common.ChannelStatusEnabled && channel.NextToolCheckAt <= time.Now().Unix() &&
+		channel.Status == common.ChannelStatusEnabled && channel.ResponseTime < 8000 && channel.NextToolCheckAt <= time.Now().Unix() &&
 		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
 		!service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
@@ -813,9 +836,10 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 		case constant.EndpointTypeOpenAIResponse:
 			// 返回 OpenAIResponsesRequest
 			return &dto.OpenAIResponsesRequest{
-				Model:  model,
-				Input:  json.RawMessage(`[{"role":"user","content":"hi"}]`),
-				Stream: lo.ToPtr(isStream),
+				Model:           model,
+				Input:           testResponsesInput,
+				MaxOutputTokens: lo.ToPtr(uint(256)),
+				Stream:          lo.ToPtr(isStream),
 			}
 		case constant.EndpointTypeOpenAIResponseCompact:
 			// 返回 OpenAIResponsesCompactionRequest
@@ -844,30 +868,14 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 					},
 				},
 				GenerationConfig: dto.GeminiChatGenerationConfig{
-					MaxOutputTokens: lo.ToPtr(uint(3000)),
+					MaxOutputTokens: lo.ToPtr(uint(256)),
 				},
 			}
-		case constant.EndpointTypeOpenAI:
-			req := &dto.GeneralOpenAIRequest{
-				Model:  model,
-				Stream: lo.ToPtr(isStream),
-				Messages: []dto.Message{
-					{
-						Role:    "user",
-						Content: "hi",
-					},
-				},
-				MaxTokens: lo.ToPtr(uint(16)),
-			}
-			if isStream {
-				req.StreamOptions = &dto.StreamOptions{IncludeUsage: true}
-			}
-			return req
 		}
 	}
 
 	// 自动检测逻辑（保持原有行为）
-	if strings.Contains(strings.ToLower(model), "rerank") {
+	if endpointType == "" && strings.Contains(strings.ToLower(model), "rerank") {
 		return &dto.RerankRequest{
 			Model:     model,
 			Query:     "What is Deep Learning?",
@@ -877,22 +885,13 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 	}
 
 	// 先判断是否为 Embedding 模型
-	if strings.Contains(strings.ToLower(model), "embedding") ||
+	if endpointType == "" && (strings.Contains(strings.ToLower(model), "embedding") ||
 		strings.HasPrefix(model, "m3e") ||
-		strings.Contains(model, "bge-") {
+		strings.Contains(model, "bge-")) {
 		// 返回 EmbeddingRequest
 		return &dto.EmbeddingRequest{
 			Model: model,
 			Input: []any{"hello world"},
-		}
-	}
-
-	// Responses-only models (e.g. codex series)
-	if strings.Contains(strings.ToLower(model), "codex") {
-		return &dto.OpenAIResponsesRequest{
-			Model:  model,
-			Input:  json.RawMessage(`[{"role":"user","content":"hi"}]`),
-			Stream: lo.ToPtr(isStream),
 		}
 	}
 
@@ -913,12 +912,8 @@ func buildTestRequest(model string, endpointType string, channel *model.Channel,
 
 	if dto.IsOpenAIReasoningOModel(model) {
 		testRequest.MaxCompletionTokens = lo.ToPtr(uint(16))
-	} else if strings.Contains(model, "thinking") {
-		if !strings.Contains(model, "claude") {
-			testRequest.MaxTokens = lo.ToPtr(uint(50))
-		}
-	} else if strings.Contains(model, "gemini") {
-		testRequest.MaxTokens = lo.ToPtr(uint(3000))
+	} else if channel != nil && channel.Type == constant.ChannelTypeGemini {
+		testRequest.MaxTokens = lo.ToPtr(uint(256))
 	} else {
 		testRequest.MaxTokens = lo.ToPtr(uint(16))
 	}

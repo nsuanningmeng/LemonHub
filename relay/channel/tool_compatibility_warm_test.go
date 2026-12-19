@@ -35,7 +35,7 @@ func TestToolCompatibilityWarmRoutingWithoutProbeCapacity(t *testing.T) {
 	previous := model.DB
 	model.DB = db
 	t.Cleanup(func() { model.DB = previous; assert.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	setupToolProbeBudget(t)
 	var queries atomic.Int32
 	require.NoError(t, db.Callback().Query().Before("gorm:query").Register("test:tool_strategy_reads", func(*gorm.DB) {
 		queries.Add(1)
