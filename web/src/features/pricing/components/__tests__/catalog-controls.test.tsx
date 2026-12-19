@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
@@ -269,40 +269,46 @@ const props: PricingToolbarProps = {
   onClearFilters: () => undefined,
 }
 
-test('vendor shortcuts hide providers without models and reflect the current selection', async () => {
+test('vendor shortcuts keep every provider with models in order even when a later one is selected', async () => {
   const user = userEvent.setup()
   const onVendorChange = vi.fn()
+  const names = [
+    'DeepSeek',
+    'Anthropic',
+    'MiniMax',
+    'Openai',
+    'OpenAI',
+    'Google',
+  ]
+  const vendors = names.map((name, index) => ({ id: index + 1, name }))
   render(
     <PricingToolbar
       {...props}
-      vendorFilter='Vendor A'
+      vendorFilter='Google'
       onVendorChange={onVendorChange}
-      vendors={[
-        { id: 1, name: 'Vendor A' },
-        { id: 2, name: 'Vendor B' },
-      ]}
-      models={[
-        {
-          id: 1,
-          model_name: 'abc',
-          vendor_name: 'Vendor A',
-          quota_type: 0,
-          model_ratio: 1,
-          completion_ratio: 1,
-          enable_groups: ['default'],
-        },
-      ]}
+      vendors={[...vendors, { id: 7, name: 'No models' }]}
+      models={vendors.map(({ id, name }) => ({
+        ...model,
+        id,
+        model_name: `model-${id}`,
+        vendor_name: name,
+      }))}
     />
   )
-  expect(screen.getByRole('button', { name: 'Vendor A' })).toHaveAttribute(
+  const shortcuts = within(screen.getByRole('group', { name: 'Vendor' }))
+  const buttons = shortcuts.getAllByRole('button')
+  expect(buttons).toHaveLength(names.length + 1)
+  names.forEach((name, index) => {
+    expect(buttons[index + 1]).toHaveAccessibleName(name)
+  })
+  expect(shortcuts.getByRole('button', { name: 'Google' })).toHaveAttribute(
     'aria-pressed',
     'true'
   )
-  expect(
-    screen.queryByRole('button', { name: 'Vendor B' })
-  ).not.toBeInTheDocument()
-  await user.click(screen.getByRole('button', { name: 'All Vendors' }))
-  expect(onVendorChange).toHaveBeenCalledWith('all')
+  await user.click(shortcuts.getByRole('button', { name: 'OpenAI' }))
+  expect(onVendorChange).toHaveBeenLastCalledWith('OpenAI')
+  await user.click(shortcuts.getByRole('button', { name: 'All Vendors' }))
+  expect(onVendorChange).toHaveBeenLastCalledWith('all')
 })
 
 test('the layout switch is named and toggles independently of token pricing', async () => {

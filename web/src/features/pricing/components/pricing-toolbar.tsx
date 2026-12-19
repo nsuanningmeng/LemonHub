@@ -206,7 +206,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
                 type='button'
                 variant='outline'
                 aria-label={t('Filter')}
-                className='bg-card h-10 gap-2 rounded-full px-4'
+                className='bg-card ms-auto h-10 gap-2 rounded-full px-4'
               />
             }
           >

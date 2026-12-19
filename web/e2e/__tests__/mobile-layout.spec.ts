@@ -234,6 +234,57 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
+test('all vendor names stay readable and selectable on a narrow model catalog', async ({
+  page,
+}) => {
+  const vendors = [
+    { id: 1, name: 'DeepSeek', icon: 'DeepSeek.Color' },
+    { id: 2, name: 'Anthropic' },
+    { id: 3, name: 'MiniMax' },
+    { id: 4, name: 'OpenAI', icon: 'OpenAI' },
+    { id: 5, name: 'Google' },
+    { id: 6, name: 'ProviderWithAnUnusuallyLongUnbrokenName' },
+  ]
+  await page.route('**/api/pricing', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        vendors,
+        data: vendors.map(({ id }) => ({
+          vendor_id: id,
+          model_name: `model-${id}`,
+          quota_type: 0,
+          model_ratio: 1,
+          completion_ratio: 2,
+          enable_groups: ['default'],
+        })),
+        group_ratio: { default: 1 },
+        usable_group: { default: 'default' },
+      },
+    })
+  )
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.goto('/pricing')
+  const group = page.getByRole('group', { name: 'Vendor', exact: true })
+  await expect(group.getByRole('button')).toHaveCount(vendors.length + 1)
+  for (const { name } of vendors) {
+    const label = group
+      .getByText(name, { exact: true })
+      .filter({ visible: true })
+    await expect(label).toBeVisible()
+    expect(await label.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+      true
+    )
+  }
+  await group.getByRole('button', { name: vendors[5].name }).click()
+  await expect(page.getByRole('article')).toHaveCount(1)
+  await expect(page.getByRole('article', { name: 'model-6' })).toBeVisible()
+  await expect(group.getByRole('button')).toHaveCount(vendors.length + 1)
+  expect(
+    await page.evaluate(() => document.documentElement.scrollWidth)
+  ).toBeLessThanOrEqual(320)
+})
+
 for (const viewport of [
   { width: 320, height: 568 },
   { width: 390, height: 664 },
