@@ -21,10 +21,37 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 		return usage
 	}
 
-	promptTokens := metadata.PromptTokenCount + metadata.ToolUsePromptTokenCount
-	if promptTokens <= 0 && fallbackPromptTokens > 0 {
-		promptTokens = fallbackPromptTokens
+	// Gemini normally reports thoughts separately. Compatible providers may
+	// include them in candidates. Only remove a provable overlap, before we
+	// construct either the client usage or the private settlement snapshot.
+	// An estimated prompt or a requested limit cannot establish an overlap.
+	if metadata.ThoughtsTokenCount > 0 && metadata.CandidatesTokenCount >= metadata.ThoughtsTokenCount &&
+		metadata.PromptTokenCount > 0 && metadata.ToolUsePromptTokenCount >= 0 && metadata.TotalTokenCount > metadata.PromptTokenCount &&
+		metadata.TotalTokenCount-metadata.PromptTokenCount-metadata.ToolUsePromptTokenCount == metadata.CandidatesTokenCount {
+		normalized := *metadata
+		normalized.CandidatesTokenCount -= metadata.ThoughtsTokenCount
+		metadata = &normalized
 	}
+	// Tool-use prompt tokens are additional input. They cannot replace
+	// the original request's prompt when that counter is missing.
+	if metadata.PromptTokenCount == 0 && metadata.CandidatesTokenCount == 0 && metadata.ThoughtsTokenCount == 0 &&
+		metadata.ToolUsePromptTokenCount >= 0 && metadata.TotalTokenCount > metadata.ToolUsePromptTokenCount {
+		// A total alone cannot establish the output size. If the input
+		// estimate is missing or exceeds the available total, leave the
+		// split to the adapter that has observed the actual response.
+		available := metadata.TotalTokenCount - metadata.ToolUsePromptTokenCount
+		if fallbackPromptTokens <= 0 || fallbackPromptTokens > available {
+			fallbackPromptTokens = available
+		}
+		fallbackPromptTokens = max(fallbackPromptTokens, min(available, metadata.CachedContentTokenCount))
+	}
+	estimatedPrompt := metadata.PromptTokenCount == 0 && fallbackPromptTokens > 0
+	if estimatedPrompt {
+		estimated := *metadata
+		estimated.PromptTokenCount = fallbackPromptTokens
+		metadata = &estimated
+	}
+	promptTokens := metadata.PromptTokenCount + metadata.ToolUsePromptTokenCount
 
 	usage := &dto.Usage{
 		PromptTokens:     promptTokens,
@@ -34,6 +61,11 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 	}
 	if usage.BillingUsage == nil {
 		usage.BillingUsage = dto.NewGeminiChatBillingUsage(metadata)
+		// A total-only report must use the same input estimate at settlement.
+		// Otherwise total minus zero would charge the entire prompt as output.
+		if estimatedPrompt && usage.BillingUsage != nil {
+			usage.BillingUsage.Estimated = true
+		}
 	}
 	usage.CompletionTokenDetails.ReasoningTokens = metadata.ThoughtsTokenCount
 	usage.PromptTokensDetails.CachedTokens = metadata.CachedContentTokenCount
