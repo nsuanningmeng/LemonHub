@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/riskgate"
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -409,10 +410,14 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	if err != nil {
 		return nil, err
 	}
-	adaptTools := info.ToolChatRequest != nil && supportsChatToolCompatibility(info, req.Header, headerOverride)
+	adaptTools := (info.ToolChatRequest != nil || info.IsChannelTest && info.NativeToolFormat != "") && supportsToolCompatibility(info, req.Header, headerOverride)
 	applyHeaderOverrideToRequest(req, headerOverride)
 	if adaptTools {
-		return doChatToolRequest(a, c, info, req)
+		resp, err := doToolRequest(a, c, info, req)
+		if err == nil && info.NativeToolFormat != "" && info.ToolCompatibility != nil && resp.StatusCode == http.StatusOK {
+			toolcompat.LimitResponse(resp, info.IsStream || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream"))
+		}
+		return resp, err
 	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {

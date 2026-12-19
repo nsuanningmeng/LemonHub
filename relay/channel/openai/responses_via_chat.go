@@ -11,6 +11,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -27,7 +28,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	tools := newChatTools(info, resp, false)
 	body, err := io.ReadAll(resp.Body)
 	if errors.Is(err, errToolResponseTooLarge) {
-		return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
+		return nil, toolcompat.ResponseError(err)
 	}
 	if err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
@@ -35,7 +36,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	if tools != nil {
 		if err := tools.frame(string(body), "message"); err != nil {
-			return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
+			return nil, toolcompat.ResponseError(err)
 		}
 	}
 	var chatResp dto.OpenAITextResponse
@@ -55,7 +56,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
 	if _, err := tools.response(&chatResp, body); err != nil {
-		return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
+		return nil, toolcompat.ResponseError(err)
 	}
 	chatResp.Model = info.PublicResponseModelName(chatResp.Model)
 
@@ -169,7 +170,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, tools.hasStreamOutput, func(data string, sr *helper.StreamResult) {
 		fail := func(err error) {
-			streamErr = toolResponseError(err, types.ErrorCodeBadResponse)
+			streamErr = toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse)
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 			sr.Stop(streamErr)
 		}
@@ -248,8 +249,8 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			sr.Stop(streamErr)
 		}
 	})
-	if tools != nil && tools.body.overflow.Load() {
-		streamErr = toolResponseError(errToolResponseTooLarge, types.ErrorCodeBadResponse)
+	if tools != nil && tools.body.Overflowed() {
+		streamErr = toolcompat.ResponseErrorWithCode(errToolResponseTooLarge, types.ErrorCodeBadResponse)
 		info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 	}
 	allChoicesFinished := len(choiceFinished) != 0
@@ -267,7 +268,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	if validChatTerminal && streamErr == nil && !info.StreamOutcome().UpstreamFailed {
 		if tail, err := tools.tail(true); err != nil {
-			streamErr = toolResponseError(err, types.ErrorCodeBadResponse)
+			streamErr = toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse)
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 		} else if tail == nil || sendChunk(tail) {
 			info.MarkUpstreamCompleted()

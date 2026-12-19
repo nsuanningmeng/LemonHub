@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -25,15 +26,29 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	// read response body
 	var responsesResponse dto.OpenAIResponsesResponse
+	tools := newResponseTools(info, resp, false)
 	responseBody, err := io.ReadAll(resp.Body)
+	if errors.Is(err, toolcompat.ErrResponseTooLarge) {
+		return nil, toolcompat.ResponseError(err)
+	}
 	if err != nil {
 		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
 			return nil, types.NewErrorWithStatusCode(requestErr, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
+	var data string
+	if tools != nil {
+		data = string(responseBody)
+		if err := tools.validate(data, false); err != nil {
+			return nil, toolcompat.ResponseError(err)
+		}
+	}
 	err = common.Unmarshal(responseBody, &responsesResponse)
 	if err != nil {
+		if tools != nil {
+			return nil, toolcompat.ResponseError(errToolResponseInvalid)
+		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	var responseStatus string
@@ -41,8 +56,30 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	if strings.EqualFold(strings.TrimSpace(responseStatus), "failed") {
 		common.SetContextKey(c, constant.ContextKeyResponseFailed, true)
 	}
+	if tools != nil && responsesResponse.Error != nil {
+		tools.policy.EmbeddedError(responseBody)
+		if apiErr := ClassifyOpenAIEmbeddedError(responsesResponse.Error); apiErr != nil {
+			return nil, apiErr
+		}
+	}
 	if oaiError := responsesResponse.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
+	}
+	// Account for the actual upstream text even when it becomes a call.
+	accumulator := responsesUsageAccumulator{info: info}
+	accumulator.observeResponse(&responsesResponse)
+	if tools != nil {
+		if err := tools.complete(&responsesResponse, false); err != nil {
+			return nil, toolcompat.ResponseError(err)
+		}
+		data, err = tools.publicData(data, "")
+		if err == nil && len(tools.calls) > 0 {
+			data, err = tools.replaceOutput(data, "")
+		}
+		if err != nil {
+			return nil, toolcompat.ResponseError(err)
+		}
+		responseBody = common.StringToByteSlice(data)
 	}
 	responsesResponse.Model = info.PublicResponseModelName(responsesResponse.Model)
 	responseBody, err = info.RewriteModelForPublicResponse(responseBody, "model")
@@ -53,9 +90,6 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	// 写入新的 response body
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
-	// compute usage
-	accumulator := responsesUsageAccumulator{info: info}
-	accumulator.observeResponse(&responsesResponse)
 	info.ObserveResponsesHostedWebTools(responseBody)
 	// Count actual tool invocations from Output (not tool declarations).
 	for _, output := range responsesResponse.Output {
@@ -99,11 +133,23 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	responseID := helper.GetResponseID(c)
 	responseModel := info.PublicResponseModelName(info.UpstreamModelName)
 	var responseCreated int64
+	tools := newResponseTools(info, resp, true)
+	var compatErr *types.NewAPIError
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
+		failCompatibility := func(err error) {
+			compatErr = toolcompat.ResponseError(err)
+			info.MarkUpstreamFailureStatus(compatErr.StatusCode)
+			common.SetContextKey(c, constant.ContextKeyResponseFailed, true)
+			sr.Stop(compatErr)
+		}
 		var streamResponse dto.ResponsesStreamResponse
-		if err := common.UnmarshalJsonStr(data, &streamResponse); err != nil {
+		if err := tools.decodeEvent(data, &streamResponse); err != nil {
+			if tools != nil {
+				failCompatibility(err)
+				return
+			}
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 			sr.Error(fmt.Errorf("invalid upstream Responses stream event"))
 			sr.Stop(nil)
@@ -121,14 +167,26 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				responseCreated = int64(streamResponse.Response.CreatedAt)
 			}
 		}
-		if completed || otherTerminal || failed {
-			sourceTerminal = true
-		}
 		if c.Request.Context().Err() != nil && !completed && !otherTerminal && !failed {
 			info.MarkDownstreamCancelled()
 			return
 		}
 		accumulator.observe(&streamResponse)
+		frames := []responseToolEvent{{event: streamResponse, data: data}}
+		if tools != nil {
+			if failed {
+				tools.embeddedError(data)
+			}
+			var err error
+			frames, err = tools.events(frames[0], completed, otherTerminal, failed)
+			if err != nil {
+				failCompatibility(err)
+				return
+			}
+		}
+		if completed || otherTerminal || failed {
+			sourceTerminal = true
+		}
 		if failed {
 			apiErr := responsesStreamUpstreamError(data)
 			info.MarkUpstreamFailureStatus(apiErr.StatusCode)
@@ -137,9 +195,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			imageCounter.Reset()
 			imageCounter.Commit(info)
 			imageCommitted = true
-			if overrideText, ok := service.ErrorOverrideForChannelError(info.ChannelSetting, data); ok {
-				logger.LogError(c, "responses stream error event (masked for user): "+common.LocalLogPreview(data))
-				data = maskResponsesErrorEvent(data, overrideText)
+			terminal := &frames[len(frames)-1]
+			if overrideText, ok := service.ErrorOverrideForChannelError(info.ChannelSetting, terminal.data); ok {
+				logger.LogError(c, "responses stream error event (masked for user): "+common.LocalLogPreview(terminal.data))
+				terminal.data = maskResponsesErrorEvent(terminal.data, overrideText)
 			}
 		} else if completed {
 			info.MarkUpstreamCompleted()
@@ -147,77 +206,97 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			info.MarkOtherUpstreamTerminal()
 			sr.Stop(nil)
 		}
-		publicData, err := info.RewriteModelForPublicResponse(common.StringToByteSlice(data), "model", "response.model")
-		if err != nil {
-			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
-			sr.Error(err)
-			sr.Stop(nil)
-			return
-		}
-		data = string(publicData)
-		info.ObserveResponsesHostedWebTools(publicData)
-		switch streamResponse.Type {
-		case "response.completed", "response.done":
-			if streamResponse.Response != nil {
-				if !imageCommitted {
-					if relaycommon.IsNonBillableResponsesStatus(streamResponse.Response.Status) {
-						imageCounter.Reset()
-						imageCounter.Commit(info)
-						imageCommitted = true
-					} else {
-						for i := range streamResponse.Response.Output {
-							idx := i
-							imageCounter.Observe(&streamResponse.Response.Output[i], &idx)
-						}
-						imageCounter.Commit(info)
-						imageCommitted = true
-					}
-				}
-			} else if !imageCommitted {
-				imageCounter.Commit(info)
-				imageCommitted = true
+		for i, frame := range frames {
+			streamResponse := frame.event
+			publicData, err := info.RewriteModelForPublicResponse(common.StringToByteSlice(frame.data), "model", "response.model")
+			if err != nil {
+				info.MarkUpstreamFailureStatus(http.StatusBadGateway)
+				sr.Error(err)
+				sr.Stop(nil)
+				return
 			}
-		case "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
-			if !imageCommitted {
-				imageCounter.Reset()
-				imageCounter.Commit(info)
-				imageCommitted = true
+			if tools != nil && failed && i == len(frames)-1 {
+				// A failed snapshot may have had unsafe calls removed. Bill
+				// completed hosted tools using the original output indexes.
+				info.ObserveResponsesHostedWebTools(common.StringToByteSlice(data))
+			} else {
+				info.ObserveResponsesHostedWebTools(publicData)
 			}
-		case dto.ResponsesOutputTypeItemDone:
-			if streamResponse.Item != nil {
-				switch streamResponse.Item.Type {
-				case dto.BuildInCallWebSearchCall:
-					if info.WebSearchBillingKey == "" && info.WebFetchBillingKey == "" {
-						info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
-					}
-				case dto.BuildInCallFileSearchCall:
-					info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
-				case dto.BuildInCallFunctionCall:
-					info.CountBillableToolCall(dto.BuildInCallFunctionCall, streamResponse.Item.Name)
-				case dto.ResponsesOutputTypeImageGenerationCall:
+			switch streamResponse.Type {
+			case "response.completed", "response.done":
+				if streamResponse.Response != nil {
 					if !imageCommitted {
-						imageCounter.Observe(streamResponse.Item, streamResponse.OutputIndex)
+						if relaycommon.IsNonBillableResponsesStatus(streamResponse.Response.Status) {
+							imageCounter.Reset()
+							imageCounter.Commit(info)
+							imageCommitted = true
+						} else {
+							for i := range streamResponse.Response.Output {
+								idx := i
+								imageCounter.Observe(&streamResponse.Response.Output[i], &idx)
+							}
+							imageCounter.Commit(info)
+							imageCommitted = true
+						}
+					}
+				} else if !imageCommitted {
+					imageCounter.Commit(info)
+					imageCommitted = true
+				}
+			case "response.failed", "response.incomplete", "response.cancelled", "response.canceled":
+				if !imageCommitted {
+					imageCounter.Reset()
+					imageCounter.Commit(info)
+					imageCommitted = true
+				}
+			case dto.ResponsesOutputTypeItemDone:
+				if streamResponse.Item != nil {
+					switch streamResponse.Item.Type {
+					case dto.BuildInCallWebSearchCall:
+						if info.WebSearchBillingKey == "" && info.WebFetchBillingKey == "" {
+							info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
+						}
+					case dto.BuildInCallFileSearchCall:
+						info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
+					case dto.BuildInCallFunctionCall:
+						info.CountBillableToolCall(dto.BuildInCallFunctionCall, streamResponse.Item.Name)
+					case dto.ResponsesOutputTypeImageGenerationCall:
+						if !imageCommitted {
+							imageCounter.Observe(streamResponse.Item, streamResponse.OutputIndex)
+						}
 					}
 				}
 			}
-		}
-		if err := helper.ResponseChunkData(c, streamResponse, data); err != nil {
-			sr.Stop(nil)
-			if c.Request.Context().Err() != nil {
-				info.MarkDownstreamCancelled()
-			}
-		} else {
-			if completed {
-				sr.Done()
-			}
-			if strings.HasPrefix(streamResponse.Type, "response.") {
-				forwardedSemantic = true
-			}
-			if c.Request.Context().Err() != nil {
-				info.MarkDownstreamCancelled()
+			if err := helper.ResponseChunkData(c, streamResponse, string(publicData)); err != nil {
+				sr.Stop(nil)
+				if c.Request.Context().Err() != nil {
+					info.MarkDownstreamCancelled()
+				}
+				return
+			} else {
+				if completed && i == len(frames)-1 {
+					sr.Done()
+				}
+				if strings.HasPrefix(streamResponse.Type, "response.") {
+					forwardedSemantic = true
+				}
+				if c.Request.Context().Err() != nil {
+					info.MarkDownstreamCancelled()
+				}
 			}
 		}
 	})
+	if tools != nil && info.StreamStatus != nil && errors.Is(info.StreamStatus.EndError, toolcompat.ErrResponseTooLarge) {
+		compatErr = toolcompat.ResponseError(toolcompat.ErrResponseTooLarge)
+		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
+	}
+	if tools != nil && compatErr == nil && !sourceTerminal && c.Request.Context().Err() == nil && (len(tools.held) > 0 || tools.policy.Required) {
+		compatErr = toolcompat.ResponseError(errToolResponseInvalid)
+		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
+	}
+	if compatErr != nil && !forwardedSemantic {
+		return nil, compatErr
+	}
 	if !sourceTerminal || (info.StreamStatus != nil && info.StreamStatus.EndReason != relaycommon.StreamEndReasonEOF && info.StreamStatus.EndReason != relaycommon.StreamEndReasonDone && info.StreamStatus.EndReason != relaycommon.StreamEndReasonScannerErr) {
 		observeResponsesStreamEnd(c, info)
 	}

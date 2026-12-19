@@ -6,6 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -40,4 +41,19 @@ func TestCapabilityPreparationIsolatesSyntheticTraffic(t *testing.T) {
 	assert.Nil(t, info.ToolChatRequest)
 	assert.Nil(t, info.CapabilityInput)
 	assert.Equal(t, before.ActiveDiskFiles, common.GetDiskCacheStats().ActiveDiskFiles, "release the replay cursor after reading exactly the stored size")
+
+	// A native probe has no Chat DTO, so its format marker alone could turn
+	// a paid capability sample into a scheduled tool check at dispatch.
+	payload = []byte(`{"contents":[{"role":"user","parts":[{"text":"sample"}]}]}`)
+	c, info = passthroughTestContext(t, payload, false, "http://unused.invalid", nil)
+	common.SetContextKey(c, constant.ContextKeyChannelType, constant.ChannelTypeGemini)
+	common.SetContextKey(c, constant.ContextKeyChannelSetting, dto.ChannelSettings{ToolCallCompatibilityEnabled: true})
+	var gemini dto.GeminiChatRequest
+	require.NoError(t, common.Unmarshal(payload, &gemini))
+	info.Request, info.RelayFormat = &gemini, types.RelayFormatGemini
+	prepared, err = PrepareCapabilityRequest(c, info)
+	require.NoError(t, err)
+	assert.Equal(t, "sample", gjson.GetBytes(prepared.Body, "contents.0.parts.0.text").Str)
+	assert.Empty(t, info.NativeToolFormat)
+	assert.Nil(t, info.ToolChatRequest)
 }

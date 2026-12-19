@@ -20,8 +20,8 @@ type ChannelSettings struct {
 	ErrorOverrideEnabled   bool   `json:"error_override_enabled,omitempty"`
 	ErrorOverrideMessage   string `json:"error_override_message,omitempty"`
 	AutoTestDisabled       bool   `json:"auto_test_disabled,omitempty"`
-	// Probe and remember function calling support for each upstream Chat model.
-	ToolCallCompatibilityEnabled bool `json:"tool_call_compatibility_enabled,omitempty"`
+	// Keep explicit false on round trips for channels that default to enabled.
+	ToolCallCompatibilityEnabled bool `json:"tool_call_compatibility_enabled"`
 	// HTTPProtocol controls outbound HTTP version negotiation for this channel.
 	// Accepted values: "", "auto" (default), "http1".
 	HTTPProtocol string `json:"http_protocol,omitempty"`

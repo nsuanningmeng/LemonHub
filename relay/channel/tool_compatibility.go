@@ -71,11 +71,11 @@ func toolCapacityError() *types.NewAPIError {
 		http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 }
 
-// Some providers use the Chat request DTO with a proprietary response format.
-// Only adapt channels that also use the OpenAI Chat response handlers.
-func supportsChatToolCompatibility(info *relaycommon.RelayInfo, defaults http.Header, resolved map[string]string) bool {
+// Some providers reuse standard request DTOs but have proprietary reply
+// formats. Only adapt routes whose native response handlers support tools.
+func supportsToolCompatibility(info *relaycommon.RelayInfo, defaults http.Header, resolved map[string]string) bool {
 	if !info.ChannelSetting.ToolCallCompatibilityEnabled || info.ChannelSetting.PassThroughBodyEnabled ||
-		info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode != relayconstant.RelayModeChatCompletions {
+		info.NativeToolFormat == "" && info.RelayFormat == types.RelayFormatOpenAI && info.RelayMode != relayconstant.RelayModeChatCompletions {
 		return false
 	}
 	// DashScope selects provider tools through a header outside the Chat body.
@@ -101,13 +101,31 @@ func supportsChatToolCompatibility(info *relaycommon.RelayInfo, defaults http.He
 			if _, configured := static[name]; configured {
 				continue
 			}
-			if name == "api-key" || name == "openai-organization" || name == "openai-project" {
+			if name == "api-key" || name == "x-goog-api-key" || name == "x-api-key" || name == "openai-organization" || name == "openai-project" {
 				return false
 			}
 			if original := defaults.Get(name); original != "" && original != value {
 				return false
 			}
 		}
+	}
+	if info.NativeToolFormat != "" {
+		if info.RelayMode == relayconstant.RelayModeResponsesCompact {
+			return false
+		}
+		switch info.ApiType {
+		case constant.APITypeAdvancedCustom, constant.APITypeNewAPI, constant.APITypeSub2API:
+			return true
+		case constant.APITypeAli, constant.APITypeDeepSeek, constant.APITypeMoonshot, constant.APITypeVolcEngine, constant.APITypeZhipuV4:
+			return info.NativeToolFormat == types.RelayFormatClaude || info.NativeToolFormat == types.RelayFormatOpenAIResponses
+		case constant.APITypeAnthropic, constant.APITypeMiniMax:
+			return info.NativeToolFormat == types.RelayFormatClaude
+		case constant.APITypeGemini, constant.APITypeVertexAi:
+			return info.NativeToolFormat == types.RelayFormatGemini
+		case constant.APITypeOpenAI, constant.APITypeOpenRouter, constant.APITypeCloudflare, constant.APITypeXai:
+			return info.NativeToolFormat == types.RelayFormatOpenAIResponses
+		}
+		return false
 	}
 	switch info.ApiType {
 	case constant.APITypeOpenAI, constant.APITypeOpenRouter, constant.APITypeXinference,
@@ -123,7 +141,7 @@ func supportsChatToolCompatibility(info *relaycommon.RelayInfo, defaults http.He
 
 // Channel checks and user traffic must agree on the final upstream identity.
 // Only the current model, selected key and stream mode can share evidence.
-func chatToolProbe(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request, chat *dto.GeneralOpenAIRequest) (toolProbe, string, error) {
+func upstreamToolProbe(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request, chat *dto.GeneralOpenAIRequest) (toolProbe, string, error) {
 	probeURL := *req.URL
 	var routeAuth *dto.AdvancedCustomRouteAuth
 	// A client's arbitrary query must neither leak into synthetic traffic
@@ -140,37 +158,49 @@ func chatToolProbe(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 			route, _ := config.MatchPathForModel(c.Request.URL.Path, info.OriginModelName)
 			routeAuth = route.Auth
 		}
-	case constant.ChannelTypeCustom:
+	case constant.ChannelTypeCustom, constant.ChannelTypeVertexAi:
 	default:
 		probeURL.RawQuery, probeURL.ForceQuery = "", false
+		if info.NativeToolFormat == types.RelayFormatGemini && info.IsStream {
+			probeURL.RawQuery = "alt=sse"
+		}
+		if info.NativeToolFormat == types.RelayFormatClaude && req.URL.Query().Get("beta") == "true" {
+			probeURL.RawQuery = "beta=true"
+		}
 	}
 	model := chat.Model
 	if model == "" {
 		model = info.UpstreamModelName
 	}
-	probe := toolProbe{adaptor: a, info: info, url: probeURL.String(), model: model, stream: chat.Stream != nil && *chat.Stream}
-	identity, err := common.Marshal([]any{info.ChannelId, info.ChannelType, info.ChannelCreateTime, probe.url, model, probe.stream, info.ApiKey, routeAuth,
-		info.HeadersOverride, info.ParamOverride, info.ChannelSetting.SystemPrompt, info.Organization})
+	probe := toolProbe{format: info.NativeToolFormat, adaptor: a, info: info, url: probeURL.String(), model: model, stream: chat.Stream != nil && *chat.Stream}
+	// Preserve existing Chat cache keys. A shared URL can serve multiple
+	// native protocols, each with its own capabilities.
+	identityFields := []any{info.ChannelId, info.ChannelType, info.ChannelCreateTime, probe.url, model, probe.stream, info.ApiKey, routeAuth,
+		info.HeadersOverride, info.ParamOverride, info.ChannelSetting.SystemPrompt, info.Organization}
+	if probe.format != "" {
+		identityFields = append(identityFields, probe.format)
+	}
+	identity, err := common.Marshal(identityFields)
 	if err != nil {
 		return toolProbe{}, "", err
 	}
 	return probe, fmt.Sprintf("%x", sha256.Sum256(identity)), nil
 }
 
-func doChatToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request) (*http.Response, error) {
-	// The converted Chat DTO is already available. Avoid reading a large,
-	// potentially disk-backed body again on native channels. If parameter
-	// overrides ran, base the decision on the final wire request instead.
-	chat := *info.ToolChatRequest
+func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *http.Request) (*http.Response, error) {
+	// For native protocols the contract was extracted after overrides.
+	// Chat reuses the converted DTO unless overrides changed the wire body.
+	original := info.ToolChatRequest
 	info.ToolChatRequest = nil
 	if req.GetBody == nil || req.ContentLength <= 0 {
 		return doRequest(c, req, info)
 	}
 	if info.IsChannelTest {
-		return doChannelToolCheck(a, c, info, req, &chat)
+		return doChannelToolCheck(a, c, info, req, original)
 	}
+	chat := *original
 	weight := min(max(req.ContentLength, 64<<10), toolWorkBytes)
-	if len(info.ParamOverride) != 0 {
+	if info.NativeToolFormat == "" && len(info.ParamOverride) != 0 {
 		reader, err := req.GetBody()
 		if err != nil {
 			return nil, err
@@ -190,7 +220,7 @@ func doChatToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, r
 			return doRequest(c, req, info)
 		}
 	}
-	if len(chat.Messages) == 0 || !relaycommon.ChatAllowsToolCompatibility(&chat) {
+	if info.NativeToolFormat == "" && (len(chat.Messages) == 0 || !relaycommon.ChatAllowsToolCompatibility(&chat)) {
 		return doRequest(c, req, info)
 	}
 	if info.ApiType == constant.APITypeMistral || info.ApiType == constant.APITypeZhipuV4 {
@@ -210,17 +240,23 @@ func doChatToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, r
 	// Keep response limits even on inconclusive probes and history-only
 	// turns. An unverified provider must still honor mandatory calls, but
 	// never interpret ordinary text as a call without a validated strategy.
-	info.ToolCompatibility = &toolcompat.Policy{Required: policy.Required}
-	if len(policy.Allowed) == 0 && (len(chat.Tools) > 0 || slices.ContainsFunc(chat.Messages, func(message dto.Message) bool {
+	native := &toolcompat.Policy{Required: policy.Required, NativeOnly: true}
+	if info.NativeToolFormat != "" && len(policy.Allowed) > 0 {
+		// Native protocols expose complete function names. Keep the allowlist
+		// even when the provider passed the probe or the result is unknown.
+		native.Allowed, native.Parallel = policy.Allowed, policy.Parallel
+	}
+	info.ToolCompatibility = native
+	if len(policy.Allowed) == 0 && (len(chat.Tools) > 0 || info.EmulatedToolHistory || slices.ContainsFunc(chat.Messages, func(message dto.Message) bool {
 		return message.Role == "tool" && strings.HasPrefix(message.ToolCallId, toolcompat.EmulatedCallIDPrefix)
 	})) {
 		// Explicitly disabled calls must also work on a cold text-only
 		// channel. Remove declarations and translate any previous results.
 		info.ToolCompatibility = policy
-		return doPromptChatRequest(c, info, req, &chat, policy, nil)
+		return doPromptToolRequest(c, info, req, &chat, policy, nil)
 	}
 
-	probe, key, err := chatToolProbe(a, c, info, req, &chat)
+	probe, key, err := upstreamToolProbe(a, c, info, req, &chat)
 	if err != nil {
 		return nil, err
 	}
@@ -293,14 +329,11 @@ func doChatToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, r
 			return nil, err
 		}
 		if resp.StatusCode == http.StatusOK {
-			policy.Repair = strategy == service.ToolRepair
-			if !policy.Repair {
-				// Never interpret examples in ordinary native model output as
-				// tool calls. Keep only the mandatory-choice failure signal.
-				policy.Allowed = nil
+			if strategy == service.ToolRepair {
+				policy.Repair = true
+				info.ToolCompatibility = policy
 			}
-			policy.OnFailure = sync.OnceFunc(func() { invalidate(strategy) })
-			info.ToolCompatibility = policy
+			info.ToolCompatibility.OnFailure = sync.OnceFunc(func() { invalidate(strategy) })
 			return resp, nil
 		}
 		if len(policy.Allowed) == 0 {
@@ -308,7 +341,7 @@ func doChatToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, r
 		}
 		// The provider explicitly rejected the tool request before any
 		// generation. Verify a different strategy before one safe replay.
-		rejection := chatToolRejection(resp)
+		rejection := upstreamToolRejection(resp)
 		if rejection == toolcompat.NoRejection {
 			return resp, nil
 		}
@@ -332,10 +365,10 @@ func doChatToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, r
 		policy.OnFailure = sync.OnceFunc(func() { invalidate(service.ToolPrompt) })
 		info.ToolCompatibility = policy
 	}
-	return doPromptChatRequest(c, info, req, &chat, policy, rejected)
+	return doPromptToolRequest(c, info, req, &chat, policy, rejected)
 }
 
-func doPromptChatRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.Request, chat *dto.GeneralOpenAIRequest, policy *toolcompat.Policy, rejected *http.Response) (*http.Response, error) {
+func doPromptToolRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.Request, chat *dto.GeneralOpenAIRequest, policy *toolcompat.Policy, rejected *http.Response) (*http.Response, error) {
 	weight := min(max(req.ContentLength, 64<<10), toolWorkBytes)
 	if !toolWork.TryAcquire(weight) {
 		if rejected != nil {
@@ -347,9 +380,7 @@ func doPromptChatRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.
 	if rejected != nil {
 		rejected.Body.Close()
 	}
-	if err := policy.ApplyPrompt(chat); err != nil {
-		return nil, err
-	}
+
 	// Keep extension fields and exact numeric values added by channel
 	// operations. Only replace messages and the incompatible tool options.
 	reader, err := req.GetBody()
@@ -366,16 +397,24 @@ func doPromptChatRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.
 	if err != nil {
 		return nil, err
 	}
-	fields := map[string]any{"messages": chat.Messages}
-	gjson.Parse(wire.String()).ForEach(func(key, value gjson.Result) bool {
-		switch key.Str {
-		case "messages", "tools", "tool_choice", "parallel_tool_calls":
-		default:
-			fields[key.Str] = json.RawMessage(common.StringToByteSlice(value.Raw))
+	var data []byte
+	if info.NativeToolFormat != "" {
+		data, err = policy.NativePrompt(info.NativeToolFormat, wire.String(), chat.Tools)
+	} else {
+		if err := policy.ApplyPrompt(chat); err != nil {
+			return nil, err
 		}
-		return true
-	})
-	data, err := common.Marshal(fields)
+		fields := map[string]any{"messages": chat.Messages}
+		gjson.Parse(wire.String()).ForEach(func(key, value gjson.Result) bool {
+			switch key.Str {
+			case "messages", "tools", "tool_choice", "parallel_tool_calls":
+			default:
+				fields[key.Str] = json.RawMessage(common.StringToByteSlice(value.Raw))
+			}
+			return true
+		})
+		data, err = common.Marshal(fields)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -398,7 +437,7 @@ func doPromptChatRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.
 
 // Release the upstream connection before probing again. Keep the provider
 // error available for the ordinary mapper if the strategy cannot be changed.
-func chatToolRejection(resp *http.Response) toolcompat.Rejection {
+func upstreamToolRejection(resp *http.Response) toolcompat.Rejection {
 	if resp.StatusCode != http.StatusBadRequest && resp.StatusCode != http.StatusUnprocessableEntity {
 		return toolcompat.NoRejection
 	}

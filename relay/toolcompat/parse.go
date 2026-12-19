@@ -19,7 +19,7 @@ const (
 // PossiblePrefix allows ordinary text to stream immediately. Bound the scan
 // for leading whitespace even when a model emits one space per chunk.
 func (p *Policy) PossiblePrefix(text string) bool {
-	if len(p.Allowed) == 0 || len(text) > MaxCallBytes {
+	if p.NativeOnly || len(p.Allowed) == 0 || len(text) > MaxCallBytes {
 		return false
 	}
 	if len(text) >= 256 && strings.TrimLeft(text[:256], " \t\r\n") == "" {

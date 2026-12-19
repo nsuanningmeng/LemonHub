@@ -80,7 +80,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			c.Set("relay_stream_error_emitted", true)
 		}
 	}
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	compatErr := scanClaudeStream(c, resp, info, claudeInfo, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)
 			return
@@ -151,6 +151,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(streamErr)
 		}
 	})
+	if streamErr == nil {
+		streamErr = compatErr
+	}
 	if streamErr != nil {
 		original := streamErr
 		abort()

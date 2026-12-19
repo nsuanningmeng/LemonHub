@@ -1,14 +1,11 @@
 package openai
 
 import (
-	"bytes"
 	"errors"
-	"io"
 	"net/http"
 	"slices"
 	"strconv"
 	"strings"
-	"sync/atomic"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -22,66 +19,20 @@ import (
 const (
 	// A single response or frame and the fallback token transcript each
 	// have the same cap. SSE has extra room for per-token JSON framing.
-	maxChatToolBytes       = 16 << 20
-	maxChatToolStreamBytes = 64 << 20
-	maxChatToolChoices     = 128
+	maxChatToolBytes   = toolcompat.MaxResponseBytes
+	maxChatToolChoices = 128
 )
 
 var (
-	errToolResponseTooLarge = errors.New("upstream tool response exceeds compatibility limits")
+	errToolResponseTooLarge = toolcompat.ErrResponseTooLarge
 	errToolResponseInvalid  = errors.New("invalid upstream tool response")
 )
-
-// Retrying an oversized reply can repeat expensive generation on every
-// available channel. Other upstream failures keep their usual retry policy.
-func toolResponseError(err error, code types.ErrorCode) *types.NewAPIError {
-	if errors.Is(err, errToolResponseTooLarge) {
-		return types.NewOpenAIError(err, code, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
-	}
-	return types.NewOpenAIError(err, code, http.StatusBadGateway)
-}
-
-// Limit the wire read itself, including oversized SSE lines and comments
-// that a frame callback would not see. An overflow must never look like EOF.
-type toolResponseBody struct {
-	io.ReadCloser
-	remaining int
-	stream    bool
-	lineBytes int
-	overflow  atomic.Bool
-}
-
-func (b *toolResponseBody) Read(p []byte) (int, error) {
-	n, err := b.ReadCloser.Read(p[:min(len(p), b.remaining+1)])
-	if n > b.remaining {
-		b.overflow.Store(true)
-		return 0, errToolResponseTooLarge
-	}
-	if b.stream {
-		// The shared scanner permits much larger lines. Stop oversized
-		// frames (including ignored comments) before allocating those buffers.
-		for part := p[:n]; len(part) > 0; {
-			line, rest, newline := bytes.Cut(part, []byte{'\n'})
-			b.lineBytes += len(line)
-			if b.lineBytes > maxChatToolBytes+len("data: \r") {
-				b.overflow.Store(true)
-				return 0, errToolResponseTooLarge
-			}
-			if newline {
-				b.lineBytes = 0
-			}
-			part = rest
-		}
-	}
-	b.remaining -= n
-	return n, err
-}
 
 // Tool compatibility is scoped to this response and each Chat choice. Never
 // promote a fragment of a normal answer, reasoning, or a filtered completion.
 type chatTools struct {
 	policy      *toolcompat.Policy
-	body        *toolResponseBody
+	body        *toolcompat.ResponseBody
 	choices     map[int]*toolChoice
 	raw         []string
 	buffered    int
@@ -111,12 +62,7 @@ func newChatTools(info *relaycommon.RelayInfo, resp *http.Response, stream bool)
 	if info.ChannelMeta == nil || info.ToolCompatibility == nil {
 		return nil
 	}
-	limit := maxChatToolBytes
-	if stream {
-		limit = maxChatToolStreamBytes
-	}
-	body := &toolResponseBody{ReadCloser: resp.Body, remaining: limit, stream: stream}
-	resp.Body = body
+	body := toolcompat.LimitResponse(resp, stream)
 	return &chatTools{
 		policy:      info.ToolCompatibility,
 		body:        body,
@@ -130,7 +76,7 @@ func newChatTools(info *relaycommon.RelayInfo, resp *http.Response, stream bool)
 // with the handler running in a different goroutine.
 func (t *chatTools) hasStreamOutput(data string) bool {
 	if t != nil {
-		if len(data) > maxChatToolBytes || t.body.overflow.Load() {
+		if len(data) > maxChatToolBytes || t.body.Overflowed() {
 			return false
 		}
 		choices, ok := chatField(gjson.Parse(data), "choices")
@@ -163,7 +109,7 @@ func (t *chatTools) frame(data string, field string) error {
 	if t == nil {
 		return nil
 	}
-	if len(data) > maxChatToolBytes || t.body.overflow.Load() {
+	if len(data) > maxChatToolBytes || t.body.Overflowed() {
 		return errToolResponseTooLarge
 	}
 	t.raw = nil
@@ -305,7 +251,7 @@ func (t *chatTools) checkNativeCall(name string, count int) error {
 		t.invalidated = true
 		t.policy.OnFailure()
 	}
-	return errors.New("upstream returned a function call outside the requested tool choice")
+	return toolcompat.ErrToolChoiceViolation
 }
 
 func (t *chatTools) response(resp *dto.OpenAITextResponse, body []byte) ([]byte, error) {

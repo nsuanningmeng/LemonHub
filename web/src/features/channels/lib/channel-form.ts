@@ -415,6 +415,13 @@ export const channelFormSchema = z
 
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
 
+export function resolveToolCallCompatibility(
+  channelType: number,
+  enabled?: unknown
+): boolean {
+  return typeof enabled === 'boolean' ? enabled : channelType === 24 // Gemini
+}
+
 // ============================================================================
 // Default Form Values
 // ============================================================================
@@ -450,7 +457,8 @@ export const CHANNEL_FORM_DEFAULT_VALUES: ChannelFormValues = {
   // Channel extra settings
   force_format: false,
   thinking_to_content: false,
-  tool_call_compatibility_enabled: false,
+  // Until the user changes the switch, follow the selected channel type.
+  tool_call_compatibility_enabled: undefined,
   proxy: '',
   http_protocol: HTTP_PROTOCOL_AUTO,
   http2_connection_shards: 1,
@@ -497,7 +505,7 @@ export function transformChannelToFormDefaults(
   let extraSettings = {
     force_format: false,
     thinking_to_content: false,
-    tool_call_compatibility_enabled: false,
+    tool_call_compatibility_enabled: resolveToolCallCompatibility(channel.type),
     proxy: '',
     http_protocol: HTTP_PROTOCOL_AUTO as 'auto' | 'http1',
     http2_connection_shards: 1,
@@ -519,8 +527,10 @@ export function transformChannelToFormDefaults(
       extraSettings = {
         force_format: parsed.force_format || false,
         thinking_to_content: parsed.thinking_to_content || false,
-        tool_call_compatibility_enabled:
-          parsed.tool_call_compatibility_enabled === true,
+        tool_call_compatibility_enabled: resolveToolCallCompatibility(
+          channel.type,
+          parsed.tool_call_compatibility_enabled
+        ),
         proxy: parsed.proxy || '',
         http_protocol: protocol,
         http2_connection_shards: protocol === HTTP_PROTOCOL_HTTP1 ? 1 : shards,
@@ -660,8 +670,10 @@ export function buildSettingJSON(formData: ChannelFormValues): string {
   const settingObj: Record<string, unknown> = {
     force_format: formData.force_format || false,
     thinking_to_content: formData.thinking_to_content || false,
-    tool_call_compatibility_enabled:
-      formData.tool_call_compatibility_enabled === true,
+    tool_call_compatibility_enabled: resolveToolCallCompatibility(
+      formData.type,
+      formData.tool_call_compatibility_enabled
+    ),
     pass_through_body_enabled: formData.pass_through_body_enabled || false,
     system_prompt: formData.system_prompt || '',
     system_prompt_override: formData.system_prompt_override || false,

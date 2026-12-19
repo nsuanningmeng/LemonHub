@@ -5,9 +5,52 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestResponsesHistoryThroughGeminiConversion(t *testing.T) {
+	for _, tc := range []struct {
+		name, callID, output string
+		emulated             bool
+	}{
+		{"emulated call", "call_lh_lookup", "sunny", true},
+		{"native call with ID in output", "call_lookup", "call_lh_lookup", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			input, err := common.Marshal([]map[string]string{
+				{"type": "function_call", "call_id": tc.callID, "name": "lookup", "arguments": "{}"},
+				{"type": "function_call_output", "call_id": tc.callID, "output": tc.output},
+			})
+			require.NoError(t, err)
+			source := &dto.OpenAIResponsesRequest{Model: "gemini-test", Input: input}
+			info := &RelayInfo{
+				Request: source, RelayFormat: types.RelayFormatOpenAIResponses,
+				OriginModelName: source.Model,
+				ChannelMeta: &ChannelMeta{
+					UpstreamModelName: source.Model,
+					ChannelSetting:    dto.ChannelSettings{ToolCallCompatibilityEnabled: true},
+				},
+			}
+			converted, err := relayconvert.ConvertRequest(t.Context(), info, types.RelayFormatGemini, source)
+			require.NoError(t, err)
+			AppendRequestConversionFromRequest(info, converted.Value)
+			wire, err := common.Marshal(converted.Value)
+			require.NoError(t, err)
+			body, closer, err := info.NewObservedJSONBody(wire)
+			require.NoError(t, err)
+			defer closer.Close()
+			require.NotNil(t, info.ToolChatRequest)
+			assert.Equal(t, tc.emulated, info.EmulatedToolHistory)
+			got, err := io.ReadAll(body)
+			require.NoError(t, err)
+			assert.Equal(t, wire, got)
+		})
+	}
+}
 
 func TestNewOutboundJSONBody_GetBodyReplaysFullBody(t *testing.T) {
 	t.Parallel()

@@ -15,8 +15,8 @@ const (
 
 	// Require the rejected capability and the rejection to be adjacent.
 	// "Temperature is unsupported when using tools" describes temperature.
-	toolOption = `(?:tool[ _-]choice|parallel[ _-]tool[ _-]calls)`
-	toolField  = `(?:` + toolOption + `|tool[ _-](?:calls?|calling|use)|function[ _-]calling|tools?)`
+	toolOption = `(?:tool[ _-]choice|parallel[ _-]tool[ _-]calls|tool[ _-]?config|function[ _-]?calling[ _-]?config|disable[ _-]parallel[ _-]tool[ _-]use)`
+	toolField  = `(?:` + toolOption + `|tool[ _-](?:calls?|calling|use)|function[ _-]calling|function[ _-]?declarations|tools?)`
 	rejection  = `(?:not (?:yet )?(?:support(?:ed)?|allowed|permitted)|unsupported|doesn't support|unknown parameter|unrecognized)`
 	separator  = `[\s:='"\x60()]+`
 	// A word boundary alone cannot distinguish 工具 from 工具名称.
@@ -25,7 +25,7 @@ const (
 )
 
 var (
-	toolFieldPath   = regexp.MustCompile(`(?:tools|tool_choice|parallel_tool_calls)(?:\[|\.\w)|\btool (?:names?|types?|parameters?|arguments?|descriptions?)\b`)
+	toolFieldPath   = regexp.MustCompile(`(?:tools|tool_choice|parallel_tool_calls|tool_?config|function_?calling_?config|function_?declarations)(?:\[|\.\w)|\btool (?:names?|types?|parameters?|arguments?|descriptions?)\b`)
 	toolOptionField = regexp.MustCompile(toolOption)
 	toolRejection   = regexp.MustCompile(
 		`\b` + toolField + separator + `(?:(?:is|are)` + separator + `)?` + rejection + `\b|` +
@@ -77,7 +77,7 @@ func ClassifyRejection(status int, body []byte) Rejection {
 		}
 		param = strings.ToLower(envelope.Get("param").Str)
 		switch param {
-		case "", "tools", "tool_choice", "parallel_tool_calls", "messages":
+		case "", "tools", "tool_choice", "parallel_tool_calls", "messages", "toolconfig", "tool_config", "functioncallingconfig", "function_calling_config", "disable_parallel_tool_use":
 		default:
 			return NoRejection
 		}
@@ -91,7 +91,7 @@ func ClassifyRejection(status int, body []byte) Rejection {
 	}
 	if code == "unsupported_parameter" || code == "unknown_parameter" {
 		switch param {
-		case "tool_choice", "parallel_tool_calls":
+		case "tool_choice", "parallel_tool_calls", "toolconfig", "tool_config", "functioncallingconfig", "function_calling_config", "disable_parallel_tool_use":
 			return RejectOptions
 		case "tools":
 			return RejectFunctions
@@ -101,7 +101,7 @@ func ClassifyRejection(status int, body []byte) Rejection {
 	if match == "" {
 		return NoRejection
 	}
-	if toolOptionField.MatchString(match) || param == "tool_choice" || param == "parallel_tool_calls" {
+	if toolOptionField.MatchString(match) || toolOptionField.MatchString(param) {
 		return RejectOptions
 	}
 	return RejectFunctions

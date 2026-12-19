@@ -22,6 +22,7 @@ import (
 	"github.com/QuantumNous/new-api/service/authz"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 	"gorm.io/gorm"
 )
 
@@ -74,6 +75,26 @@ type channelResponse struct {
 	BaseURLRedacted          bool `json:"base_url_redacted"`
 }
 
+// Keep provider extensions and the original spelling of unrelated settings.
+// Reserializing ChannelSettings here could also reintroduce a redacted proxy.
+func settingWithToolCompatibilityDefault(raw *string, enabled bool) *string {
+	source := "{}"
+	if raw != nil && strings.TrimSpace(*raw) != "" && strings.TrimSpace(*raw) != "null" {
+		var setting struct {
+			Enabled *bool `json:"tool_call_compatibility_enabled"`
+		}
+		if common.UnmarshalJsonStr(*raw, &setting) != nil || setting.Enabled != nil {
+			return raw
+		}
+		source = *raw
+	}
+	updated, err := sjson.Set(source, "tool_call_compatibility_enabled", enabled)
+	if err != nil {
+		return raw
+	}
+	return &updated
+}
+
 // Overrides may contain credentials at arbitrary header names or nested paths.
 // Hide entire configurations in the response without changing persisted values.
 func channelForResponse(channel *model.Channel, canViewSecrets bool) channelResponse {
@@ -97,6 +118,9 @@ func channelForResponse(channel *model.Channel, canViewSecrets bool) channelResp
 				response.BaseURLRedacted = true
 			}
 		}
+	}
+	if channel.Type == constant.ChannelTypeGemini {
+		response.Setting = settingWithToolCompatibilityDefault(response.Setting, true)
 	}
 	if response.ChannelInfo.IsMultiKey {
 		response.ChannelInfo.MultiKeyDisabledReason = nil
@@ -1060,7 +1084,18 @@ func UpdateChannel(c *gin.Context) {
 		common.ApiError(c, err)
 		return
 	}
-	if !riskAdminAllowed(c, authz.ChannelSecretView) {
+	canViewSecrets := riskAdminAllowed(c, authz.ChannelSecretView)
+	// A legacy Gemini channel can expose a virtual default alongside redacted
+	// fields. Treat an exact echo of that view as omitted, so a routine edit
+	// neither requires sensitive access nor writes stale settings.
+	if channel.Setting != nil && originChannel.Type == constant.ChannelTypeGemini &&
+		(channel.Type == 0 || channel.Type == originChannel.Type) &&
+		!riskAdminAllowed(c, authz.ChannelSensitiveWrite) &&
+		equalStringPtr(channel.Setting, channelForResponse(originChannel, canViewSecrets).Setting) {
+		channel.Setting = nil
+		delete(requestData, "setting")
+	}
+	if !canViewSecrets {
 		if _, provided := requestData["setting"]; provided && channel.Setting != nil {
 			original := ""
 			if originChannel.Setting != nil {
@@ -1083,6 +1118,14 @@ func UpdateChannel(c *gin.Context) {
 		}
 	}
 
+	originSettings := originChannel.GetSetting()
+	// Older clients replace the setting object without the new switch. An
+	// omitted field must not turn a deliberately disabled Gemini channel on.
+	if channel.Setting != nil && originChannel.Type == constant.ChannelTypeGemini &&
+		(channel.Type == 0 || channel.Type == originChannel.Type) && !originSettings.ToolCallCompatibilityEnabled {
+		channel.Setting = settingWithToolCompatibilityDefault(channel.Setting, false)
+	}
+
 	// 使用统一的校验函数
 	if err := validateChannel(&channel.Channel, false); err != nil {
 		c.JSON(http.StatusOK, gin.H{
@@ -1092,7 +1135,7 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	// Preserve existing ChannelInfo to ensure multi-key channels keep correct state even if the client does not send ChannelInfo in the request.
-	originProxy := originChannel.GetSetting().Proxy
+	originProxy := originSettings.Proxy
 	proxyChanged := false
 	if _, settingProvided := requestData["setting"]; settingProvided {
 		newProxy, _ := service.NormalizeProxyURL(channel.GetSetting().Proxy)
@@ -1246,7 +1289,6 @@ func UpdateChannel(c *gin.Context) {
 		"content_risk_enabled": channel.ContentRiskEnabled,
 		"content_risk_policy":  channel.ContentRiskPolicy,
 	})
-	canViewSecrets := riskAdminAllowed(c, authz.ChannelSecretView)
 	response := struct {
 		channelResponse
 		MultiKeyMode *string `json:"multi_key_mode"`

@@ -1,6 +1,7 @@
 package common
 
 import (
+	"encoding/json"
 	"slices"
 	"strings"
 
@@ -25,9 +26,14 @@ func AppendRequestConversionFromRequest(info *RelayInfo, req any) {
 		return
 	}
 	info.AppendRequestConversion(format)
-	// Only a converted Chat body is eligible. Passthrough requests bypass
-	// conversion, and a retry gets a new ChannelMeta.
-	if info.ChannelMeta == nil || !info.ChannelSetting.ToolCallCompatibilityEnabled {
+	// Passthrough requests bypass conversion, and a retry gets a new
+	// ChannelMeta. Only the final upstream protocol determines the probe.
+	if info.ChannelMeta == nil || info.IsChannelTest || !info.ChannelSetting.ToolCallCompatibilityEnabled {
+		return
+	}
+	switch format {
+	case types.RelayFormatClaude, types.RelayFormatGemini, types.RelayFormatOpenAIResponses:
+		info.NativeToolFormat = format
 		return
 	}
 	chat, ok := req.(*dto.GeneralOpenAIRequest)
@@ -91,15 +97,28 @@ func supportsSourceToolCompatibility(source dto.Request) bool {
 		if format := gjson.GetBytes(req.Text, "format"); format.Type != gjson.Null && format.Get("type").String() != "text" {
 			return false
 		}
-		for _, tool := range gjson.ParseBytes(req.Tools).Array() {
-			if tool.Get("type").String() != "function" {
-				return false
-			}
+		if gjson.ParseBytes(req.Prompt).Type != gjson.Null {
+			return false
 		}
+		valid := true
+		gjson.ParseBytes(req.Tools).ForEach(func(_, tool gjson.Result) bool {
+			valid = tool.Get("type").Str == "function"
+			return valid
+		})
+		return valid
 	case *dto.ClaudeRequest:
 		if gjson.ParseBytes(req.OutputFormat).Type != gjson.Null || gjson.GetBytes(req.OutputConfig, "format").Type != gjson.Null ||
-			len(gjson.ParseBytes(req.McpServers).Array()) > 0 {
+			gjson.GetBytes(req.McpServers, "0").Exists() {
 			return false
+		}
+		if tools, ok := req.Tools.(json.RawMessage); ok {
+			valid := true
+			gjson.ParseBytes(tools).ForEach(func(_, tool gjson.Result) bool {
+				kind := tool.Get("type")
+				valid = (kind.Type == gjson.Null || kind.Str == "custom") && !tool.Get("defer_loading").Bool() && !tool.Get("allowed_callers.0").Exists()
+				return valid
+			})
+			return valid
 		}
 		for _, raw := range req.GetTools() {
 			tool, ok := raw.(map[string]any)
@@ -117,13 +136,18 @@ func supportsSourceToolCompatibility(source dto.Request) bool {
 		}
 		// GetTools drops unrecognized built-ins, including ones declared
 		// alongside functionDeclarations in the same object.
-		for _, tool := range gjson.ParseBytes(req.Tools).Array() {
-			for field, value := range tool.Map() {
-				if field != "functionDeclarations" && value.Type != gjson.Null {
-					return false
-				}
-			}
+		if req.CachedContent != "" || req.ToolConfig != nil && req.ToolConfig.RetrievalConfig != nil {
+			return false
 		}
+		valid := true
+		gjson.ParseBytes(req.Tools).ForEach(func(_, tool gjson.Result) bool {
+			tool.ForEach(func(field, value gjson.Result) bool {
+				valid = field.Str == "functionDeclarations" || field.Str == "function_declarations" || value.Type == gjson.Null
+				return valid
+			})
+			return valid
+		})
+		return valid
 	}
 	return true
 }

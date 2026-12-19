@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
@@ -357,6 +358,66 @@ func TestChannelOverrideActualHTTPPermissions(t *testing.T) {
 		assert.Equal(t, false, data["header_override_configured"])
 		assert.Nil(t, data["param_override"])
 		assert.Nil(t, data["header_override"])
+	})
+	t.Run("Gemini default and opt-out survive old clients and secret redaction", func(t *testing.T) {
+		const legacy = `{"proxy":"http://gemini-secret@proxy.example:8080","extension":{"keep":1}}`
+		create, err := common.Marshal(map[string]any{"mode": "single", "channel": model.Channel{
+			Type: constant.ChannelTypeGemini, Name: "gemini-default", Models: "gemini-test", Group: "default",
+			Key: "gemini-key", Setting: common.GetPointer(legacy),
+		}})
+		require.NoError(t, err)
+		status, body, _ := request(t, http.MethodPost, "/api/channel/", "root", create)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, true, body["success"], body)
+		id := int(body["data"].(map[string]any)["id"].(float64))
+		status, body, raw := request(t, http.MethodGet, fmt.Sprintf("/api/channel/%d", id), "ordinary-admin", nil)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, true, body["success"])
+		assert.NotContains(t, string(raw), "gemini-secret")
+		item := body["data"].(map[string]any)
+		assert.Equal(t, true, item["proxy_configured"])
+		assert.JSONEq(t, `{"extension":{"keep":1},"tool_call_compatibility_enabled":true}`, item["setting"].(string))
+		channel, err := model.GetChannelById(id, true)
+		require.NoError(t, err)
+		require.NotNil(t, channel.Setting)
+		assert.Equal(t, legacy, *channel.Setting, "reading the default must not rewrite stored settings")
+		assert.True(t, channel.GetSetting().ToolCallCompatibilityEnabled)
+
+		// A client can echo the redacted settings when editing an unrelated
+		// field. The virtual default must not require secret-write permission.
+		rename, err := common.Marshal(map[string]any{"id": id, "name": "renamed", "setting": item["setting"]})
+		require.NoError(t, err)
+		status, body, raw = request(t, http.MethodPut, "/api/channel/", "ordinary-admin", rename)
+		require.Equal(t, http.StatusOK, status)
+		require.Equal(t, true, body["success"], body)
+		assert.NotContains(t, string(raw), "gemini-secret")
+		channel, err = model.GetChannelById(id, true)
+		require.NoError(t, err)
+		assert.Equal(t, "renamed", channel.Name)
+		require.NotNil(t, channel.Setting)
+		assert.Equal(t, legacy, *channel.Setting)
+
+		for _, tc := range []struct {
+			identity         string
+			setting          string
+			success, enabled bool
+		}{
+			{"ordinary-admin", `{"tool_call_compatibility_enabled":false}`, false, true},
+			{"write-only", `{"tool_call_compatibility_enabled":false}`, true, false},
+			{"write-only", `{"force_format":true}`, true, false},
+			{"write-only", `{"tool_call_compatibility_enabled":true}`, true, true},
+		} {
+			edit, err := common.Marshal(map[string]any{"id": id, "setting": tc.setting})
+			require.NoError(t, err)
+			status, body, raw := request(t, http.MethodPut, "/api/channel/", tc.identity, edit)
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, tc.success, body["success"], body)
+			assert.NotContains(t, string(raw), "gemini-secret")
+			channel, err := model.GetChannelById(id, true)
+			require.NoError(t, err)
+			assert.Equal(t, tc.enabled, channel.GetSetting().ToolCallCompatibilityEnabled)
+			assert.Equal(t, "http://gemini-secret@proxy.example:8080", channel.GetSetting().Proxy)
+		}
 	})
 	t.Run("complete-key-still-requires-root-and-security-proof", func(t *testing.T) {
 		for _, identity := range []string{"ordinary-admin", "write-only", "secret-view", "root"} {

@@ -354,8 +354,12 @@ func geminiResponseToolCall(item *dto.GeminiPart) *dto.ToolCallResponse {
 	if err != nil {
 		return nil
 	}
+	var id string
+	if len(item.FunctionCall.ID) == 0 || kitutil.Unmarshal(item.FunctionCall.ID, &id) != nil || strings.TrimSpace(id) == "" {
+		id = "call_" + kitutil.GetUUID()
+	}
 	return &dto.ToolCallResponse{
-		ID:   fmt.Sprintf("call_%s", kitutil.GetUUID()),
+		ID:   id,
 		Type: "function",
 		Function: dto.FunctionResponse{
 			Arguments: string(argsBytes),

@@ -1,0 +1,635 @@
+package openai
+
+import (
+	"cmp"
+	"encoding/json"
+	"net/http"
+	"strings"
+
+	"github.com/QuantumNous/new-api/common"
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/tidwall/gjson"
+	"github.com/tidwall/sjson"
+)
+
+// Responses repeats the same output in deltas, completed items and the
+// terminal snapshot. Only replace a single, consistent assistant message.
+// An item added event must stay with the text it describes until its type is
+// known. Releasing a normal answer also releases its original event metadata.
+type responseTools struct {
+	policy    *toolcompat.Policy
+	body      *toolcompat.ResponseBody
+	held      []responseToolEvent
+	heldBytes int
+	restored  int
+	text      strings.Builder
+	snapshot  string
+	snapped   bool
+	alias     string
+	index     int
+	itemID    string
+	plain     bool
+	refused   bool
+	sequence  int64
+	native    map[int]string
+	unnamed   int
+	ids       map[string]int
+	seen      map[string]bool
+	generated int
+	calls     []responseFunction
+}
+
+type responseToolEvent struct {
+	event dto.ResponsesStreamResponse
+	data  string
+}
+
+type responseFunction struct {
+	Type      string `json:"type"`
+	ID        string `json:"id"`
+	CallID    string `json:"call_id"`
+	Name      string `json:"name"`
+	Arguments string `json:"arguments"`
+	Status    string `json:"status"`
+}
+
+func newResponseTools(info *relaycommon.RelayInfo, resp *http.Response, stream bool) *responseTools {
+	if info.ChannelMeta == nil || info.ToolCompatibility == nil {
+		return nil
+	}
+	body, ok := resp.Body.(*toolcompat.ResponseBody)
+	if !ok {
+		body = toolcompat.LimitResponse(resp, stream)
+	}
+	return &responseTools{
+		policy: info.ToolCompatibility, index: -1, body: body,
+		native: make(map[int]string), ids: make(map[string]int), seen: make(map[string]bool),
+		plain: info.ToolCompatibility.NativeOnly || len(info.ToolCompatibility.Allowed) == 0 && !info.ToolCompatibility.Required,
+	}
+}
+
+// gjson selects the first matching key, while the DTO decoder accepts
+// case-insensitive aliases and later values. Reject ambiguous decision fields
+// before either interpretation can turn a partial answer into a call.
+type responseToolShape struct {
+	entries    int
+	outputText string
+	refusal    bool
+}
+
+func (t *responseTools) validate(data string, stream bool) error {
+	if len(data) > toolcompat.MaxResponseBytes || t.body.Overflowed() {
+		return toolcompat.ErrResponseTooLarge
+	}
+	root := gjson.Parse(data)
+	if !root.IsObject() {
+		return errToolResponseInvalid
+	}
+	kind := "response"
+	if stream {
+		kind = "event"
+	}
+	if err := toolcompat.CheckResponseValues(root); err != nil {
+		return err
+	}
+	var shape responseToolShape
+	if err := shape.object(root, kind); err != nil {
+		return err
+	}
+	t.alias = shape.outputText
+	if shape.refusal {
+		t.refused, t.plain = true, true
+	}
+	return nil
+}
+
+func (s *responseToolShape) object(obj gjson.Result, kind string) error {
+	var fields []string
+	switch kind {
+	case "event":
+		fields = []string{"type", "response", "error", "item", "item_id", "output_index", "content_index", "delta", "text", "part", "name", "arguments", "sequence_number", "code", "message"}
+	case "response":
+		fields = []string{"id", "model", "status", "error", "output", "output_text", "incomplete_details", "instructions", "tools", "usage"}
+	case "item", "output":
+		fields = []string{"type", "id", "name", "status", "role", "content", "summary", "arguments", "call_id"}
+	case "part", "content", "summary":
+		fields = []string{"type", "text", "refusal", "annotations"}
+	}
+	if !obj.IsObject() {
+		return errToolResponseInvalid
+	}
+	var seen uint32
+	var err error
+	obj.ForEach(func(key, value gjson.Result) bool {
+		for i, field := range fields {
+			if !strings.EqualFold(key.Str, field) {
+				continue
+			}
+			if seen&(1<<i) != 0 || key.Str != field || len(key.Raw) != len(field)+2 {
+				err = errToolResponseInvalid
+				return false
+			}
+			seen |= 1 << i
+			if value.Type == gjson.Null {
+				break
+			}
+			switch field {
+			case "status":
+				if value.Type != gjson.String {
+					err = errToolResponseInvalid
+				}
+			case "output_text":
+				s.outputText = value.Str
+			case "refusal":
+				s.refusal = s.refusal || value.Str != ""
+			case "response", "item", "part":
+				err = s.object(value, field)
+			case "output", "content", "summary", "tools", "annotations":
+				err = s.array(value, field)
+			}
+			break
+		}
+		return err == nil
+	})
+	return err
+}
+
+// A wire limit alone permits huge arrays of empty DTOs. Bound each list
+// and the aggregate number of items, content parts and annotations per frame.
+// An echoed tool catalog may contain up to 1024 declarations.
+func (s *responseToolShape) array(array gjson.Result, field string) error {
+	if !array.IsArray() {
+		return errToolResponseInvalid
+	}
+	var err error
+	n := 0
+	array.ForEach(func(_, item gjson.Result) bool {
+		n++
+		if field != "tools" {
+			s.entries++
+		}
+		switch {
+		case n > 1024 || field != "tools" && (n > maxChatToolChoices || s.entries > 1024):
+			err = toolcompat.ErrResponseTooLarge
+		case field != "tools" && field != "annotations":
+			err = s.object(item, field)
+		}
+		return err == nil
+	})
+	return err
+}
+
+// Bound unique identities even when an upstream omits the output index.
+// Apply the limit before the usage accumulator stores aliases or deltas.
+func (t *responseTools) decodeEvent(data string, event *dto.ResponsesStreamResponse) error {
+	if t == nil {
+		return common.UnmarshalJsonStr(data, event)
+	}
+	if err := t.validate(data, true); err != nil {
+		return err
+	}
+	if err := common.UnmarshalJsonStr(data, event); err != nil {
+		return errToolResponseInvalid
+	}
+	if strings.ContainsAny(event.Type, "\r\n") || event.OutputIndex != nil && (*event.OutputIndex < 0 || *event.OutputIndex >= maxChatToolChoices) {
+		return errToolResponseInvalid
+	}
+	if event.ItemID != "" {
+		t.seen[event.ItemID] = true
+	}
+	if event.Item != nil && event.Item.ID != "" {
+		t.seen[event.Item.ID] = true
+	}
+	t.generated += len(event.Delta)
+	if len(t.seen) > maxChatToolChoices || t.generated > toolcompat.MaxResponseBytes {
+		return toolcompat.ErrResponseTooLarge
+	}
+	return nil
+}
+
+func (t *responseTools) embeddedError(data string) {
+	if gjson.Get(data, "response.error").Type != gjson.Null {
+		data = gjson.Get(data, "response").Raw
+	}
+	t.policy.EmbeddedError(common.StringToByteSlice(data))
+}
+
+// Restore only an echoed instructions field. Preserve the remaining upstream
+// response, including unknown extensions and the original usage object.
+func (t *responseTools) publicData(data, prefix string) (string, error) {
+	if !t.policy.Prompt || !gjson.Get(data, prefix+"instructions").Exists() {
+		return data, nil
+	}
+	if len(t.policy.OriginalInstructions) == 0 {
+		return sjson.Delete(data, prefix+"instructions")
+	}
+	// A stream can repeat the instructions field in arbitrarily many frames.
+	// Bound the total inserted bytes independently of the upstream wire size.
+	t.restored += len(t.policy.OriginalInstructions)
+	if t.restored > toolcompat.MaxResponseBytes {
+		return "", toolcompat.ErrResponseTooLarge
+	}
+	return sjson.SetRaw(data, prefix+"instructions", string(t.policy.OriginalInstructions))
+}
+
+func (t *responseTools) nativeCall(index *int, id, name string, done bool) error {
+	i := 0
+	if index != nil {
+		i = *index
+	}
+	if id != "" {
+		if known, ok := t.ids[id]; ok {
+			if index != nil && known != i {
+				return errToolResponseInvalid
+			}
+			i = known
+		} else {
+			if len(t.ids) >= maxChatToolChoices {
+				return toolcompat.ErrResponseTooLarge
+			}
+			if index == nil {
+				for i = 0; i < maxChatToolChoices; i++ {
+					if _, used := t.native[i]; !used {
+						break
+					}
+				}
+			} else {
+				for _, known := range t.ids {
+					if known == i {
+						return errToolResponseInvalid
+					}
+				}
+			}
+			t.ids[id] = i
+		}
+	}
+	if i < 0 || i >= maxChatToolChoices {
+		return errToolResponseInvalid
+	}
+	prev, exists := t.native[i]
+	if name == "" {
+		name = prev
+	}
+	if prev != "" && name != prev || done && strings.TrimSpace(name) == "" {
+		return errToolResponseInvalid
+	}
+	if !exists && name == "" {
+		t.unnamed++
+	} else if exists && prev == "" && name != "" {
+		t.unnamed--
+	}
+	t.native[i] = name
+	t.plain = true
+	if name == "" && !done && len(t.policy.Allowed) > 0 && (len(t.native) == 1 || t.policy.Parallel) {
+		// Some providers only include the name on arguments.done or item.done.
+		return nil
+	}
+	return t.policy.CheckNative(name, len(t.native))
+}
+
+func (t *responseTools) identify(index *int, id string) {
+	if index != nil {
+		if t.index >= 0 && t.index != *index {
+			t.plain = true
+		}
+		t.index = *index
+	}
+	if id != "" {
+		if t.itemID != "" && t.itemID != id {
+			t.plain = true
+		}
+		t.itemID = id
+	}
+}
+
+func (t *responseTools) observeMessage(item *dto.ResponsesOutput, index *int, done bool) {
+	t.identify(index, item.ID)
+	if item.Role != "" && item.Role != "assistant" || done && item.Status != "" && item.Status != "completed" {
+		t.plain = true
+		t.refused = true
+	}
+	if len(item.Content) > 1 || done && len(item.Content) == 0 {
+		t.plain = true
+	}
+	for _, part := range item.Content {
+		if part.Refusal != "" || part.Type == "refusal" {
+			t.refused = true
+		}
+		if part.Type != "output_text" || len(part.Annotations) > 0 || t.refused {
+			t.plain = true
+		}
+		if done {
+			t.observeSnapshot(part.Text)
+		} else if part.Text != "" {
+			t.plain = true
+		}
+	}
+}
+
+func (t *responseTools) observeSnapshot(text string) {
+	if t.plain {
+		return
+	}
+	if t.snapped && t.snapshot != text || t.text.Len() > 0 && t.text.String() != text {
+		t.plain = true
+	}
+	t.snapped = true
+	t.snapshot = text
+}
+
+// A partial snapshot can contain finished calls even when the model ran out
+// of tokens later. Check those independently of eligibility for text parsing.
+func (t *responseTools) checkNativeSnapshot(resp *dto.OpenAIResponsesResponse, terminal bool) error {
+	if resp != nil {
+		for i := range resp.Output {
+			item := &resp.Output[i]
+			if item.Type != dto.BuildInCallFunctionCall {
+				continue
+			}
+			if err := t.nativeCall(&i, cmp.Or(item.ID, item.CallId), item.Name, terminal); err != nil {
+				return err
+			}
+		}
+	}
+	if terminal && t.unnamed > 0 {
+		return errToolResponseInvalid
+	}
+	return nil
+}
+
+// The transport [DONE] marker and EOF do not establish Responses completion.
+// A completed terminal may omit output when all deltas were sent separately.
+func (t *responseTools) complete(resp *dto.OpenAIResponsesResponse, stream bool) error {
+	if resp == nil {
+		return errToolResponseInvalid
+	}
+	if err := t.checkNativeSnapshot(resp, true); err != nil {
+		return err
+	}
+	if len(t.native) > 0 || resp.IncompleteDetails != nil || resp.Error != nil {
+		return nil
+	}
+	status := strings.ToLower(strings.TrimSpace(gjson.ParseBytes(resp.Status).Str))
+	if status != "completed" && (status != "" || !stream) {
+		return nil
+	}
+	messages := 0
+	for i := range resp.Output {
+		item := &resp.Output[i]
+		switch item.Type {
+		case "message":
+			messages++
+			if messages > 1 || i != len(resp.Output)-1 || len(item.Content) != 1 {
+				t.plain = true
+			}
+			t.observeMessage(item, &i, true)
+		case "reasoning":
+		default:
+			t.plain = true
+		}
+	}
+	if t.refused {
+		return nil
+	}
+	text := cmp.Or(t.snapshot, t.text.String())
+	if t.plain || messages == 0 && (len(resp.Output) != 0 || t.index > 0) || t.alias != "" && t.alias != text {
+		if t.policy.Required {
+			_, err := t.policy.ResolveText("")
+			return err
+		}
+		return nil
+	}
+	calls, err := t.policy.ResolveText(text)
+	if err != nil || len(calls) == 0 {
+		return err
+	}
+	if t.index < 0 {
+		t.index = 0
+	}
+	if t.index+len(calls) > maxChatToolChoices {
+		return toolcompat.ErrResponseTooLarge
+	}
+	resp.Output = resp.Output[:t.index]
+	for _, call := range calls {
+		item := responseFunction{
+			Type: dto.BuildInCallFunctionCall, ID: "fc_" + common.GetUUID()[:24], CallID: call.ID,
+			Name: call.Function.Name, Arguments: call.Function.Arguments, Status: "completed",
+		}
+		args, err := common.Marshal(item.Arguments)
+		if err != nil {
+			return err
+		}
+		t.calls = append(t.calls, item)
+		resp.Output = append(resp.Output, dto.ResponsesOutput{
+			Type: item.Type, ID: item.ID, CallId: item.CallID, Name: item.Name, Arguments: args, Status: item.Status,
+		})
+	}
+	return nil
+}
+
+func (t *responseTools) replaceOutput(data, prefix string) (string, error) {
+	output := make([]json.RawMessage, 0, t.index+len(t.calls))
+	gjson.Get(data, prefix+"output").ForEach(func(_, item gjson.Result) bool {
+		if len(output) >= t.index {
+			return false
+		}
+		output = append(output, json.RawMessage(item.Raw))
+		return true
+	})
+	for _, item := range t.calls {
+		raw, err := common.Marshal(item)
+		if err != nil {
+			return "", err
+		}
+		output = append(output, raw)
+	}
+	raw, err := common.Marshal(output)
+	if err != nil {
+		return "", err
+	}
+	data, err = sjson.SetRaw(data, prefix+"output", string(raw))
+	if err == nil && gjson.Get(data, prefix+"output_text").Exists() {
+		data, err = sjson.Set(data, prefix+"output_text", "")
+	}
+	return data, err
+}
+
+// Each synthetic item has one stable item ID, a separate call ID that can
+// be sent back in function_call_output, and a complete lifecycle.
+func (t *responseTools) callEvents(terminal responseToolEvent) ([]responseToolEvent, error) {
+	frames := make([]responseToolEvent, 0, len(t.calls)*4+1)
+	for i, item := range t.calls {
+		for _, kind := range []string{dto.ResponsesOutputTypeItemAdded, "response.function_call_arguments.delta", "response.function_call_arguments.done", dto.ResponsesOutputTypeItemDone} {
+			wire := map[string]any{"type": kind, "output_index": t.index + i, "sequence_number": t.sequence}
+			t.sequence++
+			switch kind {
+			case dto.ResponsesOutputTypeItemAdded:
+				start := item
+				start.Status, start.Arguments = "in_progress", ""
+				wire["item"] = start
+			case "response.function_call_arguments.delta":
+				wire["item_id"], wire["delta"] = item.ID, item.Arguments
+			case "response.function_call_arguments.done":
+				wire["item_id"], wire["name"], wire["arguments"] = item.ID, item.Name, item.Arguments
+			case dto.ResponsesOutputTypeItemDone:
+				wire["item"] = item
+			}
+			raw, err := common.Marshal(wire)
+			if err != nil {
+				return nil, err
+			}
+			frame := responseToolEvent{data: string(raw)}
+			if err := common.Unmarshal(raw, &frame.event); err != nil {
+				return nil, err
+			}
+			frames = append(frames, frame)
+		}
+	}
+	data, err := t.replaceOutput(terminal.data, "response.")
+	if err != nil {
+		return nil, err
+	}
+	terminal.data, err = sjson.Set(data, "sequence_number", t.sequence)
+	return append(frames, terminal), err
+}
+
+// Observe the upstream event before any replacement.
+func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error) {
+	if event.ContentIndex != nil && *event.ContentIndex != 0 || event.Response != nil && (len(event.Response.Output) > 0 || t.alias != "") {
+		t.plain = true
+	}
+	switch event.Type {
+	case dto.ResponsesOutputTypeItemAdded, dto.ResponsesOutputTypeItemDone:
+		item := event.Item
+		if item == nil {
+			return false, errToolResponseInvalid
+		}
+		done := event.Type == dto.ResponsesOutputTypeItemDone
+		switch item.Type {
+		case "message":
+			t.observeMessage(item, event.OutputIndex, done)
+			return true, nil
+		case dto.BuildInCallFunctionCall:
+			return false, t.nativeCall(event.OutputIndex, cmp.Or(item.ID, item.CallId), item.Name, done)
+		case "reasoning":
+		default:
+			t.plain = true
+		}
+	case "response.content_part.added", "response.content_part.done":
+		t.identify(event.OutputIndex, event.ItemID)
+		if event.Part == nil || event.Part.Type != "output_text" || event.Part.Annotations != nil && len(*event.Part.Annotations) > 0 {
+			t.plain = true
+			t.refused = t.refused || event.Part != nil && event.Part.Type == "refusal"
+		} else if event.Type == "response.content_part.done" {
+			t.observeSnapshot(event.Part.Text)
+		} else if event.Part.Text != "" {
+			t.plain = true
+		}
+		return true, nil
+	case "response.output_text.delta":
+		if t.policy.NativeOnly {
+			return true, nil
+		}
+		t.identify(event.OutputIndex, event.ItemID)
+		delta := event.Delta
+		if t.snapped && delta != "" || t.text.Len() == 0 && !t.policy.PossiblePrefix(delta[:min(len(delta), toolcompat.MaxCallBytes)]) {
+			t.plain = true
+		}
+		if !t.plain || t.policy.Required && !t.refused && len(t.native) == 0 {
+			if len(delta) > toolcompat.MaxCallBytes-t.text.Len() {
+				return false, toolcompat.ErrResponseTooLarge
+			}
+			t.text.WriteString(delta)
+			t.plain = t.plain || !t.policy.PossiblePrefix(t.text.String())
+		}
+		return true, nil
+	case "response.output_text.done":
+		t.identify(event.OutputIndex, event.ItemID)
+		if event.Text != nil {
+			t.observeSnapshot(*event.Text)
+		}
+		return true, nil
+	case "response.refusal.delta", "response.refusal.done":
+		t.plain, t.refused = true, true
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+		return false, t.nativeCall(event.OutputIndex, event.ItemID, event.Name, false)
+	case "response.output_text.annotation.added":
+		t.plain = true
+	}
+	return false, nil
+}
+
+func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal, failed bool) ([]responseToolEvent, error) {
+	data, err := t.publicData(frame.data, "response.")
+	if err != nil {
+		return nil, err
+	}
+	frame.data = data
+	if resp := frame.event.Response; t.policy.Prompt && resp != nil && len(resp.Instructions) > 0 {
+		resp.Instructions = t.policy.OriginalInstructions
+	}
+	hadUnnamed := t.unnamed > 0
+	if completed {
+		if err := t.complete(frame.event.Response, true); err != nil {
+			return nil, err
+		}
+		if len(t.calls) > 0 {
+			t.held = nil
+			return t.callEvents(frame)
+		}
+	} else if err := t.checkNativeSnapshot(frame.event.Response, otherTerminal || failed); err != nil {
+		if !failed {
+			return nil, err
+		}
+		// Keep the original upstream failure and usage, without exposing
+		// unvalidated calls from a failed snapshot or pending name fragments.
+		if hadUnnamed {
+			t.held = nil
+		}
+		if resp := frame.event.Response; resp != nil && len(resp.Output) > 0 {
+			resp.Output = nil
+			frame.data, err = sjson.SetRaw(data, "response.output", "[]")
+			if err != nil {
+				return nil, err
+			}
+		}
+	} else if !failed && !otherTerminal {
+		message, err := t.observe(&frame.event)
+		if err != nil {
+			return nil, err
+		}
+		if !message && len(t.held) > 0 {
+			t.plain = true
+		}
+		pendingText := !t.refused && len(t.native) == 0 && (message && !t.plain || t.policy.Required && (message || len(t.held) > 0))
+		if t.unnamed > 0 || pendingText {
+			// Raw event metadata and repeated done snapshots have a separate
+			// budget from the 1 MiB of candidate text.
+			if len(t.held) >= 16384 || len(data) > (8<<20)-t.heldBytes {
+				return nil, toolcompat.ErrResponseTooLarge
+			}
+			t.heldBytes += len(data)
+			t.held = append(t.held, frame)
+			return nil, nil
+		}
+	}
+	t.sequence++
+	if seq := gjson.Get(data, "sequence_number"); seq.Type == gjson.Number && seq.Int() >= 0 && seq.Int() < 1<<53 {
+		t.sequence = seq.Int() + 1
+	}
+	frames := append(t.held, frame)
+	t.held = nil
+	t.heldBytes = 0
+	return frames, nil
+}
+
+func (t *responseTools) countConverted(info *relaycommon.RelayInfo) {
+	if t == nil {
+		return
+	}
+	for _, call := range t.calls {
+		info.CountBillableToolCall(dto.BuildInCallFunctionCall, call.Name)
+	}
+}

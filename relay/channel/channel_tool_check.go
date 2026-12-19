@@ -11,12 +11,14 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // The test's response is also the probe's evidence. Keep only a bounded,
-// complete Chat reply for the ordinary response adaptor and usage accounting.
+// complete reply for the ordinary response adaptor and usage accounting.
 type channelToolCheck struct {
 	fields     map[string]json.RawMessage
 	reply      *http.Response
@@ -37,27 +39,44 @@ func doChannelToolCheck(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, 
 	}
 	data, err := io.ReadAll(io.LimitReader(reader, maxProbeBytes+1))
 	reader.Close()
+	if err != nil || len(data) > maxProbeBytes {
+		return doRequest(c, req, info)
+	}
 	var chat dto.GeneralOpenAIRequest
-	if err != nil || len(data) > maxProbeBytes || common.Unmarshal(data, &chat) != nil || len(chat.Messages) != 1 ||
-		chat.N != nil && *chat.N != 1 || chat.ParallelTooCalls != nil ||
-		len(chat.Tools) != 0 || chat.ToolChoice != nil || chat.ResponseFormat != nil ||
-		!relaycommon.ChatAllowsToolCompatibility(&chat) || chat.IsStream(req) != info.IsStream {
-		return doRequest(c, req, info)
+	if info.NativeToolFormat != "" {
+		wire := gjson.ParseBytes(data)
+		if !defaultNativeToolCheck(info.NativeToolFormat, wire) {
+			return doRequest(c, req, info)
+		}
+		chat.Stream = &info.IsStream
+		if info.NativeToolFormat != types.RelayFormatGemini {
+			chat.Model = wire.Get("model").Str
+			if wire.Get("stream").Bool() != info.IsStream {
+				return doRequest(c, req, info)
+			}
+		}
+	} else {
+		if original == nil || common.Unmarshal(data, &chat) != nil || len(chat.Messages) != 1 ||
+			chat.N != nil && *chat.N != 1 || chat.ParallelTooCalls != nil ||
+			len(chat.Tools) != 0 || chat.ToolChoice != nil || chat.ResponseFormat != nil ||
+			!relaycommon.ChatAllowsToolCompatibility(&chat) || chat.IsStream(req) != info.IsStream {
+			return doRequest(c, req, info)
+		}
+		// Mistral converts even the default greeting to a single text part.
+		// Never discard extra parts or message metadata from a custom check.
+		if !reflect.DeepEqual(chat.Messages[0], dto.Message{Role: "user", Content: "hi"}) &&
+			!reflect.DeepEqual(chat.Messages[0], dto.Message{Role: "user", Content: []any{map[string]any{"type": "text", "text": "hi"}}}) {
+			return doRequest(c, req, info)
+		}
+		// Only raise the built-in short test limit. An explicit channel
+		// override (including a zero value) must remain authoritative.
+		if len(info.ParamOverride) > 0 && (relaycommon.HasChatOutputLimitOverride(info.ParamOverride) ||
+			!reflect.DeepEqual(chat.MaxTokens, original.MaxTokens) ||
+			!reflect.DeepEqual(chat.MaxCompletionTokens, original.MaxCompletionTokens)) {
+			return doRequest(c, req, info)
+		}
 	}
-	// Mistral converts even the default greeting to a single text part.
-	// Never discard extra parts or message metadata from a custom check.
-	if !reflect.DeepEqual(chat.Messages[0], dto.Message{Role: "user", Content: "hi"}) &&
-		!reflect.DeepEqual(chat.Messages[0], dto.Message{Role: "user", Content: []any{map[string]any{"type": "text", "text": "hi"}}}) {
-		return doRequest(c, req, info)
-	}
-	// Only raise the built-in short test limit. An explicit channel
-	// override (including a zero value) must remain authoritative.
-	if len(info.ParamOverride) > 0 && (relaycommon.HasChatOutputLimitOverride(info.ParamOverride) ||
-		!reflect.DeepEqual(chat.MaxTokens, original.MaxTokens) ||
-		!reflect.DeepEqual(chat.MaxCompletionTokens, original.MaxCompletionTokens)) {
-		return doRequest(c, req, info)
-	}
-	probe, key, err := chatToolProbe(a, c, info, req, &chat)
+	probe, key, err := upstreamToolProbe(a, c, info, req, &chat)
 	if err != nil || key == "" {
 		return doRequest(c, req, info)
 	}
@@ -147,4 +166,36 @@ func (p toolProbe) readCheckReply(resp *http.Response, started time.Time) (dto.T
 		}
 	}
 	return call, text, complete
+}
+
+// Native checks are admitted only without parameter overrides. Converters
+// may still attach built-in tools or metadata instead of the usual greeting.
+func defaultNativeToolCheck(format types.RelayFormat, wire gjson.Result) bool {
+	for _, key := range []string{"tools", "tool_choice", "toolConfig", "system", "systemInstruction", "instructions", "prompt", "cachedContent", "output_format", "output_config.format", "text.format", "generationConfig.responseSchema", "generationConfig.responseJsonSchema"} {
+		if wire.Get(key).Type != gjson.Null {
+			return false
+		}
+	}
+	var messages gjson.Result
+	switch format {
+	case types.RelayFormatGemini:
+		messages = wire.Get("contents")
+	case types.RelayFormatClaude:
+		messages = wire.Get("messages")
+	case types.RelayFormatOpenAIResponses:
+		messages = wire.Get("input")
+	default:
+		return false
+	}
+	if !messages.IsArray() || messages.Get("1").Exists() {
+		return false
+	}
+	var greeting map[string]any
+	if common.UnmarshalJsonStr(messages.Get("0").Raw, &greeting) != nil || len(greeting) != 2 || greeting["role"] != "user" {
+		return false
+	}
+	if format == types.RelayFormatGemini {
+		return reflect.DeepEqual(greeting["parts"], []any{map[string]any{"text": "hi"}})
+	}
+	return greeting["content"] == "hi"
 }

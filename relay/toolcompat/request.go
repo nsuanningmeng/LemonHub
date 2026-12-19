@@ -1,7 +1,8 @@
-// Package toolcompat bridges Chat Completions function calls and text-only replies.
+// Package toolcompat bridges function calls and text-only replies.
 package toolcompat
 
 import (
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -23,11 +24,16 @@ func toolPromptTooLarge() error {
 // Policy is scoped to one request. Only the upstream's strategy can be reused
 // across requests. The caller's choice and tool names must be resolved anew.
 type Policy struct {
-	Allowed   map[string]bool
-	Required  bool
-	Parallel  bool
-	Repair    bool
-	OnFailure func()
+	// NativeOnly enforces the function choice without interpreting text as calls.
+	NativeOnly bool
+	Allowed    map[string]bool
+	Required   bool
+	Parallel   bool
+	Repair     bool
+	OnFailure  func()
+	// Responses echoes instructions in its reply. Restore the original after emulation.
+	Prompt               bool
+	OriginalInstructions json.RawMessage
 }
 
 func NewPolicy(req *dto.GeneralOpenAIRequest) (*Policy, error) {

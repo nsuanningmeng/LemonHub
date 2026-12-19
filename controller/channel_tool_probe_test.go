@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -232,4 +233,60 @@ func TestChannelToolProbeAutomaticCheckIsolatesHealthAndStreamMode(t *testing.T)
 	streamMock.mu.Lock()
 	defer streamMock.mu.Unlock()
 	assert.Equal(t, []string{"hi", "native probe"}, streamMock.calls)
+}
+
+func TestGeminiDefaultToolCheckSharedWithNativeTraffic(t *testing.T) {
+	db, user, token, _ := cancellationHostFixture(t, "openai")
+	require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
+	model_setting.GetGlobalSettings().PassThroughRequestEnabled = false
+	var probes, normal, actual atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, err := io.ReadAll(r.Body)
+		assert.NoError(t, err)
+		wire := gjson.ParseBytes(raw)
+		assert.Contains(t, r.URL.Path, "/models/gpt-4o:generateContent")
+		assert.NotEmpty(t, r.Header.Get("x-goog-api-key"))
+		w.Header().Set("Content-Type", "application/json")
+		part := `{"text":"ok"}`
+		switch wire.Get("tools.0.functionDeclarations.0.name").Str {
+		case "verify_tool":
+			probes.Add(1)
+			assert.Equal(t, "128", wire.Get("generationConfig.maxOutputTokens").Raw)
+			nonce := wire.Get("tools.0.functionDeclarations.0.parameters.properties.key.enum.0").Str
+			assert.NotEmpty(t, nonce)
+			part = `{"functionCall":{"name":"verify_tool","args":{"key":"` + nonce + `"}}}`
+		case "weather":
+			actual.Add(1)
+			part = `{"functionCall":{"name":"weather","args":{"location":"Paris"}}}`
+		default:
+			normal.Add(1)
+			assert.Equal(t, "hi", wire.Get("contents.0.parts.0.text").Str)
+		}
+		_, _ = io.WriteString(w, `{"candidates":[{"content":{"role":"model","parts":[`+part+`]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":16,"candidatesTokenCount":5,"totalTokenCount":21}}`)
+	}))
+	t.Cleanup(server.Close)
+	ch := lifecycleHostChannel(t, db, server.URL, constant.ChannelTypeGemini)
+	ch.Models, ch.Group = "gpt-4o", "default"
+	ch.Setting = common.GetPointer(`{"force_format":false}`)
+	require.NoError(t, db.Save(&ch).Error)
+	makeChannelToolCheckDue(t, &ch)
+	test := testChannel(t.Context(), &ch, user.Id, "gpt-4o", string(constant.EndpointTypeGemini), false)
+	require.NoError(t, test.localErr)
+	require.Nil(t, test.newAPIError)
+	require.True(t, test.toolCheckUsed)
+	require.EqualValues(t, 1, probes.Load())
+	assert.Zero(t, normal.Load())
+	current, err := model.GetChannelById(ch.Id, true)
+	require.NoError(t, err)
+	require.Greater(t, current.NextToolCheckAt, ch.NextToolCheckAt)
+	followup := testChannel(t.Context(), current, user.Id, "gpt-4o", string(constant.EndpointTypeGemini), false)
+	require.NoError(t, followup.localErr)
+	require.False(t, followup.toolCheckUsed)
+	assert.EqualValues(t, 1, normal.Load())
+	assertRecoveryNoWalletDebit(t, db, user, token)
+	rec, _ := runProtocolConversionRelay(t, user, token, ch, "/v1beta/models/gpt-4o:generateContent", `{"contents":[{"role":"user","parts":[{"text":"Paris?"}]}],"tools":[{"functionDeclarations":[{"name":"weather","parameters":{"type":"OBJECT"}}]}]}`, types.RelayFormatGemini)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "weather", gjson.Get(rec.Body.String(), "candidates.0.content.parts.0.functionCall.name").Str)
+	assert.EqualValues(t, 1, actual.Load())
+	assert.EqualValues(t, 1, probes.Load())
 }

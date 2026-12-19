@@ -1248,7 +1248,9 @@ func (channel *Channel) ValidateSettings() error {
 }
 
 func (channel *Channel) GetSetting() dto.ChannelSettings {
-	setting := dto.ChannelSettings{}
+	// Seed the default before decoding so existing channels need no backfill
+	// and an explicit false remains authoritative.
+	setting := dto.ChannelSettings{ToolCallCompatibilityEnabled: channel.Type == constant.ChannelTypeGemini}
 	if channel.Setting != nil && *channel.Setting != "" {
 		err := common.Unmarshal([]byte(*channel.Setting), &setting)
 		if err != nil {

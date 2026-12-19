@@ -18,6 +18,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -216,10 +217,15 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var usage = &dto.Usage{}
 	var output geminiOutputEstimate
 	var hasBillableUsageMetadata bool
+	tools := newGeminiTools(info)
+	var toolErr error
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		var geminiResponse dto.GeminiChatResponse
-		if err := common.UnmarshalJsonStr(data, &geminiResponse); err != nil {
+		if err := tools.decode(common.StringToByteSlice(data), &geminiResponse); err != nil {
+			if tools != nil {
+				toolErr = err
+			}
 			sr.Stop(fmt.Errorf("unmarshal: %w", err))
 			return
 		}
@@ -239,11 +245,42 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			hasBillableUsageMetadata = true
 		}
 
+		if tools != nil {
+			wire, err := tools.adapt(common.StringToByteSlice(data), &geminiResponse, true)
+			if err != nil {
+				toolErr = err
+				sr.Stop(err)
+				return
+			}
+			if wire == nil {
+				return
+			}
+			data = string(wire)
+		}
 		if !callback(data, &geminiResponse) {
 			sr.Stop(fmt.Errorf("gemini callback stopped"))
 		}
 	})
 
+	if tools != nil && info.StreamStatus != nil {
+		status := info.StreamStatus
+		limited, _ := resp.Body.(*toolcompat.ResponseBody)
+		if errors.Is(status.EndError, toolcompat.ErrResponseTooLarge) || limited != nil && limited.Overflowed() {
+			toolErr = toolcompat.ErrResponseTooLarge
+		}
+		if toolErr == nil && c.Request.Context().Err() == nil && !c.GetBool("relay_stream_write_failed") {
+			switch status.EndReason {
+			case relaycommon.StreamEndReasonEOF, relaycommon.StreamEndReasonDone:
+				toolErr = tools.tail(callback)
+			case relaycommon.StreamEndReasonScannerErr, relaycommon.StreamEndReasonPanic, relaycommon.StreamEndReasonTimeout:
+				toolErr = errGeminiToolResponse
+			}
+		}
+		if toolErr != nil {
+			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
+			return usage, toolcompat.ResponseError(toolErr)
+		}
+	}
 	if !hasBillableUsageMetadata {
 		if info.ReceivedResponseCount == 0 {
 			return usage, nil
@@ -347,21 +384,15 @@ func GeminiChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *
 }
 
 func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
-	responseBody, err := io.ReadAll(resp.Body)
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	output, apiErr := readGeminiGeneration(c, info, resp)
+	if apiErr != nil {
+		return nil, apiErr
 	}
-	service.CloseResponseBodyGracefully(resp)
-	logger.LogDebug(c, "Gemini response body: %s", responseBody)
-	var geminiResponse dto.GeminiChatResponse
-	err = common.Unmarshal(responseBody, &geminiResponse)
-	if err != nil {
-		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
-	}
+	geminiResponse, usage := output.response, output.usage
+	responseBody := output.body
+	var err error
 	markGeminiGoogleSearchCall(c, &geminiResponse)
 	if len(geminiResponse.Candidates) == 0 {
-		usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
-
 		var newAPIError *types.NewAPIError
 		if geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
 			common.SetContextKey(c, constant.ContextKeyAdminRejectReason, fmt.Sprintf("gemini_block_reason=%s", *geminiResponse.PromptFeedback.BlockReason))
@@ -401,7 +432,6 @@ func GeminiChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 	}
 	fullTextResponse := responseGeminiChat2OpenAI(c, &geminiResponse)
 	fullTextResponse.Model = info.PublicResponseModelName(info.UpstreamModelName)
-	usage := buildUsageFromGeminiResponse(c, info, &geminiResponse)
 
 	fullTextResponse.Usage = usage
 

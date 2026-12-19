@@ -244,6 +244,7 @@ func TestToolCompatibilityNativeCallRestrictions(t *testing.T) {
 				_, apiErr := handle(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
 				require.NotNil(t, apiErr)
 				assert.Equal(t, http.StatusBadGateway, apiErr.StatusCode)
+				assert.True(t, types.IsSkipRetryError(apiErr))
 				assert.Empty(t, w.Body.String())
 			}
 		})

@@ -76,6 +76,8 @@ type ChannelMeta struct {
 	UpstreamModelName    string
 	IsModelMapped        bool
 	SupportStreamOptions bool                      // 是否支持流式选项
+	EmulatedToolHistory  bool                      `json:"-"`
+	NativeToolFormat     types.RelayFormat         `json:"-"`
 	ToolChatRequest      *dto.GeneralOpenAIRequest `json:"-"`
 	ToolCompatibility    *toolcompat.Policy        `json:"-"`
 	// Channel tests can use a verified probe reply as their health sample.

@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openrouter"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -166,7 +167,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, tools.hasStreamOutput, func(data string, sr *helper.StreamResult) {
 		fail := func(err *types.NewAPIError) { fatal = err; sr.Stop(err) }
 		if err := tools.frame(data, "delta"); err != nil {
-			fail(toolResponseError(err, types.ErrorCodeBadResponse))
+			fail(toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse))
 			return
 		}
 		var envelope *chatResponseEnvelope
@@ -207,7 +208,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		var err error
 		if tools != nil {
 			if err := tools.observe(&chunk); err != nil {
-				fail(toolResponseError(err, types.ErrorCodeBadResponse))
+				fail(toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse))
 				return
 			}
 			err = ProcessStreamResponse(chunk, &responseTextBuilder, &toolCount)
@@ -220,7 +221,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 		}
 		output, err := tools.chunk(&chunk, data)
 		if err != nil {
-			fail(toolResponseError(err, types.ErrorCodeBadResponse))
+			fail(toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse))
 			return
 		}
 		if err := emit(output, output != data); err != nil {
@@ -234,8 +235,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	})
 	// A scanner can hand its callback a partial line after a read error.
 	// The original overflow, not that secondary decode error, controls retry.
-	if tools != nil && tools.body.overflow.Load() {
-		return nil, toolResponseError(errToolResponseTooLarge, types.ErrorCodeBadResponse)
+	if tools != nil && tools.body.Overflowed() {
+		return nil, toolcompat.ResponseErrorWithCode(errToolResponseTooLarge, types.ErrorCodeBadResponse)
 	}
 	// A callback fatal wins even if the scanner recorded DONE while it was queued.
 	if fatal != nil {
@@ -257,7 +258,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 	tail, err := tools.tail(info.StreamStatus != nil && info.StreamStatus.EndReason == relaycommon.StreamEndReasonDone)
 	if err != nil {
-		return nil, toolResponseError(err, types.ErrorCodeBadResponse)
+		return nil, toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse)
 	}
 	if tail != nil {
 		tail.Id, tail.Created, tail.Model = responseId, createAt, model
@@ -326,7 +327,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	var simpleResponse dto.OpenAITextResponse
 	responseBody, err := io.ReadAll(resp.Body)
 	if errors.Is(err, errToolResponseTooLarge) {
-		return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
+		return nil, toolcompat.ResponseError(err)
 	}
 	if err != nil {
 		if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
@@ -353,7 +354,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	if tools != nil {
 		if err := tools.frame(string(responseBody), "message"); err != nil {
-			return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
+			return nil, toolcompat.ResponseError(err)
 		}
 	}
 	var envelope chatResponseEnvelope
@@ -422,7 +423,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 
 	responseBody, err = tools.response(&simpleResponse, responseBody)
 	if err != nil {
-		return nil, toolResponseError(err, types.ErrorCodeBadResponseBody)
+		return nil, toolcompat.ResponseError(err)
 	}
 	for _, choice := range simpleResponse.Choices {
 		for _, tc := range choice.Message.ParseToolCalls() {

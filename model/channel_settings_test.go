@@ -3,11 +3,39 @@ package model
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestChannelToolCompatibilityDefaultAndExplicitOptOut(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		channelType int
+		raw         *string
+		want        bool
+	}{
+		{"new Gemini", constant.ChannelTypeGemini, nil, true},
+		{"empty Gemini", constant.ChannelTypeGemini, common.GetPointer(""), true},
+		{"legacy Gemini", constant.ChannelTypeGemini, common.GetPointer(`{"force_format":true}`), true},
+		{"disabled Gemini", constant.ChannelTypeGemini, common.GetPointer(`{"tool_call_compatibility_enabled":false}`), false},
+		{"Vertex AI", constant.ChannelTypeVertexAi, nil, false},
+		{"OpenAI", constant.ChannelTypeOpenAI, common.GetPointer(`{}`), false},
+		{"enabled OpenAI", constant.ChannelTypeOpenAI, common.GetPointer(`{"tool_call_compatibility_enabled":true}`), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			channel := Channel{Type: tc.channelType, Setting: tc.raw}
+			settings := channel.GetSetting()
+			assert.Equal(t, tc.want, settings.ToolCallCompatibilityEnabled)
+			assert.Same(t, tc.raw, channel.Setting)
+			settings.SystemPrompt = "edited"
+			channel.SetSetting(settings)
+			assert.Equal(t, tc.want, channel.GetSetting().ToolCallCompatibilityEnabled)
+		})
+	}
+}
 
 func TestChannelValidateSettingsRejectsInvalidHTTPTransport(t *testing.T) {
 	tests := []struct {

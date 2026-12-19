@@ -28,6 +28,7 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 		Alias
 		SystemInstructionSnake *GeminiChatContent `json:"system_instruction,omitempty"`
 		ContinuationTokenSnake json.RawMessage    `json:"continuation_token,omitempty"`
+		ToolConfigSnake        *ToolConfig        `json:"tool_config,omitempty"`
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -42,6 +43,18 @@ func (r *GeminiChatRequest) UnmarshalJSON(data []byte) error {
 	if aux.ContinuationTokenSnake != nil {
 		r.ContinuationToken = aux.ContinuationTokenSnake
 	}
+	if r.ToolConfig == nil {
+		r.ToolConfig = aux.ToolConfigSnake
+	} else if fallback := aux.ToolConfigSnake; fallback != nil {
+		// Some clients mix spellings. Keep explicit settings, including false.
+		r.ToolConfig.mergeFunctionCallingAlias(fallback.FunctionCallingConfig)
+		if r.ToolConfig.RetrievalConfig == nil {
+			r.ToolConfig.RetrievalConfig = fallback.RetrievalConfig
+		}
+		if r.ToolConfig.IncludeServerSideToolInvocations == nil {
+			r.ToolConfig.IncludeServerSideToolInvocations = fallback.IncludeServerSideToolInvocations
+		}
+	}
 
 	return nil
 }
@@ -52,10 +65,57 @@ type ToolConfig struct {
 	IncludeServerSideToolInvocations *bool                  `json:"includeServerSideToolInvocations,omitempty"`
 }
 
+func (c *ToolConfig) UnmarshalJSON(data []byte) error {
+	type Alias ToolConfig
+	var aux struct {
+		Alias
+		FunctionCallingConfigSnake *FunctionCallingConfig `json:"function_calling_config"`
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*c = ToolConfig(aux.Alias)
+	c.mergeFunctionCallingAlias(aux.FunctionCallingConfigSnake)
+	return nil
+}
+
+func (c *ToolConfig) mergeFunctionCallingAlias(fallback *FunctionCallingConfig) {
+	if fallback == nil {
+		return
+	}
+	if c.FunctionCallingConfig == nil {
+		c.FunctionCallingConfig = fallback
+		return
+	}
+	if c.FunctionCallingConfig.Mode == "" {
+		c.FunctionCallingConfig.Mode = fallback.Mode
+	}
+	if c.FunctionCallingConfig.AllowedFunctionNames == nil {
+		c.FunctionCallingConfig.AllowedFunctionNames = fallback.AllowedFunctionNames
+	}
+}
+
 type FunctionCallingConfig struct {
 	Mode                 FunctionCallingConfigMode `json:"mode,omitempty"`
 	AllowedFunctionNames []string                  `json:"allowedFunctionNames,omitempty"`
 }
+
+func (c *FunctionCallingConfig) UnmarshalJSON(data []byte) error {
+	type Alias FunctionCallingConfig
+	var aux struct {
+		Alias
+		AllowedFunctionNamesSnake []string `json:"allowed_function_names"`
+	}
+	if err := kitutil.Unmarshal(data, &aux); err != nil {
+		return err
+	}
+	*c = FunctionCallingConfig(aux.Alias)
+	if c.AllowedFunctionNames == nil {
+		c.AllowedFunctionNames = aux.AllowedFunctionNamesSnake
+	}
+	return nil
+}
+
 type FunctionCallingConfigMode string
 
 type RetrievalConfig struct {
@@ -244,8 +304,9 @@ func (g *GeminiInlineData) UnmarshalJSON(data []byte) error {
 }
 
 type FunctionCall struct {
-	FunctionName string `json:"name"`
-	Arguments    any    `json:"args"`
+	FunctionName string          `json:"name"`
+	Arguments    any             `json:"args"`
+	ID           json.RawMessage `json:"id,omitempty"`
 }
 
 type GeminiFunctionResponse struct {
@@ -288,14 +349,16 @@ type GeminiPart struct {
 	CodeExecutionResult *GeminiPartCodeExecutionResult `json:"codeExecutionResult,omitempty"`
 }
 
-// UnmarshalJSON accepts snake_case aliases for inline data and media processing.
+// UnmarshalJSON accepts snake_case aliases for media and function history.
 func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	// Alias to avoid recursion during unmarshalling
 	type Alias GeminiPart
 	var aux struct {
 		Alias
-		InlineDataSnake      *GeminiInlineData `json:"inline_data,omitempty"`
-		MediaProcessingSnake json.RawMessage   `json:"media_processing,omitempty"`
+		InlineDataSnake       *GeminiInlineData       `json:"inline_data,omitempty"`
+		MediaProcessingSnake  json.RawMessage         `json:"media_processing,omitempty"`
+		FunctionCallSnake     *FunctionCall           `json:"function_call,omitempty"`
+		FunctionResponseSnake *GeminiFunctionResponse `json:"function_response,omitempty"`
 	}
 
 	if err := kitutil.Unmarshal(data, &aux); err != nil {
@@ -314,7 +377,12 @@ func (p *GeminiPart) UnmarshalJSON(data []byte) error {
 	if aux.MediaProcessingSnake != nil {
 		p.MediaProcessing = aux.MediaProcessingSnake
 	}
-	// Other fields like Text, FunctionCall etc. are already populated via aux.Alias
+	if p.FunctionCall == nil {
+		p.FunctionCall = aux.FunctionCallSnake
+	}
+	if p.FunctionResponse == nil {
+		p.FunctionResponse = aux.FunctionResponseSnake
+	}
 
 	return nil
 }

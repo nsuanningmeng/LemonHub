@@ -159,6 +159,7 @@ import {
   channelFormSchema,
   channelsQueryKeys,
   getAdvancedCustomStats,
+  resolveToolCallCompatibility,
   transformChannelToFormDefaults,
   type ChannelFormValues,
   deduplicateKeys,
@@ -812,8 +813,9 @@ export function ChannelMutateDrawer({
   const currentHeaderOverride = form.watch('header_override')
   const currentForceFormat = form.watch('force_format')
   const currentThinkingToContent = form.watch('thinking_to_content')
-  const currentToolCallCompatibility = form.watch(
-    'tool_call_compatibility_enabled'
+  const currentToolCallCompatibility = resolveToolCallCompatibility(
+    currentType,
+    form.watch('tool_call_compatibility_enabled')
   )
   const currentPassThroughBodyEnabled = form.watch('pass_through_body_enabled')
   const currentDisableTaskPollingSleep = form.watch(
@@ -4575,13 +4577,13 @@ export function ChannelMutateDrawer({
                                       </FormLabel>
                                       <FormDescription>
                                         {t(
-                                          'Requires a supported OpenAI Chat Completions upstream. Excludes native Responses, Claude and Gemini routes and global or channel body passthrough. When needed, LemonHub checks tool support during at most one eligible test per channel per hour. The first tool request for an unverified model triggers a probe and may take longer. LemonHub remembers what works and adapts after failures. Probes and background rechecks near expiry may use extra upstream tokens.'
+                                          'Enabled by default on Gemini channels. Supports custom functions in OpenAI Chat Completions and Responses, Claude Messages, and Gemini generateContent. Excludes hosted tools and global or channel body passthrough. When needed, LemonHub checks tool support during at most one eligible test per channel per hour. The first tool request for an unverified model triggers a probe and may take longer. LemonHub remembers what works and adapts after failures. Probes and background rechecks near expiry may use extra upstream tokens.'
                                         )}
                                       </FormDescription>
                                     </FieldContent>
                                     <FormControl>
                                       <Switch
-                                        checked={field.value}
+                                        checked={currentToolCallCompatibility}
                                         disabled={
                                           sensitiveLocked ||
                                           currentPassThroughBodyEnabled

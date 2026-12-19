@@ -81,6 +81,33 @@ func TestGeminiToChatJoinsTextPartsVerbatim(t *testing.T) {
 	}
 }
 
+func TestGeminiToChatPreservesFunctionCallIDsAndGeneratesMissingIDs(t *testing.T) {
+	var input dto.GeminiChatResponse
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"candidates":[{"content":{"role":"model","parts":[
+		{"functionCall":{"name":"lookup","args":{},"id":"call_lh_1"}},
+		{"functionCall":{"name":"lookup","args":{}}},
+		{"functionCall":{"name":"lookup","args":{},"id":""}},
+		{"functionCall":{"name":"lookup","args":{},"id":7}}
+	]}}]}`, &input))
+
+	response := ResponseGeminiChat2OpenAI("chatcmpl-test", 1, &input)
+	require.Len(t, response.Choices, 1)
+	calls := response.Choices[0].Message.ParseToolCalls()
+	stream, _ := StreamResponseGeminiChat2OpenAI(&input)
+	require.Len(t, stream.Choices, 1)
+	deltas := stream.Choices[0].Delta.ToolCalls
+	require.Len(t, calls, 4)
+	require.Len(t, deltas, 4)
+	assert.Equal(t, "call_lh_1", calls[0].ID)
+	assert.Equal(t, "call_lh_1", deltas[0].ID)
+	for i := 1; i < len(calls); i++ {
+		assert.True(t, strings.HasPrefix(calls[i].ID, "call_"))
+		assert.True(t, strings.HasPrefix(deltas[i].ID, "call_"))
+		assert.NotEqual(t, calls[i-1].ID, calls[i].ID)
+		assert.NotEqual(t, deltas[i-1].ID, deltas[i].ID)
+	}
+}
+
 func TestGeminiToChatSeparatesOnlyStructuredBlocks(t *testing.T) {
 	image := dto.GeminiPart{InlineData: &dto.GeminiInlineData{MimeType: "image/png", Data: "iVBO"}}
 	code := dto.GeminiPart{ExecutableCode: &dto.GeminiPartExecutableCode{Language: "python", Code: "print(1)"}}

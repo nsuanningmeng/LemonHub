@@ -463,13 +463,21 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 
 	// The channel snapshot already contains the next opportunity. Ordinary
 	// checks bypass body inspection, strategy lookups and probe admission.
-	if chat, ok := convertedRequest.(*dto.GeneralOpenAIRequest); ok && chat != nil &&
-		info.ChannelSetting.ToolCallCompatibilityEnabled && probeIdentity == nil &&
+	if info.ChannelSetting.ToolCallCompatibilityEnabled && probeIdentity == nil &&
 		channel.Status == common.ChannelStatusEnabled && channel.NextToolCheckAt <= time.Now().Unix() &&
 		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
 		!service.ShouldChatCompletionsUseResponsesGlobal(info.ChannelId, info.ChannelType, info.OriginModelName) {
-		info.ToolChatRequest = chat
+		if chat, ok := convertedRequest.(*dto.GeneralOpenAIRequest); ok {
+			info.ToolChatRequest = chat
+		} else if format, ok := relaycommon.GuessRelayFormatFromRequest(convertedRequest); ok && len(info.ParamOverride) == 0 {
+			// Only the built-in greeting can be replaced. Keep custom native
+			// checks, including explicit output limits, untouched.
+			switch format {
+			case types.RelayFormatClaude, types.RelayFormatGemini, types.RelayFormatOpenAIResponses:
+				info.NativeToolFormat = format
+			}
+		}
 		info.NextToolCheckAt = channel.NextToolCheckAt
 	}
 	requestBody := bytes.NewBuffer(jsonData)

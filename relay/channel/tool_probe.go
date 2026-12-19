@@ -15,6 +15,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -29,6 +30,7 @@ const (
 // message never contains it, so a provider that silently drops tools cannot
 // pass by echoing the prompt. Neither the test nor the relay executes a tool.
 type toolProbe struct {
+	format  types.RelayFormat
 	adaptor Adaptor
 	info    *relaycommon.RelayInfo
 	url     string
@@ -60,7 +62,7 @@ func (p toolProbe) backgroundDetector() func(context.Context) service.ToolStrate
 	// complete conversation, tool definitions or runtime header overrides.
 	settings := p.info.ChannelSetting
 	detached := toolProbe{
-		url: strings.Clone(p.url), model: strings.Clone(p.model), stream: p.stream,
+		format: p.format, url: strings.Clone(p.url), model: strings.Clone(p.model), stream: p.stream,
 		header: req.Header.Clone(), host: strings.Clone(req.Host),
 		info: &relaycommon.RelayInfo{IsChannelTest: true, ChannelMeta: &relaycommon.ChannelMeta{
 			ChannelType: p.info.ChannelType,
@@ -160,7 +162,9 @@ func matchesToolProbe(call dto.ToolCallResponse, nonce string) bool {
 func (p toolProbe) send(ctx context.Context, probe *dto.GeneralOpenAIRequest) (*http.Response, error) {
 	var data []byte
 	var err error
-	if p.check != nil {
+	if p.format != "" {
+		data, err = p.nativePayload(probe)
+	} else if p.check != nil {
 		data, err = p.check.payload(probe)
 	} else {
 		data, err = common.Marshal(probe)
@@ -186,7 +190,7 @@ func (p toolProbe) setupHeaders(req *http.Request) error {
 	probeContext := &gin.Context{Request: req}
 	meta := *p.info.ChannelMeta
 	meta.ToolChatRequest, meta.ToolCompatibility = nil, nil
-	info := &relaycommon.RelayInfo{ChannelMeta: &meta, RelayMode: p.info.RelayMode, RelayFormat: p.info.RelayFormat, IsStream: p.stream, IsChannelTest: true}
+	info := &relaycommon.RelayInfo{ChannelMeta: &meta, OriginModelName: p.info.OriginModelName, RelayMode: p.info.RelayMode, RelayFormat: p.info.RelayFormat, IsStream: p.stream, IsChannelTest: true}
 	if err := p.adaptor.SetupRequestHeader(probeContext, &req.Header, info); err != nil {
 		return err
 	}
@@ -201,6 +205,9 @@ func (p toolProbe) setupHeaders(req *http.Request) error {
 // Only a completed choice or explicit tool rejection is conclusive. Partial
 // SSE, moderation and token exhaustion must not trigger a learned fallback.
 func (p toolProbe) readReply(resp *http.Response) (dto.ToolCallResponse, string, bool) {
+	if p.format != "" {
+		return p.readNativeReply(resp)
+	}
 	defer resp.Body.Close()
 	var call dto.ToolCallResponse
 	reader := &io.LimitedReader{R: resp.Body, N: maxProbeBytes + 1}

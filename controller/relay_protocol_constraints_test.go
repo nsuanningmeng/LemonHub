@@ -22,6 +22,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"github.com/tidwall/gjson"
 	"gorm.io/gorm"
 )
 
@@ -272,16 +273,23 @@ func TestRelayToolAllowedSubsetPreservesProviderWire(t *testing.T) {
 	for _, channelType := range []int{constant.ChannelTypeAnthropic, constant.ChannelTypeGemini} {
 		t.Run(strconv.Itoa(channelType), func(t *testing.T) {
 			db, user, token, _ := mediaConversionBillingFixture(t)
+			require.NoError(t, db.AutoMigrate(&model.ToolCompatibility{}))
 			var wire map[string]any
 			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				raw, err := io.ReadAll(r.Body)
 				require.NoError(t, err)
+				if channelType == constant.ChannelTypeGemini && gjson.GetBytes(raw, "tools.0.functionDeclarations.0.name").Str == "verify_tool" {
+					key := gjson.GetBytes(raw, "tools.0.functionDeclarations.0.parameters.properties.key.enum.0").Str
+					assert.NotEmpty(t, key)
+					_, _ = io.WriteString(w, `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"verify_tool","args":{"key":"`+key+`"}}}],"role":"model"},"finishReason":"STOP"}]}`)
+					return
+				}
 				require.NoError(t, common.Unmarshal(raw, &wire))
 				w.Header().Set("Content-Type", "application/json")
 				if channelType == constant.ChannelTypeAnthropic {
-					_, _ = w.Write([]byte(`{"id":"msg","type":"message","role":"assistant","model":"gpt-4o","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`))
+					_, _ = w.Write([]byte(`{"id":"msg","type":"message","role":"assistant","model":"gpt-4o","content":[{"type":"tool_use","id":"call_1","name":"alpha","input":{"value":"PRIVATE_SCHEMA"}}],"stop_reason":"tool_use","usage":{"input_tokens":1,"output_tokens":1}}`))
 				} else {
-					_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"text":"ok"}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`))
+					_, _ = w.Write([]byte(`{"candidates":[{"content":{"parts":[{"functionCall":{"name":"alpha","args":{"value":"PRIVATE_SCHEMA"}}}],"role":"model"},"finishReason":"STOP","index":0}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1,"totalTokenCount":2}}`))
 				}
 			}))
 			t.Cleanup(upstream.Close)
@@ -289,6 +297,7 @@ func TestRelayToolAllowedSubsetPreservesProviderWire(t *testing.T) {
 			require.NoError(t, db.Create(&channel).Error)
 			response, _ := runProtocolConversionRelay(t, user, token, channel, "/v1/chat/completions", body, types.RelayFormatOpenAI)
 			require.Equal(t, http.StatusOK, response.Code, response.Body.String())
+			assert.Equal(t, "alpha", gjson.GetBytes(response.Body.Bytes(), "choices.0.message.tool_calls.0.function.name").Str)
 			if channelType == constant.ChannelTypeAnthropic {
 				choice := wire["tool_choice"].(map[string]any)
 				assert.Equal(t, "tool", choice["type"])
