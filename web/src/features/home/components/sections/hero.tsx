@@ -23,6 +23,7 @@ import { useTranslation } from 'react-i18next'
 import { CopyButton } from '@/components/copy-button'
 import { GatewayIllustration } from '@/components/gateway-illustration'
 import { buttonVariants } from '@/components/ui/button'
+import { getRegistrationOptions } from '@/features/auth/lib/registration-options'
 import { useStatus } from '@/hooks/use-status'
 import { useTopNavLinks } from '@/hooks/use-top-nav-links'
 import { DEFAULT_SYSTEM_NAME, resolveSystemName } from '@/lib/constants'
@@ -34,8 +35,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
   const { t } = useTranslation()
   const { status } = useStatus()
   const pricing = useTopNavLinks().find((link) => link.href === '/pricing')
-  const canRegister =
-    !status?.self_use_mode_enabled && status?.register_enabled !== false
+  const canRegister = getRegistrationOptions(status).enabled
   const access = canRegister ? '/sign-up' : '/sign-in'
   const siteTitle = resolveSystemName(status?.system_name)
   const badge =

@@ -72,7 +72,15 @@ export function useFilters(models: PricingModel[], modelOrder?: ModelOrder) {
   const searchInput = filterState.search || ''
   const debouncedSearchInput = useDebounce(searchInput, 200)
   const sortBy = normalizeSortOption(filterState.sort)
-  const vendorFilter = filterState.vendor || FILTER_ALL
+  const vendorFilter = useMemo(() => {
+    const vendor = filterState.vendor || FILTER_ALL
+    // Qwen links use Alibaba. The server assigns 阿里巴巴 by default.
+    if (vendor !== 'Alibaba') return vendor
+    if (models.some((model) => model.vendor_name === vendor)) return vendor
+    return models.some((model) => model.vendor_name === '阿里巴巴')
+      ? '阿里巴巴'
+      : vendor
+  }, [filterState.vendor, models])
   const groupFilter = filterState.group || FILTER_ALL
   const quotaTypeFilter = filterState.quotaType || QUOTA_TYPES.ALL
   const endpointTypeFilter = filterState.endpointType || ENDPOINT_TYPES.ALL

@@ -73,6 +73,25 @@ test('signed-out visitors can create a workspace or explore models from the hero
   ).toHaveAttribute('href', '/pricing')
 })
 
+test.each([
+  { github_oauth: false, oauth_register_enabled: true, href: '/sign-in' },
+  { github_oauth: true, oauth_register_enabled: false, href: '/sign-in' },
+  { github_oauth: true, oauth_register_enabled: true, href: '/sign-up' },
+])(
+  'without password registration the hero links to $href for GitHub OAuth=$github_oauth and OAuth registration=$oauth_register_enabled',
+  async ({ href, ...oauth }) => {
+    client.setQueryData(['status'], {
+      register_enabled: true,
+      password_register_enabled: false,
+      ...oauth,
+    })
+    await renderHero(false)
+    expect(
+      await screen.findByRole('link', { name: 'Start building' })
+    ).toHaveAttribute('href', href)
+  }
+)
+
 test('signed-in visitors return to their workspace instead of registration', async () => {
   await renderHero(true)
   expect(await screen.findByRole('link', { name: 'Console' })).toHaveAttribute(

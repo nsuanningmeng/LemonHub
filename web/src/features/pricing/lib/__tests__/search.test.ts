@@ -20,19 +20,24 @@ import { expect, test } from 'vitest'
 
 import { filterBySearch } from '../filters'
 
-test('searching by endpoint finds supported model types without matching unrelated models', () => {
-  const shared = {
-    quota_type: 0,
-    model_ratio: 1,
-    completion_ratio: 1,
-    enable_groups: ['default'],
-  }
-  const image = {
-    ...shared,
-    id: 1,
-    model_name: 'paint',
-    supported_endpoint_types: ['image-generation'],
-  }
-  const text = { ...shared, id: 2, model_name: 'chat' }
-  expect(filterBySearch([image, text], 'IMAGE-Generation')).toEqual([image])
+const shared = {
+  quota_type: 0,
+  model_ratio: 1,
+  completion_ratio: 1,
+  enable_groups: ['default'],
+}
+const image = {
+  ...shared,
+  id: 1,
+  model_name: 'paint',
+  supported_endpoint_types: ['image-generation'],
+}
+const text = { ...shared, id: 2, model_name: 'chat' }
+
+test('searching by endpoint ignores surrounding whitespace and matches only supported models', () => {
+  expect(filterBySearch([image, text], ' IMAGE-Generation ')).toEqual([image])
+})
+
+test('a whitespace-only search leaves the catalog unchanged', () => {
+  expect(filterBySearch([image, text], ' \t ')).toEqual([image, text])
 })

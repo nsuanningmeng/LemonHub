@@ -43,9 +43,9 @@ export function filterBySearch(
   models: PricingModel[],
   query: string
 ): PricingModel[] {
-  if (!query) return models
+  const lowerQuery = query.trim().toLowerCase()
+  if (!lowerQuery) return models
 
-  const lowerQuery = query.toLowerCase()
   return models.filter(
     (m) =>
       m.model_name?.toLowerCase().includes(lowerQuery) ||
@@ -113,7 +113,7 @@ export function filterByEndpointType(
 ): PricingModel[] {
   if (endpointType === ENDPOINT_TYPES.ALL) return models
   return models.filter((m) =>
-    m.supported_endpoint_types?.includes(endpointType)
+    m.supported_endpoint_types?.some((type) => type.trim() === endpointType)
   )
 }
 

@@ -62,7 +62,6 @@ function countBy(
 
 export function PricingSidebar(props: PricingSidebarProps) {
   const { t } = useTranslation()
-  const endpointTypeLabels = getEndpointTypeLabels(t)
 
   const vendorOptions: FilterOption[] = [
     {
@@ -100,23 +99,28 @@ export function PricingSidebar(props: PricingSidebarProps) {
     })),
   ]
 
-  const endpointOptions: FilterOption[] = [
-    {
-      value: ENDPOINT_TYPES.ALL,
-      label: endpointTypeLabels[ENDPOINT_TYPES.ALL],
-      count: props.models.length,
-    },
-    ...Object.entries(endpointTypeLabels)
-      .filter(([value]) => value !== ENDPOINT_TYPES.ALL)
-      .map(([value, label]) => ({
-        value,
-        label,
-        count: countBy(
-          props.models,
-          (model) => model.supported_endpoint_types?.includes(value) ?? false
-        ),
-      })),
-  ]
+  // Preserve the built-in order, then append custom types from visible models.
+  const endpointLabels = new Map(Object.entries(getEndpointTypeLabels(t)))
+  const endpointCounts = new Map<string, number>([
+    [ENDPOINT_TYPES.ALL, props.models.length],
+  ])
+  for (const model of props.models) {
+    const types = new Set(
+      model.supported_endpoint_types?.map((type) => type.trim())
+    )
+    for (const value of types) {
+      if (!value || value === ENDPOINT_TYPES.ALL) continue
+      if (!endpointLabels.has(value)) endpointLabels.set(value, value)
+      endpointCounts.set(value, (endpointCounts.get(value) ?? 0) + 1)
+    }
+  }
+  const endpointOptions: FilterOption[] = [...endpointLabels]
+    .filter(([value]) => endpointCounts.has(value))
+    .map(([value, label]) => ({
+      value,
+      label,
+      count: endpointCounts.get(value),
+    }))
 
   return (
     <aside

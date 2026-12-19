@@ -78,7 +78,7 @@ afterEach(() => {
   localStorage.clear()
 })
 
-async function renderCatalog() {
+async function renderCatalog(initialPath = '/pricing/') {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
@@ -94,7 +94,7 @@ async function renderCatalog() {
   })
   const router = createRouter({
     routeTree: root.addChildren([route]),
-    history: createMemoryHistory({ initialEntries: ['/pricing/'] }),
+    history: createMemoryHistory({ initialEntries: [initialPath] }),
   })
   await router.load()
   render(
@@ -132,13 +132,17 @@ test.each(['http', 'response'])(
   }
 )
 
-test('active billing expressions keep catalog categories and sidebar selection synchronized when either control changes or resets the filter', async () => {
+function mockPricing(pricing: PricingData) {
   vi.spyOn(api, 'get').mockImplementation(async (url) => ({
     data:
       url === '/api/pricing'
-        ? payload
+        ? pricing
         : { success: true, data: { models: [] } },
   }))
+}
+
+test('active billing expressions keep catalog categories and sidebar selection synchronized when either control changes or resets the filter', async () => {
+  mockPricing(payload)
   const user = await renderCatalog()
   await screen.findByRole('article', { name: 'chat-model' })
   const categories = within(
@@ -182,4 +186,68 @@ test('active billing expressions keep catalog categories and sidebar selection s
     categories.getByRole('button', { name: /^All Models/ })
   ).toHaveAttribute('aria-pressed', 'true')
   expect(screen.getAllByRole('article')).toHaveLength(2)
+})
+
+test('endpoint filters list only advertised types and selecting a custom endpoint finds its models', async () => {
+  mockPricing({
+    ...payload,
+    data: [
+      {
+        ...payload.data[0],
+        supported_endpoint_types: [
+          'deepseek-tools-search',
+          ' local-chat ',
+          'local-chat ',
+          'openai',
+          '',
+          ' ',
+          'all',
+        ],
+      },
+      {
+        ...payload.data[1],
+        supported_endpoint_types: ['image-generation', 'openai'],
+      },
+    ],
+    supported_endpoint: { hidden: '/private' },
+  })
+  const user = await renderCatalog()
+  await user.click(await screen.findByRole('button', { name: 'Filter' }))
+  const drawer = within(await screen.findByRole('dialog'))
+  await user.click(drawer.getByRole('button', { name: 'Endpoint Type' }))
+  const options = within(
+    await drawer.findByRole('group', { name: 'Endpoint Type' })
+  )
+  const buttons = options.getAllByRole('button')
+  expect(buttons).toHaveLength(5)
+  expect(buttons[0]).toHaveAccessibleName(/^All Types\s*2$/)
+  expect(buttons[1]).toHaveAccessibleName(/^Chat\s*2$/)
+  expect(buttons[2]).toHaveAccessibleName(/^Image\s*1$/)
+  expect(
+    options.getByRole('button', { name: /^deepseek-tools-search\s*1$/ })
+  ).toBeVisible()
+  await user.click(options.getByRole('button', { name: /^local-chat\s*1$/ }))
+  await user.click(drawer.getByRole('button', { name: 'Done' }))
+  expect(
+    await screen.findByRole('article', { name: 'chat-model' })
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('article', { name: 'image-model' })
+  ).not.toBeInTheDocument()
+})
+
+test('All Types clears an outdated endpoint bookmark when no current models advertise endpoints', async () => {
+  mockPricing(payload)
+  const user = await renderCatalog('/pricing/?endpointType=retired')
+  await screen.findByText('No models found')
+  await user.click(screen.getByRole('button', { name: 'Filter' }))
+  const drawer = within(await screen.findByRole('dialog'))
+  await user.click(drawer.getByRole('button', { name: 'Endpoint Type' }))
+  const options = within(
+    await drawer.findByRole('group', { name: 'Endpoint Type' })
+  )
+  expect(options.getAllByRole('button')).toHaveLength(1)
+  await user.click(options.getByRole('button', { name: /^All Types\s*2$/ }))
+  await user.click(drawer.getByRole('button', { name: 'Done' }))
+  expect(await screen.findAllByRole('article')).toHaveLength(2)
 })
