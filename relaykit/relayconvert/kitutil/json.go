@@ -7,12 +7,27 @@ package kitutil
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"io"
 	"unsafe"
 )
 
 func Unmarshal(data []byte, v any) error {
 	return json.Unmarshal(data, v)
+}
+
+// UnmarshalWithNumber keeps arbitrary function arguments and tool results
+// lossless across protocols, including numeric IDs outside float64 precision.
+func UnmarshalWithNumber(data []byte, v any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	if err := decoder.Decode(v); err != nil {
+		return err
+	}
+	if len(bytes.Trim(data[decoder.InputOffset():], " \n\r\t")) != 0 {
+		return errors.New("unexpected trailing JSON value")
+	}
+	return nil
 }
 
 func UnmarshalJsonStr(data string, v any) error {

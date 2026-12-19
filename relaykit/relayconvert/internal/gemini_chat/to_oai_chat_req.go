@@ -26,6 +26,7 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 	}
 
 	var messages []dto.Message
+	history := geminiToolHistory{pending: make(map[string]string), byName: make(map[string][]string)}
 	for _, content := range geminiRequest.Contents {
 		message := dto.Message{
 			Role: convertGeminiRoleToOpenAI(content.Role),
@@ -47,8 +48,12 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 				}
 				mediaContents = append(mediaContents, mediaContent)
 			} else if part.FunctionCall != nil {
+				id, err := history.register(part.FunctionCall)
+				if err != nil {
+					return nil, err
+				}
 				toolCall := dto.ToolCallRequest{
-					ID:   fmt.Sprintf("call_%d", len(toolCalls)+1),
+					ID:   id,
 					Type: "function",
 					Function: dto.FunctionRequest{
 						Name:      part.FunctionCall.FunctionName,
@@ -57,10 +62,11 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 				}
 				toolCalls = append(toolCalls, toolCall)
 			} else if part.FunctionResponse != nil {
-				toolMessage := dto.Message{
-					Role:       "tool",
-					ToolCallId: fmt.Sprintf("call_%d", len(toolCalls)),
+				id, err := history.resolve(part.FunctionResponse)
+				if err != nil {
+					return nil, err
 				}
+				toolMessage := dto.Message{Role: "tool", ToolCallId: id}
 				toolMessage.SetStringContent(jsonutil.ToJSONString(part.FunctionResponse.Response))
 				messages = append(messages, toolMessage)
 			}
@@ -85,13 +91,13 @@ func GeminiGenerateContentRequestToOpenAIChat(geminiRequest *dto.GeminiChatReque
 	if geminiRequest.GenerationConfig.Temperature != nil {
 		openaiRequest.Temperature = geminiRequest.GenerationConfig.Temperature
 	}
-	if geminiRequest.GenerationConfig.TopP != nil && *geminiRequest.GenerationConfig.TopP > 0 {
+	if geminiRequest.GenerationConfig.TopP != nil {
 		openaiRequest.TopP = kitutil.GetPointer(*geminiRequest.GenerationConfig.TopP)
 	}
-	if geminiRequest.GenerationConfig.TopK != nil && *geminiRequest.GenerationConfig.TopK > 0 {
+	if geminiRequest.GenerationConfig.TopK != nil {
 		openaiRequest.TopK = kitutil.GetPointer(int(*geminiRequest.GenerationConfig.TopK))
 	}
-	if geminiRequest.GenerationConfig.MaxOutputTokens != nil && *geminiRequest.GenerationConfig.MaxOutputTokens > 0 {
+	if geminiRequest.GenerationConfig.MaxOutputTokens != nil {
 		openaiRequest.MaxTokens = kitutil.GetPointer(*geminiRequest.GenerationConfig.MaxOutputTokens)
 	}
 	if len(geminiRequest.GenerationConfig.StopSequences) > 0 {
@@ -176,4 +182,70 @@ func extractTextFromGeminiParts(parts []dto.GeminiPart) string {
 		}
 	}
 	return strings.Join(texts, "\n")
+}
+
+// Gemini permits omitted IDs. Match explicit results first by ID, otherwise
+// use the earliest unresolved call of this name, including repeated names.
+type geminiToolHistory struct {
+	next    int
+	pending map[string]string
+	byName  map[string][]string
+}
+
+func (h *geminiToolHistory) register(call *dto.FunctionCall) (string, error) {
+	id, err := geminiHistoryID(call.ID)
+	if err != nil {
+		return "", err
+	}
+	if len(h.pending) == 0 {
+		clear(h.byName)
+	}
+	for id == "" {
+		h.next++
+		candidate := fmt.Sprintf("call_%d", h.next)
+		if _, exists := h.pending[candidate]; !exists {
+			id = candidate
+		}
+	}
+	if _, exists := h.pending[id]; exists {
+		return "", types.NewErrorWithStatusCode(errors.New("duplicate pending function call ID"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+	}
+	h.pending[id] = call.FunctionName
+	h.byName[call.FunctionName] = append(h.byName[call.FunctionName], id)
+	return id, nil
+}
+
+func (h *geminiToolHistory) resolve(result *dto.GeminiFunctionResponse) (string, error) {
+	id, err := geminiHistoryID(result.ID)
+	if err != nil {
+		return "", err
+	}
+	if id == "" {
+		queue := h.byName[result.Name]
+		for len(queue) > 0 {
+			candidate := queue[0]
+			queue = queue[1:]
+			if h.pending[candidate] == result.Name {
+				id = candidate
+				break
+			}
+		}
+		h.byName[result.Name] = queue
+	}
+	if name, exists := h.pending[id]; !exists || name != result.Name {
+		return "", types.NewErrorWithStatusCode(errors.New("unmatched function response"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+	}
+	delete(h.pending, id)
+	return id, nil
+}
+
+func geminiHistoryID(raw []byte) (string, error) {
+	if len(raw) == 0 {
+		return "", nil
+	}
+	var id string
+	if kitutil.Unmarshal(raw, &id) != nil || strings.TrimSpace(id) == "" {
+		return "", types.NewErrorWithStatusCode(errors.New("invalid function call ID"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+	}
+	return id, nil
 }

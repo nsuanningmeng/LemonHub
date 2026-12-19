@@ -155,6 +155,9 @@ func OpenAIResponsesRequestToGeminiChat(c context.Context, req *dto.OpenAIRespon
 			}
 			sharedgemini.AttachFunctionCallThoughtSignature(opts, &part)
 			if callID != "" {
+				if _, exists := callNames[callID]; exists {
+					return nil, types.NewErrorWithStatusCode(errors.New("duplicate pending function call ID"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+				}
 				callNames[callID] = part.FunctionCall.FunctionName
 			}
 			appendGeminiContentPart(geminiRequest, "model", part)
@@ -297,6 +300,7 @@ func responsesFunctionCallItemToGeminiPart(item map[string]any) (dto.GeminiPart,
 	callID := CallID(item)
 	return dto.GeminiPart{
 		FunctionCall: &dto.FunctionCall{
+			ID:           sharedgemini.FunctionID(callID),
 			FunctionName: name,
 			Arguments:    ObjectValue(item["arguments"], "arguments"),
 		},
@@ -308,10 +312,14 @@ func responsesFunctionCallItemToGeminiPart(item map[string]any) (dto.GeminiPart,
 func responsesFunctionOutputItemToGeminiPart(c context.Context, item map[string]any, callNames map[string]string, model string) (dto.GeminiPart, []dto.GeminiPart, error) {
 	callID := CallID(item)
 	name := strings.TrimSpace(kitutil.Interface2String(item["name"]))
-	if name == "" {
-		name = callNames[callID]
+	if callName, exists := callNames[callID]; exists {
+		if name != "" && name != callName {
+			return dto.GeminiPart{}, nil, types.NewErrorWithStatusCode(errors.New("function result name conflicts with call_id"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+		}
+		name = callName
+		delete(callNames, callID)
 	}
-	response := &dto.GeminiFunctionResponse{Name: name, Response: GeminiResponseMap(item["output"])}
+	response := &dto.GeminiFunctionResponse{ID: sharedgemini.FunctionID(callID), Name: name, Response: GeminiResponseMap(item["output"])}
 	text, attachments, err := responsesToolOutputToChat(item["output"])
 	if err != nil {
 		return dto.GeminiPart{}, nil, err

@@ -12,7 +12,8 @@
               "name": "get_weather",
               "args": {
                 "city": "Paris"
-              }
+              },
+              "id": "toolu_abc"
             }
           }
         ]

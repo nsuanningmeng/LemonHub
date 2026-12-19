@@ -3,6 +3,7 @@ package oaichat
 import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/convmeta"
+	sharedgemini "github.com/QuantumNous/new-api/relaykit/relayconvert/internal/shared/gemini"
 	kitutil "github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 )
 
@@ -67,7 +68,7 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 		for _, toolCall := range toolCalls {
 			var args map[string]interface{}
 			if toolCall.Function.Arguments != "" {
-				if err := kitutil.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
+				if err := kitutil.UnmarshalWithNumber([]byte(toolCall.Function.Arguments), &args); err != nil {
 					args = map[string]interface{}{"arguments": toolCall.Function.Arguments}
 				}
 			} else {
@@ -76,6 +77,7 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 
 			part := dto.GeminiPart{
 				FunctionCall: &dto.FunctionCall{
+					ID:           sharedgemini.FunctionID(toolCall.ID),
 					FunctionName: toolCall.Function.Name,
 					Arguments:    args,
 				},
@@ -171,7 +173,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 				// 解析参数
 				var args map[string]interface{}
 				if toolCall.Function.Arguments != "" {
-					if err := kitutil.Unmarshal([]byte(toolCall.Function.Arguments), &args); err != nil {
+					if err := kitutil.UnmarshalWithNumber([]byte(toolCall.Function.Arguments), &args); err != nil {
 						args = map[string]interface{}{"arguments": toolCall.Function.Arguments}
 					}
 				} else {
@@ -180,6 +182,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 
 				part := dto.GeminiPart{
 					FunctionCall: &dto.FunctionCall{
+						ID:           sharedgemini.FunctionID(toolCall.ID),
 						FunctionName: toolCall.Function.Name,
 						Arguments:    args,
 					},

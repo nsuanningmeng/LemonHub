@@ -163,11 +163,11 @@ func responsesObjectValue(value any, fallbackKey string) map[string]any {
 		return typed
 	case string:
 		var object map[string]any
-		if err := kitutil.Unmarshal([]byte(typed), &object); err == nil {
+		if err := kitutil.UnmarshalWithNumber([]byte(typed), &object); err == nil {
 			return object
 		}
 		var array []any
-		if err := kitutil.Unmarshal([]byte(typed), &array); err == nil {
+		if err := kitutil.UnmarshalWithNumber([]byte(typed), &array); err == nil {
 			return map[string]any{fallbackKey: array}
 		}
 		return map[string]any{fallbackKey: typed}
@@ -190,11 +190,11 @@ func responsesGeminiResponseMap(value any) map[string]interface{} {
 		return typed
 	case string:
 		var object map[string]interface{}
-		if err := kitutil.Unmarshal([]byte(typed), &object); err == nil {
+		if err := kitutil.UnmarshalWithNumber([]byte(typed), &object); err == nil {
 			return object
 		}
 		var array []interface{}
-		if err := kitutil.Unmarshal([]byte(typed), &array); err == nil {
+		if err := kitutil.UnmarshalWithNumber([]byte(typed), &array); err == nil {
 			return map[string]interface{}{"result": array}
 		}
 		return map[string]interface{}{"content": typed}

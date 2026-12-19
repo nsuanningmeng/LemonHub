@@ -318,6 +318,16 @@ type GeminiFunctionResponse struct {
 	ID           json.RawMessage        `json:"id,omitempty"`
 }
 
+func (call *FunctionCall) UnmarshalJSON(data []byte) error {
+	type plain FunctionCall
+	return kitutil.UnmarshalWithNumber(data, (*plain)(call))
+}
+
+func (response *GeminiFunctionResponse) UnmarshalJSON(data []byte) error {
+	type plain GeminiFunctionResponse
+	return kitutil.UnmarshalWithNumber(data, (*plain)(response))
+}
+
 type GeminiPartExecutableCode struct {
 	Language string `json:"language,omitempty"`
 	Code     string `json:"code,omitempty"`

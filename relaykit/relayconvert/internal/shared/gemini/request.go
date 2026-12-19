@@ -10,6 +10,15 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 )
 
+// FunctionID preserves a supplied call identifier and omits absent Gemini IDs.
+func FunctionID(id string) []byte {
+	if id == "" {
+		return nil
+	}
+	raw, _ := kitutil.Marshal(id)
+	return raw
+}
+
 var SupportedMimeTypes = map[string]bool{
 	"image/gif":                 true,
 	"image/avif":                true,

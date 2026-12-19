@@ -256,15 +256,20 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			name := ""
 			if message.Name != nil {
 				name = *message.Name
-			} else if val, exists := toolCallIDs[message.ToolCallId]; exists {
+			}
+			if val, exists := toolCallIDs[message.ToolCallId]; exists && message.ToolCallId != "" {
+				if name != "" && name != val {
+					return nil, types.NewErrorWithStatusCode(errors.New("tool result name conflicts with tool_call_id"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+				}
 				name = val
+				delete(toolCallIDs, message.ToolCallId)
 			}
 			var contentMap map[string]interface{}
 			contentStr := message.StringContent()
 
-			if err := kitutil.Unmarshal([]byte(contentStr), &contentMap); err != nil {
+			if err := kitutil.UnmarshalWithNumber([]byte(contentStr), &contentMap); err != nil {
 				var contentSlice []interface{}
-				if err := kitutil.Unmarshal([]byte(contentStr), &contentSlice); err == nil {
+				if err := kitutil.UnmarshalWithNumber([]byte(contentStr), &contentSlice); err == nil {
 					contentMap = map[string]interface{}{"result": contentSlice}
 				} else {
 					contentMap = map[string]interface{}{"content": contentStr}
@@ -272,6 +277,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			}
 
 			functionResp := &dto.GeminiFunctionResponse{
+				ID:       sharedgemini.FunctionID(message.ToolCallId),
 				Name:     name,
 				Response: contentMap,
 			}
@@ -292,12 +298,13 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 			for _, call := range message.ParseToolCalls() {
 				args := map[string]interface{}{}
 				if call.Function.Arguments != "" {
-					if kitutil.Unmarshal([]byte(call.Function.Arguments), &args) != nil {
-						return nil, fmt.Errorf("invalid arguments for function %s, args: %s", call.Function.Name, call.Function.Arguments)
+					if kitutil.UnmarshalWithNumber([]byte(call.Function.Arguments), &args) != nil || args == nil {
+						return nil, types.NewErrorWithStatusCode(errors.New("invalid function call arguments"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
 					}
 				}
 				toolCall := dto.GeminiPart{
 					FunctionCall: &dto.FunctionCall{
+						ID:           sharedgemini.FunctionID(call.ID),
 						FunctionName: call.Function.Name,
 						Arguments:    args,
 					},
@@ -306,7 +313,12 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					signatureAttached = true
 				}
 				parts = append(parts, toolCall)
-				toolCallIDs[call.ID] = call.Function.Name
+				if call.ID != "" {
+					if _, exists := toolCallIDs[call.ID]; exists {
+						return nil, types.NewErrorWithStatusCode(errors.New("duplicate pending tool call ID"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
+					}
+					toolCallIDs[call.ID] = call.Function.Name
+				}
 			}
 		}
 
