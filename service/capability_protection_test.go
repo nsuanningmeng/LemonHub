@@ -71,6 +71,7 @@ func TestCapabilityProtectionTrimWholeTurns(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			original := strings.ReplaceAll(tc.original, "OLD", long)
 			require.NoError(t, common.UnmarshalJsonStr(original, tc.request))
+			assert.False(t, CapabilityHasExternalContext(tc.request))
 			profile := model.ChannelCapability{Strategy: "trim", ContextLimit: 128, ReserveTokens: 32}
 			result, action := ProtectCapabilityRequest(tc.request, profile, 0, dto.ChannelSettings{})
 			require.Equal(t, "trim", action)
@@ -218,6 +219,49 @@ func TestCapabilityProtectionSkipsUnsafeOptionalEdits(t *testing.T) {
 			got, action = ProtectCapabilityRequest(tc.req, profile, 600, dto.ChannelSettings{})
 			assert.Equal(t, "reject", action, "an uninspectable payload cannot be trimmed to bypass known overflow")
 			assert.Same(t, tc.req, got)
+		})
+	}
+}
+
+func TestCapabilityProtectionPreservesExternalContext(t *testing.T) {
+	const gemini = `"systemInstruction":{"parts":[{"text":"keep"}]},"contents":[{"role":"user","parts":[{"text":"first"}]},{"role":"model","parts":[{"text":"answer"}]},{"role":"user","parts":[{"text":"last"}]}]}`
+	const claude = `"system":"keep","max_tokens":16,"messages":[{"role":"user","content":"first"},{"role":"assistant","content":"answer"},{"role":"user","content":"last"}]}`
+	for _, tc := range []struct {
+		name    string
+		request dto.Request
+		body    string
+	}{
+		{"gemini continuation", &dto.GeminiChatRequest{}, `{"continuationToken":"next",` + gemini},
+		{"gemini snake continuation", &dto.GeminiChatRequest{}, `{"continuation_token":"next",` + gemini},
+		{"gemini cache", &dto.GeminiChatRequest{}, `{"cachedContent":"cachedContents/123",` + gemini},
+		{"claude container", &dto.ClaudeRequest{}, `{"container":"c123",` + claude},
+		{"claude beta container", &dto.ClaudeRequest{}, `{"container":{"id":"c123"},` + claude},
+		{"responses conversation", &dto.OpenAIResponsesRequest{}, `{"conversation":"conv_1","input":"continue"}`},
+		{"responses history", &dto.OpenAIResponsesRequest{}, `{"previous_response_id":"resp_1","input":"continue"}`},
+		{"responses template", &dto.OpenAIResponsesRequest{}, `{"prompt":{"id":"pmpt_1"},"input":"continue"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			require.NoError(t, common.UnmarshalJsonStr(tc.body, tc.request))
+			assert.True(t, CapabilityHasExternalContext(tc.request))
+			before, err := common.Marshal(tc.request)
+			require.NoError(t, err)
+			profile := model.ChannelCapability{Strategy: "monitor", ContextLimit: 512}
+			got, action := ProtectCapabilityRequest(tc.request, profile, 513, dto.ChannelSettings{})
+			assert.Empty(t, action)
+			assert.Same(t, tc.request, got)
+
+			profile.ReinforceAt, profile.Reminder = 32, "guard"
+			got, action = ProtectCapabilityRequest(tc.request, profile, 100, dto.ChannelSettings{})
+			assert.Empty(t, action)
+			assert.Same(t, tc.request, got)
+
+			profile.Strategy = "trim"
+			got, action = ProtectCapabilityRequest(tc.request, profile, 513, dto.ChannelSettings{})
+			assert.Equal(t, "reject", action)
+			assert.Same(t, tc.request, got)
+			after, err := common.Marshal(tc.request)
+			require.NoError(t, err)
+			assert.Equal(t, before, after)
 		})
 	}
 }

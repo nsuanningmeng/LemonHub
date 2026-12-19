@@ -1,10 +1,14 @@
 package model
 
+import "gorm.io/gorm"
+
 // CapabilitySettings governs only registered profiles. Zero budgets prohibit probes.
 type CapabilitySettings struct {
 	ID                 int   `json:"-" gorm:"primaryKey;autoIncrement:false"`
 	Enabled            bool  `json:"enabled"`
 	ProbesEnabled      bool  `json:"probes_enabled"`
+	GeminiOnly         bool  `json:"gemini_only"`
+	GeminiDefaults     *bool `json:"gemini_defaults"`
 	DailyTokens        int64 `json:"daily_tokens"`
 	ChannelDailyTokens int64 `json:"channel_daily_tokens"`
 	CooldownHours      int   `json:"cooldown_hours"`
@@ -12,25 +16,29 @@ type CapabilitySettings struct {
 }
 
 type ChannelCapability struct {
-	ID               int    `json:"id" gorm:"primaryKey"`
-	Identity         string `json:"-" gorm:"column:identity_hash;size:64;uniqueIndex"`
-	ChannelID        int    `json:"channel_id" gorm:"index"`
-	ChannelName      string `json:"channel_name" gorm:"-"`
-	Model            string `json:"model" gorm:"size:255"`
-	UpstreamModel    string `json:"upstream_model" gorm:"size:255"`
-	Protocol         string `json:"protocol" gorm:"size:16"`
-	KeyFingerprint   string `json:"key_fingerprint" gorm:"size:32"`
-	RouteHash        string `json:"-" gorm:"size:64"`
-	ConfigVersion    int64  `json:"config_version"`
-	Strategy         string `json:"strategy" gorm:"size:16"`
-	ContextLimit     int    `json:"context_limit"`
-	ReserveTokens    int    `json:"reserve_tokens"`
-	ReinforceAt      int    `json:"reinforce_at"`
-	Reminder         string `json:"reminder" gorm:"type:text"`
-	ProbeTarget      int    `json:"probe_target"`
-	AutoProbe        bool   `json:"auto_probe"`
-	InitialProbeMode string `json:"initial_probe_mode" gorm:"size:16"`
-	Locked           bool   `json:"locked"`
+	ID               int            `json:"id" gorm:"primaryKey"`
+	DeletedAt        gorm.DeletedAt `json:"-" gorm:"index"`
+	Identity         string         `json:"-" gorm:"column:identity_hash;size:64;uniqueIndex"`
+	ChannelID        int            `json:"channel_id" gorm:"index"`
+	ChannelName      string         `json:"channel_name" gorm:"-"`
+	GeminiDefault    bool           `json:"gemini_default" gorm:"index"`
+	GeminiChannel    bool           `json:"gemini_channel" gorm:"-"`
+	Model            string         `json:"model" gorm:"size:255"`
+	UpstreamModel    string         `json:"upstream_model" gorm:"size:255"`
+	Protocol         string         `json:"protocol" gorm:"size:16"`
+	ProtocolData     string         `json:"-" gorm:"type:text"`
+	KeyFingerprint   string         `json:"key_fingerprint" gorm:"size:32"`
+	RouteHash        string         `json:"-" gorm:"size:64"`
+	ConfigVersion    int64          `json:"config_version"`
+	Strategy         string         `json:"strategy" gorm:"size:16"`
+	ContextLimit     int            `json:"context_limit"`
+	ReserveTokens    int            `json:"reserve_tokens"`
+	ReinforceAt      int            `json:"reinforce_at"`
+	Reminder         string         `json:"reminder" gorm:"type:text"`
+	ProbeTarget      int            `json:"probe_target"`
+	AutoProbe        bool           `json:"auto_probe"`
+	InitialProbeMode string         `json:"initial_probe_mode" gorm:"size:16"`
+	Locked           bool           `json:"locked"`
 
 	// Empty mode on migrated profiles is equivalent to automatic local checks.
 	BehaviorMode      string `json:"behavior_mode" gorm:"size:12"`
@@ -68,20 +76,24 @@ type ChannelCapability struct {
 
 // CapabilityProbe stores only test metadata. It never contains user input or credentials.
 type CapabilityProbe struct {
-	ID             int    `json:"id" gorm:"primaryKey"`
-	ProfileID      int    `json:"profile_id" gorm:"index"`
-	Identity       string `json:"-" gorm:"column:identity_hash;size:64;index"`
-	ChannelID      int    `json:"channel_id"`
-	ConfigVersion  int64  `json:"-"`
-	Reason         string `json:"reason" gorm:"size:24"`
-	Result         string `json:"result" gorm:"size:32"`
-	Target         int    `json:"target"`
-	ReservedTokens int    `json:"reserved_tokens"`
-	Tokens         int    `json:"tokens"`
-	StartedAt      int64  `json:"started_at" gorm:"index"`
-	FinishedAt     int64  `json:"finished_at"`
-	Instruction    bool   `json:"instruction"`
-	Head           bool   `json:"head"`
-	Middle         bool   `json:"middle"`
-	Tail           bool   `json:"tail"`
+	ID               int    `json:"id" gorm:"primaryKey"`
+	ProfileID        int    `json:"profile_id" gorm:"index"`
+	Identity         string `json:"-" gorm:"column:identity_hash;size:64;index"`
+	ChannelID        int    `json:"channel_id"`
+	ConfigVersion    int64  `json:"-"`
+	Reason           string `json:"reason" gorm:"size:24"`
+	UpstreamProtocol string `json:"upstream_protocol" gorm:"size:16"`
+	ProbeIngress     string `json:"probe_ingress" gorm:"size:16"`
+	ProtocolSource   string `json:"protocol_source" gorm:"size:16"`
+	DiagnosticOnly   bool   `json:"diagnostic_only"`
+	Result           string `json:"result" gorm:"size:32"`
+	Target           int    `json:"target"`
+	ReservedTokens   int    `json:"reserved_tokens"`
+	Tokens           int    `json:"tokens"`
+	StartedAt        int64  `json:"started_at" gorm:"index"`
+	FinishedAt       int64  `json:"finished_at"`
+	Instruction      bool   `json:"instruction"`
+	Head             bool   `json:"head"`
+	Middle           bool   `json:"middle"`
+	Tail             bool   `json:"tail"`
 }

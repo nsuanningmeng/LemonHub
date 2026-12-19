@@ -80,6 +80,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			c.Set("relay_stream_error_emitted", true)
 		}
 	}
+	var evidence claudeCapabilityStream
 	compatErr := scanClaudeStream(c, resp, info, claudeInfo, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)
@@ -90,6 +91,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			streamErr = types.NewOpenAIError(errors.New("invalid Claude stream event"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 			sr.Stop(streamErr)
 			return
+		}
+		if info.CapabilityProtocol != "" {
+			evidence.observe(&event)
 		}
 		if upstreamError := event.GetClaudeError(); upstreamError != nil && upstreamError.Type != "" {
 			streamErr = types.WithClaudeError(*upstreamError, http.StatusBadGateway)
@@ -153,6 +157,9 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	})
 	if streamErr == nil {
 		streamErr = compatErr
+	}
+	if info.CapabilityProtocol != "" && (streamErr != nil || !evidence.complete()) {
+		info.CapabilityProtocol = ""
 	}
 	if streamErr != nil {
 		original := streamErr

@@ -8,9 +8,11 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -55,12 +57,23 @@ func capabilityError(c *gin.Context, err error) {
 
 // Only aggregates cross the admin API. Prompt groups, actors and replay
 // fingerprints are private to the learner.
-type capabilityView struct {
-	model.ChannelCapability
-	Behavior service.BehaviorSummary `json:"behavior"`
+type capabilityProtocolSelection struct {
+	Status           string `json:"status"`
+	UpstreamProtocol string `json:"upstream_protocol,omitempty"`
+	ProbeIngress     string `json:"probe_ingress,omitempty"`
+	Source           string `json:"source,omitempty"`
+	SucceededAt      int64  `json:"succeeded_at,omitempty"`
+	UnsupportedAt    int64  `json:"unsupported_at,omitempty"`
 }
 
-func channelCapabilityView(p model.ChannelCapability) capabilityView {
+type capabilityView struct {
+	ProtocolSelection capabilityProtocolSelection `json:"protocol_selection"`
+	model.ChannelCapability
+	Behavior         service.BehaviorSummary `json:"behavior"`
+	ProbeOutputLimit int                     `json:"probe_output_limit"`
+}
+
+func channelCapabilityView(p model.ChannelCapability, peers ...model.ChannelCapability) capabilityView {
 	if p.InitialProbeMode == "" {
 		p.InitialProbeMode = "on_demand"
 	}
@@ -68,8 +81,20 @@ func channelCapabilityView(p model.ChannelCapability) capabilityView {
 		p.BehaviorMode = "auto"
 	}
 	summary := service.CapabilityBehaviorSummary(&p)
-	p.BehaviorData = ""
-	return capabilityView{p, summary}
+	selection := capabilityProtocolSelection{Status: "unknown"}
+	if p.State != "stale" {
+		if candidates := service.CapabilityProtocolCandidates(p, peers, time.Now()); len(candidates) != 0 {
+			e := candidates[0]
+			selection.UpstreamProtocol, selection.ProbeIngress, selection.Source = e.UpstreamProtocol, e.Ingress, e.Source
+			if e.Unsupported {
+				selection.Status, selection.UnsupportedAt = "unsupported", e.At/1000
+			} else {
+				selection.Status, selection.SucceededAt = "ready", e.At/1000
+			}
+		}
+	}
+	p.BehaviorData, p.ProtocolData = "", ""
+	return capabilityView{ChannelCapability: p, ProtocolSelection: selection, Behavior: summary, ProbeOutputLimit: capabilityProbeOutputLimit(p)}
 }
 
 func ListChannelCapabilities(c *gin.Context) {
@@ -90,6 +115,18 @@ func ListChannelCapabilities(c *gin.Context) {
 	}
 	// Bound resident learner data even for a large admin list. The response
 	// contains summaries only and must never retain the private histories.
+	// Index once. A key-specific view needs at most four matching
+	// siblings and four channel-wide profiles, even on large key pools.
+	grouped := make(map[capabilityRoute][]model.ChannelCapability)
+	for _, p := range profiles {
+		if p.ProtocolData == "" || p.State == "stale" {
+			continue
+		}
+		key := capabilityRoute{channel: p.ChannelID, model: p.Model, key: p.KeyFingerprint}
+		grouped[key] = append(grouped[key], p)
+		key.key = "*"
+		grouped[key] = append(grouped[key], p)
+	}
 	views := make([]capabilityView, 0, len(profiles))
 	for chunk := range slices.Chunk(profiles, 64) {
 		ids := make([]int, len(chunk))
@@ -105,26 +142,52 @@ func ListChannelCapabilities(c *gin.Context) {
 			if h := histories[p.ID]; h.ConfigVersion == p.ConfigVersion {
 				p.BehaviorData = h.BehaviorData
 			}
-			views = append(views, channelCapabilityView(p))
+			key := capabilityRoute{channel: p.ChannelID, model: p.Model, key: "*"}
+			peers := grouped[key]
+			if p.KeyFingerprint != "" {
+				key.key = p.KeyFingerprint
+				matching := grouped[key]
+				key.key = ""
+				peers = slices.Concat(matching, grouped[key])
+			}
+			views = append(views, channelCapabilityView(p, peers...))
 		}
+	}
+	if settings.GeminiDefaults == nil {
+		settings.GeminiDefaults = common.GetPointer(true)
 	}
 	common.ApiSuccess(c, gin.H{"profiles": views, "settings": settings, "history": history, "used_today": total, "channel_usage": byChannel})
 }
 
 func SaveCapabilitySettings(c *gin.Context) {
-	var opt model.CapabilitySettings
+	// Older dashboards must not accidentally lift the Gemini-only spending restriction.
+	var opt struct {
+		model.CapabilitySettings
+		GeminiOnly *bool `json:"gemini_only"`
+	}
 	if err := common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 16384), &opt); err != nil ||
 		opt.DailyTokens < 0 || opt.DailyTokens > 100000000 || opt.ChannelDailyTokens < 0 || opt.ChannelDailyTokens > 100000000 ||
 		opt.CooldownHours < 1 || opt.CooldownHours > 720 || opt.AnomalyThreshold < 2 || opt.AnomalyThreshold > 100 {
 		capabilityError(c, errCapabilityInvalid)
 		return
 	}
-	if err := model.SaveCapabilitySettings(opt); err != nil {
+	if opt.GeminiOnly != nil {
+		opt.CapabilitySettings.GeminiOnly = *opt.GeminiOnly
+	}
+	if err := model.SaveCapabilitySettingsPatch(opt.CapabilitySettings, opt.GeminiOnly == nil); err != nil {
 		capabilityError(c, err)
 		return
 	}
+	saved, err := model.GetCapabilitySettingsContext(c.Request.Context())
+	if err != nil {
+		capabilityError(c, err)
+		return
+	}
+	if saved.GeminiDefaults == nil {
+		saved.GeminiDefaults = common.GetPointer(true)
+	}
 	refreshCapabilityPolicies()
-	common.ApiSuccess(c, opt)
+	common.ApiSuccess(c, saved)
 }
 
 // Only this allowlist can be set by the administrator. All measurements,
@@ -226,12 +289,19 @@ func bindCapabilityProfile(p *model.ChannelCapability, ch *model.Channel) error 
 		return errCapabilityInvalid
 	}
 	p.ChannelName = ch.Name
+	p.GeminiChannel = ch.Type == constant.ChannelTypeGemini
 	p.RouteHash = service.CapabilityRouteHash(ch, p.Model)
 	if p.RouteHash == "" {
 		return errCapabilityInvalid
 	}
 	p.UpstreamModel = info.UpstreamModelName
 	return nil
+}
+
+func capabilityIdentity(p *model.ChannelCapability) string {
+	data, _ := common.Marshal([]any{p.ChannelID, p.Model, p.Protocol, p.KeyFingerprint})
+	digest := sha256.Sum256(data)
+	return hex.EncodeToString(digest[:])
 }
 
 func capabilityKeyPresent(ch *model.Channel, fingerprint string) bool {
@@ -273,15 +343,24 @@ func CreateChannelCapability(c *gin.Context) {
 		capabilityError(c, err)
 		return
 	}
-	data, _ := common.Marshal([]any{p.ChannelID, p.Model, p.Protocol, p.KeyFingerprint})
-	digest := sha256.Sum256(data)
-	p.Identity = hex.EncodeToString(digest[:])
+	p.Identity = capabilityIdentity(&p)
 	if err := model.CreateCapability(&p); err != nil {
 		capabilityError(c, err)
 		return
 	}
 	refreshCapabilityPolicies()
 	common.ApiSuccess(c, channelCapabilityView(p))
+}
+
+// Keep budget use, cooldown and configuration, but never carry evidence
+// or pending retests to a different upstream model or credential.
+func resetCapabilityRoute(p *model.ChannelCapability, hash, upstream string) {
+	p.RouteHash, p.UpstreamModel = hash, upstream
+	p.ProtocolData = ""
+	p.State, p.LastResult, p.LastActor = "unknown", "", ""
+	p.BehaviorData, p.BehaviorKey, p.BehaviorTarget, p.BehaviorPendingAt = "", "", 0, 0
+	p.VerifiedTokens, p.InstructionTokens, p.FailedTokens, p.ObservedTokens, p.SuspectTokens = 0, 0, 0, 0, 0
+	p.Samples, p.UnknownSamples, p.Anomalies, p.Consecutive, p.LastAnomalyAt, p.LastObservedAt = 0, 0, 0, 0, 0, 0
 }
 
 func UpdateChannelCapability(c *gin.Context) {
@@ -312,13 +391,9 @@ func UpdateChannelCapability(c *gin.Context) {
 		if err := edit.apply(p); err != nil {
 			return err
 		}
+		p.GeminiDefault = false
 		if old.RouteHash != p.RouteHash || old.UpstreamModel != p.UpstreamModel {
-			// A rebind keeps spending, cooldown and manual controls, not old evidence.
-			p.RouteHash, p.UpstreamModel = old.RouteHash, old.UpstreamModel
-			p.State, p.LastResult, p.LastActor = "unknown", "", ""
-			p.BehaviorData = ""
-			p.VerifiedTokens, p.InstructionTokens, p.FailedTokens, p.ObservedTokens, p.SuspectTokens = 0, 0, 0, 0, 0
-			p.Samples, p.UnknownSamples, p.Anomalies, p.Consecutive, p.LastAnomalyAt, p.LastObservedAt = 0, 0, 0, 0, 0, 0
+			resetCapabilityRoute(p, old.RouteHash, old.UpstreamModel)
 		}
 		old = *p
 		return nil
@@ -329,6 +404,7 @@ func UpdateChannelCapability(c *gin.Context) {
 	}
 	refreshCapabilityPolicies()
 	old.ChannelName = ch.Name
+	old.GeminiChannel = ch.Type == constant.ChannelTypeGemini
 	common.ApiSuccess(c, channelCapabilityView(old))
 }
 

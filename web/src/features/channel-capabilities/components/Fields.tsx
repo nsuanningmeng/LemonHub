@@ -72,7 +72,7 @@ export function NumberField<T extends FieldValues>(
 }
 
 export function ToggleField<T extends FieldValues>(
-  props: FieldProps<T, boolean>
+  props: FieldProps<T, boolean | undefined>
 ) {
   return (
     <FormField

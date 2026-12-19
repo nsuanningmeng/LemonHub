@@ -461,6 +461,7 @@ func readGeminiGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
+	confirmGeminiProtocol(info, &output.response)
 	output.usage = buildUsageFromGeminiResponse(c, info, &output.response)
 	output.body, err = tools.adapt(body, &output.response, false)
 	if err != nil {

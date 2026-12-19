@@ -105,6 +105,9 @@ func TestCapabilityCapturePreservesWriterAndExcludesIncompleteDelivery(t *testin
 				require.ErrorIs(t, ctl.Flush(), downstream.flushErr)
 			}
 			downstream.statusPanic = fault == "status unavailable"
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
+			info.CapabilityProtocol = "chat"
+			assert.Nil(t, successfulCapabilityProtocol(c, info, "chat", "relay"))
 			assert.False(t, w.submit(c, info, service.CapabilityObservation{Reported: 32}))
 			w.release(c, info)
 			assert.Same(t, downstream, c.Writer)

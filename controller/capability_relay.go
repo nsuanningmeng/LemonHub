@@ -68,19 +68,8 @@ func (s *capabilityPolicies) alternative(c *gin.Context, info *relaycommon.Relay
 	if _, pinned := common.GetContextKey(c, constant.ContextKeyTokenSpecificChannelId); pinned || service.ShouldSkipRetryAfterChannelAffinityFailure(c) || c.Writer.Written() {
 		return nil
 	}
-	switch r := info.Request.(type) {
-	case *dto.OpenAIResponsesRequest:
-		if r.PreviousResponseID != "" || len(r.Conversation) > 0 || len(r.Prompt) > 0 {
-			return nil
-		}
-	case *dto.GeminiChatRequest:
-		if r.CachedContent != "" {
-			return nil
-		}
-	case *dto.ClaudeRequest:
-		if len(r.Container) > 0 {
-			return nil
-		}
+	if service.CapabilityHasExternalContext(info.Request) {
+		return nil
 	}
 	group := common.GetContextKeyString(c, constant.ContextKeyUsingGroup)
 	candidates := s.alternatives[capabilityRoute{model: route.model, protocol: route.protocol}]
@@ -142,6 +131,12 @@ func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *mod
 	}
 	route := capabilityRoute{channel: ch.Id, model: info.OriginModelName, protocol: capabilityProtocol(info)}
 	p := s.match(c, route)
+	if p == nil && ch.Type == constant.ChannelTypeGemini {
+		p = s.geminiConversion(route)
+	}
+	if p != nil && p.GeminiDefault && ch.Type != constant.ChannelTypeGemini {
+		return ch, nil, nil
+	}
 	if p == nil {
 		return ch, nil, nil
 	}
@@ -182,11 +177,14 @@ func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *mod
 	return ch, p, nil
 }
 
-func observeCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, p *model.ChannelCapability, apiErr *types.NewAPIError, capture *capabilityResponse) {
+func observeCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, p *model.ChannelCapability, apiErr *types.NewAPIError, capture *capabilityResponse, protocol *service.CapabilityProtocolEvent) {
 	if p == nil || info.CapabilityInput == nil || c.Request.Context().Err() != nil || info.IsPureDownstreamCancellation() {
 		return
 	}
-	obs := service.CapabilityObservation{ProfileID: p.ID, Version: p.ConfigVersion, At: time.Now().Unix(), UserID: info.UserId, Estimated: info.GetEstimatePromptTokens()}
+	obs := service.CapabilityObservation{Protocol: protocol, ProfileID: p.ID, Version: p.ConfigVersion, At: time.Now().Unix(), UserID: info.UserId, Estimated: info.GetEstimatePromptTokens()}
+	if p.ID == 0 && p.GeminiDefault {
+		obs.PendingGemini = p
+	}
 	if apiErr != nil {
 		if !service.IsCapabilityOverflow(apiErr.StatusCode, string(apiErr.GetErrorCode())) && !service.IsCapabilityOverflow(apiErr.StatusCode, apiErr.Error()) {
 			return

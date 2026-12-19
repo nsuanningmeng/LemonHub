@@ -20,7 +20,22 @@ import type { TFunction } from 'i18next'
 
 import type { StatusVariant } from '@/components/status-badge'
 
-import type { Profile, ProfileForm } from './types'
+import {
+  protocolNames,
+  type Probe,
+  type Profile,
+  type ProfileForm,
+} from './types'
+
+export function probeScopeLabel(t: TFunction, geminiOnly: boolean) {
+  return geminiOnly ? t('Gemini channels only') : t('All channel types')
+}
+
+export function geminiDefaultsNotice(t: TFunction) {
+  return t(
+    'If capability settings have never been saved, the first automatically created Gemini profile enables paid probes for Gemini channels only. This also applies after an upgrade. Budgets per UTC day are 65,536 tokens site-wide and 16,384 per channel. Saved switches and zero budgets take precedence.'
+  )
+}
 
 export function behaviorStatus(
   t: TFunction,
@@ -75,9 +90,50 @@ export function resultLabels(t: TFunction): Record<string, string> {
     instruction: t('Instruction missed'),
     recall: t('Recall incomplete'),
     baseline: t('Baseline failed'),
+    protocol_unsupported: t('Unsupported protocol'),
+    rate_limited: t('Rate Limited'),
+    timeout: t('Probe timed out'),
+    upstream_error: t('Upstream error'),
+    auth_error: t('Authentication failed'),
+    model_unavailable: t('Model unavailable'),
     error: t('Probe failed'),
     expired: t('Expired'),
   }
+}
+
+export function protocolSourceLabel(
+  t: TFunction,
+  source: Probe['protocol_source']
+) {
+  switch (source) {
+    case 'relay':
+      return t('Routed request')
+    case 'health_check':
+      return t('Channel health check')
+    case 'probe':
+      return t('Probe')
+    case 'manual':
+      return t('Manual')
+    default:
+      return t('Unknown')
+  }
+}
+
+export function upstreamLabel(
+  t: TFunction,
+  selection: NonNullable<Profile['protocol_selection']>
+) {
+  if (selection.status === 'unsupported') return t('Unsupported protocol')
+  if (selection.status === 'unknown') return t('Awaiting a compatible response')
+  return selection.upstream_protocol
+    ? (protocolNames[selection.upstream_protocol] ?? t('Unknown'))
+    : t('Unknown')
+}
+
+export function automaticProtocolNotice(t: TFunction) {
+  return t(
+    'Automatic probes wait for a successful response on a compatible protocol for this model and route.'
+  )
 }
 
 export function reasonLabels(t: TFunction): Record<string, string> {

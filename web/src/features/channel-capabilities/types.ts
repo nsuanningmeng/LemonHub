@@ -27,6 +27,9 @@ const whole = (min: number, max: number) =>
 export const settingsSchema = z.object({
   enabled: z.boolean(),
   probes_enabled: z.boolean(),
+  // Older servers omit these switches. Do not invent a preference on save.
+  gemini_only: z.boolean().optional(),
+  gemini_defaults: z.boolean().optional(),
   daily_tokens: whole(0, 100000000),
   channel_daily_tokens: whole(0, 100000000),
   cooldown_hours: whole(1, 720),
@@ -176,9 +179,22 @@ export interface BehaviorSummary {
   bands: { min_tokens: number; samples: number; failures: number }[]
 }
 
+interface ProtocolSelection {
+  status: 'ready' | 'unknown' | 'unsupported'
+  upstream_protocol?: ProfileForm['protocol']
+  probe_ingress?: ProfileForm['protocol']
+  source?: 'relay' | 'health_check' | 'probe'
+  succeeded_at?: number
+  unsupported_at?: number
+}
+
 export interface Profile extends ProfileForm {
   id: number
   channel_name: string
+  gemini_channel?: boolean
+  gemini_default?: boolean
+  probe_output_limit?: number
+  protocol_selection?: ProtocolSelection
   upstream_model: string
   key_fingerprint: string
   config_version: number
@@ -206,6 +222,10 @@ export interface Probe {
   channel_id: number
   reason: string
   result: string
+  upstream_protocol?: ProfileForm['protocol'] | ''
+  probe_ingress?: ProfileForm['protocol'] | ''
+  protocol_source?: ProtocolSelection['source'] | 'manual' | ''
+  diagnostic_only?: boolean
   target: number
   reserved_tokens: number
   tokens: number

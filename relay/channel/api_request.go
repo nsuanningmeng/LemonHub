@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -389,6 +390,9 @@ func applyHeaderOverrideToRequest(req *http.Request, headerOverride map[string]s
 }
 
 func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody io.Reader) (*http.Response, error) {
+	// A retry can fail during preparation or reuse a synthetic tool check
+	// without ever dispatching the ordinary request.
+	info.CapabilityProtocol = ""
 	fullRequestURL, err := a.GetRequestURL(info)
 	if err != nil {
 		return nil, fmt.Errorf("get request url failed: %w", err)
@@ -521,6 +525,7 @@ func (body *relayHTTPBody) Close() error {
 }
 
 func DoRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+	info.CapabilityProtocol = ""
 	if c == nil || c.Request == nil || req.Context() == c.Request.Context() {
 		return doRequest(c, req, info)
 	}
@@ -602,6 +607,15 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 	}
 	if resp == nil {
 		return nil, errors.New("resp is nil")
+	}
+	// The adaptor can change protocols, including for streaming and channel
+	// checks. Synthetic tool probes have their own RelayInfo without a DTO.
+	if final := resp.Request; (info.CapabilityTracking || info.IsChannelTest) && resp.StatusCode == http.StatusOK && final != nil &&
+		final.Method == http.MethodPost && final.URL != nil && final.Response == nil {
+		switch info.Request.(type) {
+		case *dto.GeneralOpenAIRequest, *dto.OpenAIResponsesRequest, *dto.ClaudeRequest, *dto.GeminiChatRequest:
+			info.CapabilityProtocol = common.CapabilityUpstreamProtocol(final.URL.Path, info.ChannelType)
+		}
 	}
 	if common2.DebugEnabled {
 		policy := service.NormalizeHTTPTransportPolicy(info.ChannelSetting)

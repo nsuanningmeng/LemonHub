@@ -71,7 +71,6 @@ func TestCapabilityRulesEffectiveWireInstructions(t *testing.T) {
 func TestCapabilityRulesExcludeAmbiguousInstructions(t *testing.T) {
 	for _, tc := range []struct{ name, wire string }{
 		{"user only", `{"messages":[{"role":"user","content":"Always reply in JSON."}]}`},
-		{"invisible history", `{"previous_response_id":"previous","instructions":"Return JSON."}`},
 		{"subjective role", `{"system":"You are a helpful assistant and you understand Chinese and JSON."}`},
 		{"example", `{"instructions":"Example:\nReturn JSON."}`},
 		{"conditional", `{"system":"Return JSON. Unless a tool is needed."}`},
@@ -90,6 +89,27 @@ func TestCapabilityRulesExcludeAmbiguousInstructions(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			assert.Nil(t, DetectCapabilityRules([]byte(tc.wire), &model.ChannelCapability{BehaviorMode: "auto"}))
+		})
+	}
+}
+
+func TestCapabilityRulesSkipExternalContext(t *testing.T) {
+	for _, tc := range []struct{ name, wire string }{
+		{"gemini continuation", `{"systemInstruction":{"parts":[{"text":"Return JSON."}]},"continuationToken":"next"}`},
+		{"gemini snake continuation", `{"system_instruction":{"parts":[{"text":"Return JSON."}]},"continuation_token":"next"}`},
+		{"gemini cache", `{"systemInstruction":{"parts":[{"text":"Return JSON."}]},"cachedContent":"cachedContents/123"}`},
+		{"gemini snake cache", `{"system_instruction":{"parts":[{"text":"Return JSON."}]},"cached_content":"cachedContents/123"}`},
+		{"claude container", `{"system":"Return JSON.","container":"c123"}`},
+		{"claude beta container", `{"system":"Return JSON.","container":{"id":"c123"}}`},
+		{"responses history", `{"instructions":"Return JSON.","previous_response_id":"previous"}`},
+		{"responses conversation", `{"instructions":"Return JSON.","conversation":{"id":"conv_1"}}`},
+		{"responses template", `{"instructions":"Return JSON.","prompt":{"id":"pmpt_1"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			for _, mode := range []string{"auto", "custom"} {
+				profile := &model.ChannelCapability{BehaviorMode: mode, RequireJSON: true}
+				assert.Nil(t, DetectCapabilityRules([]byte(tc.wire), profile), mode)
+			}
 		})
 	}
 }

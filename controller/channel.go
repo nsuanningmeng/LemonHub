@@ -805,6 +805,9 @@ func AddChannel(c *gin.Context) {
 	results := make([]gin.H, 0, len(inputIndices))
 	for i, channel := range channels {
 		ids[i] = channel.Id
+		if channel.Type == constant.ChannelTypeGemini {
+			notifyGeminiChannel(channel.Id, nil)
+		}
 		for _, inputIndex := range channelInputIndices[i] {
 			results = append(results, gin.H{"input_index": inputIndex, "channel_id": channel.Id})
 		}
@@ -1256,6 +1259,9 @@ func UpdateChannel(c *gin.Context) {
 		return
 	}
 	model.InitChannelCache()
+	if channel.Type == constant.ChannelTypeGemini || originChannel.Type == constant.ChannelTypeGemini {
+		notifyGeminiChannel(channel.Id, nil)
+	}
 	if proxyChanged {
 		service.InvalidateProxyClient(originProxy)
 	}
@@ -1669,6 +1675,9 @@ func CopyChannel(c *gin.Context) {
 	}
 	clone = copies[0]
 	model.InitChannelCache()
+	if clone.Type == constant.ChannelTypeGemini {
+		notifyGeminiChannel(clone.Id, nil)
+	}
 	recordManageAudit(c, "channel.copy", map[string]interface{}{
 		"sourceId":             id,
 		"content_risk_enabled": clone.ContentRiskEnabled,

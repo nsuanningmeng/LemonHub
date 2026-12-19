@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/model_setting"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tidwall/gjson"
@@ -76,6 +77,11 @@ func TestCapabilitySampleWireAndSingleDispatch(t *testing.T) {
 			sample, err := prepareCapabilitySample(context.Background(), ch, p, 512)
 			require.NoError(t, err)
 			assert.Zero(t, requests.Load(), "preparation cannot contact a provider before a budget reservation")
+			wantProtocol := tt.protocol
+			if tt.upgrade {
+				wantProtocol = "responses"
+			}
+			assert.Equal(t, wantProtocol, sample.Protocol)
 			assert.Equal(t, p.KeyFingerprint, sample.KeyFingerprint)
 			assert.GreaterOrEqual(t, sample.ReservedTokens, 512+128)
 			assert.Zero(t, ch.ChannelInfo.MultiKeyPollingIndex)
@@ -105,6 +111,101 @@ func TestCapabilitySampleRejectsUnfundableRequests(t *testing.T) {
 	ch.ChannelInfo = model.ChannelInfo{IsMultiKey: true, MultiKeyStatusList: map[int]int{0: common.ChannelStatusAutoDisabled}}
 	_, err := prepareCapabilitySample(context.Background(), ch, p, 512)
 	assert.Error(t, err)
+}
+
+func TestCapabilityGeminiProbeLimitsAndUsage(t *testing.T) {
+	settings := model_setting.GetGeminiSettings()
+	saved := *settings
+	global := model_setting.GetGlobalSettings()
+	passThrough := global.PassThroughRequestEnabled
+	selfUse := operation_setting.SelfUseModeEnabled
+	t.Cleanup(func() {
+		*settings = saved
+		global.PassThroughRequestEnabled = passThrough
+		operation_setting.SelfUseModeEnabled = selfUse
+	})
+	settings.ThinkingAdapterEnabled = true
+	settings.VersionSettings = map[string]string{"default": "v1beta"}
+	global.PassThroughRequestEnabled = false
+	operation_setting.SelfUseModeEnabled = true
+	for _, tt := range []struct {
+		upstream, endpoint, thinking string
+		limit, thoughts              int
+	}{
+		{"gemini-2.5-flash", "gemini-2.5-flash", `{"thinkingBudget":0}`, 128, 0},
+		{"gemini-2.5-pro-thinking-8192", "gemini-2.5-pro", `{"thinkingBudget":128}`, 256, 128},
+		{"gemini-3-flash-preview", "gemini-3-flash-preview", `{"thinkingLevel":"minimal"}`, 128, 8},
+		{"gemini-3.1-pro-preview", "gemini-3.1-pro-preview", `{"thinkingLevel":"low"}`, 256, 64},
+		{"gemini-4-hydrogen", "gemini-4-hydrogen", `{"thinkingLevel":"low"}`, 256, 72},
+		{"custom-text", "custom-text", "", 128, 0},
+	} {
+		t.Run(tt.upstream, func(t *testing.T) {
+			var requests atomic.Int32
+			codes := regexp.MustCompile(`(?:PREFIX|HEAD|MIDDLE|TAIL)=([0-9A-F]{12})`)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				assert.Equal(t, "/v1beta/models/"+tt.endpoint+":generateContent", r.URL.Path)
+				assert.Equal(t, "selected-key", r.Header.Get("x-goog-api-key"))
+				data, err := io.ReadAll(r.Body)
+				if !assert.NoError(t, err) {
+					return
+				}
+				config := gjson.GetBytes(data, "generationConfig")
+				assert.EqualValues(t, tt.limit, config.Get("maxOutputTokens").Int())
+				if tt.thinking != "" {
+					assert.JSONEq(t, tt.thinking, config.Get("thinkingConfig").Raw)
+				} else {
+					assert.False(t, config.Get("thinkingConfig").Exists())
+				}
+				system := gjson.GetBytes(data, "systemInstruction.parts.0.text").String()
+				user := gjson.GetBytes(data, "contents.0.parts.0.text").String()
+				found := codes.FindAllStringSubmatch(system+user, -1)
+				if !assert.Len(t, found, 4) {
+					return
+				}
+				input := 512
+				if len(data) > 8192 {
+					input = 8192
+				}
+				fmt.Fprintf(w, `{"candidates":[{"content":{"role":"model","parts":[{"text":"%s %s %s %s","thoughtSignature":"sig"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":%d,"candidatesTokenCount":36,"thoughtsTokenCount":%d}}`, found[0][1], found[1][1], found[2][1], found[3][1], input, tt.thoughts)
+			}))
+			defer server.Close()
+			ch := &model.Channel{Id: 7, Status: common.ChannelStatusEnabled, Type: constant.ChannelTypeGemini, Key: "selected-key", BaseURL: &server.URL,
+				ModelMapping: common.GetPointer(fmt.Sprintf(`{"alias":"%s"}`, tt.upstream))}
+			p := model.ChannelCapability{ChannelID: 7, Model: "alias", UpstreamModel: tt.upstream, Protocol: "gemini"}
+			for i, target := range []int{512, 8192} {
+				sample, err := prepareCapabilitySample(t.Context(), ch, p, target)
+				require.NoError(t, err)
+				assert.EqualValues(t, i, requests.Load())
+				assert.Equal(t, target+target/4+tt.limit, sample.ReservedTokens)
+				assert.Equal(t, capabilitySampleResult{Status: "ok", InputTokens: target, Tokens: target + 36 + tt.thoughts, Instruction: true, Head: true, Middle: true, Tail: true}, sample.Run())
+			}
+			assert.EqualValues(t, 2, requests.Load())
+		})
+	}
+}
+
+func TestCapabilityGeminiRejectsNonTextAndUnsafeOverrides(t *testing.T) {
+	ch := &model.Channel{Id: 1, Type: constant.ChannelTypeGemini, Key: "test", Status: common.ChannelStatusEnabled, BaseURL: common.GetPointer("http://127.0.0.1:1")}
+	for _, name := range []string{"gemini-2.5-flash-image", "gemini-3-pro-image-preview", "gemini-2.5-pro-preview-tts", "gemini-2.5-flash-native-audio-latest", "veo-3.1-generate-preview", "nano-banana-pro-preview", "deep-research-pro-preview-12-2025"} {
+		ch.ModelMapping = common.GetPointer(fmt.Sprintf(`{"alias":"%s"}`, name))
+		p := model.ChannelCapability{ChannelID: 1, Protocol: "gemini", Model: "alias", UpstreamModel: name}
+		_, err := prepareCapabilitySample(t.Context(), ch, p, 512)
+		assert.Error(t, err, name)
+	}
+	ch.ModelMapping = nil
+	p := model.ChannelCapability{ChannelID: 1, Protocol: "gemini", Model: "gemini-2.5-pro", UpstreamModel: "gemini-2.5-pro"}
+	for _, override := range []string{
+		`{"generationConfig":{"maxOutputTokens":4096}}`,
+		`{"generationConfig":{"maxOutputTokens":256,"thinkingConfig":{"thinkingBudget":8192}}}`,
+		`{"generationConfig":{"maxOutputTokens":256,"candidateCount":2,"thinkingConfig":{"thinkingBudget":128}}}`,
+		`{"generationConfig":{"maxOutputTokens":256,"thinkingConfig":{"thinkingBudget":-1}}}`,
+		`{"generationConfig":{"maxOutputTokens":256,"thinkingConfig":{"thinkingLevel":"high"}}}`,
+	} {
+		ch.ParamOverride = &override
+		_, err := prepareCapabilitySample(t.Context(), ch, p, 512)
+		assert.Error(t, err, override)
+	}
 }
 
 func TestCapabilitySampleBypassCannotEnableUnsafeDispatch(t *testing.T) {
@@ -231,7 +332,7 @@ func TestCapabilitySamplePassThroughAndContextError(t *testing.T) {
 		message, want string
 	}{
 		{http.StatusBadRequest, "context_length_exceeded", "overflow"},
-		{http.StatusTooManyRequests, "context_length_exceeded", "error"},
+		{http.StatusTooManyRequests, "context_length_exceeded", "rate_limited"},
 		{http.StatusBadRequest, "max_tokens must be positive", "error"},
 	} {
 		t.Run(tt.want, func(t *testing.T) {
@@ -251,6 +352,53 @@ func TestCapabilitySamplePassThroughAndContextError(t *testing.T) {
 			sample, err := prepareCapabilitySample(context.Background(), ch, profile, 1024)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, sample.Run().Status)
+		})
+	}
+}
+
+func TestCapabilitySampleClassifiesProviderFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name       string
+		status     int
+		body, want string
+	}{
+		{"explicit endpoint", 400, `{"error":{"code":"unsupported_endpoint","message":"The /v1/responses endpoint is not supported."}}`, "protocol_unsupported"},
+		{"explicit protocol", 422, `{"code":"protocol_not_supported","message":"Unsupported protocol"}`, "protocol_unsupported"},
+		{"route missing", 404, `{"error":{"type":"invalid_request_error","message":"Invalid URL (POST /v1/responses)"}}`, "protocol_unsupported"},
+		{"other route", 404, `{"error":{"type":"invalid_request_error","message":"Invalid URL (POST /v1/messages)"}}`, "error"},
+		{"wrong method", 405, `{"error":{"message":"Method not allowed"}}`, "error"},
+		{"ordinary missing", 404, `{"error":{"code":"not_found","message":"Not Found"}}`, "error"},
+		{"plain text", 404, "Unsupported endpoint: /v1/responses", "error"},
+		{"missing code", 400, `{"error":{"message":"Unsupported protocol"}}`, "error"},
+		{"missing message", 400, `{"error":{"code":"unsupported_protocol"}}`, "error"},
+		{"invalid body", 400, `{"error":{"code":"unsupported_protocol","message":"Unsupported protocol"}}x`, "error"},
+		{"unsupported parameter", 400, `{"error":{"type":"invalid_request_error","code":"unsupported_parameter","param":"temperature","message":"temperature is not supported on the /v1/responses endpoint"}}`, "error"},
+		{"restricted key", 400, `{"error":{"code":"unsupported_endpoint","message":"This endpoint is not supported for this API key"}}`, "error"},
+		{"model missing", 404, `{"error":{"code":"model_not_found","message":"The model does not exist or you do not have access to it."}}`, "model_unavailable"},
+		{"gemini model", 404, `{"error":{"code":404,"status":"NOT_FOUND","message":"models/fake is not found for API version v1beta, or is not supported for generateContent."}}`, "model_unavailable"},
+		{"bad credentials", 401, "Unauthorized", "auth_error"},
+		{"denied endpoint", 403, `{"error":{"code":"unsupported_endpoint","message":"Unsupported endpoint"}}`, "auth_error"},
+		{"timeout", 408, "Request Timeout", "timeout"},
+		{"gateway timeout", 504, "Gateway Timeout", "timeout"},
+		{"upstream", 503, `{"error":{"code":"unsupported_endpoint","message":"Unsupported endpoint"}}`, "upstream_error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(tt.status)
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer server.Close()
+			ch := &model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: "test", BaseURL: &server.URL}
+			p := model.ChannelCapability{ChannelID: 1, Model: "gpt-4o", Protocol: "responses"}
+			sample, err := prepareCapabilitySample(t.Context(), ch, p, 512)
+			require.NoError(t, err)
+			assert.Zero(t, requests.Load())
+			result := sample.Run()
+			assert.Equal(t, capabilitySampleResult{Status: tt.want}, result)
+			assert.Equal(t, result, sample.Run())
+			assert.EqualValues(t, 1, requests.Load())
 		})
 	}
 }

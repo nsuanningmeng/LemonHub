@@ -83,6 +83,9 @@ func captureCapabilityUsage(c *gin.Context, info *relaycommon.RelayInfo, usage *
 // queue after the Gin context and request body have been released.
 type CapabilityObservation struct {
 	ProfileID           int
+	PendingGemini       *model.ChannelCapability
+	Protocol            *CapabilityProtocolEvent
+	ProtocolOnly        bool
 	Version             int64
 	At                  int64
 	UserID              int

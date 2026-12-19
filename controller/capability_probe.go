@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -22,17 +23,74 @@ import (
 	"github.com/QuantumNous/new-api/relay"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/reasoning"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
 )
 
 const capabilityOutputLimit = 128
 
+// Gemini channels also advertise non-text operations behind generateContent.
+// Check the mapped name, including compatible providers' own text model names.
+func geminiCapabilityTextModel(upstream string) bool {
+	name := strings.ToLower(strings.TrimSpace(upstream))
+	if name == "" || len(name) > 255 || strings.ContainsAny(name, "?#") ||
+		common.IsImageGenerationModel(name) || model_setting.IsGeminiModelSupportImagine(name) {
+		return false
+	}
+	name = "-" + strings.ReplaceAll(strings.ReplaceAll(name, "/", "-"), "_", "-") + "-"
+	for _, part := range []string{"-embedding-", "-embeddings-", "-image-", "-imagen-", "-nano-banana-",
+		"-veo-", "-video-", "-tts-", "-audio-", "-live-", "-computer-use-", "-deep-research-", "-aqa-"} {
+		if strings.Contains(name, part) {
+			return false
+		}
+	}
+	return true
+}
+
+// Gemini counts thought tokens against maxOutputTokens. Leave room for
+// both the minimum thinking budget and a visible answer on known models.
+// Never pass the user's high-effort suffix through to a synthetic sample.
+func capabilityProbeGeneration(p model.ChannelCapability) (int, *dto.GeminiThinkingConfig) {
+	if !p.GeminiChannel || p.Protocol != "gemini" {
+		return capabilityOutputLimit, nil
+	}
+	name := p.UpstreamModel
+	if name == "" {
+		name = p.Model
+	}
+	name, _, _ = strings.Cut(name, "-thinking-")
+	name = strings.TrimSuffix(strings.TrimSuffix(name, "-thinking"), "-nothinking")
+	if base, _, ok := reasoning.TrimEffortSuffix(name); ok {
+		name = base
+	}
+	switch strings.TrimSuffix(name, "-preview") {
+	case "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-flash-lite-preview-09-2025":
+		return capabilityOutputLimit, &dto.GeminiThinkingConfig{ThinkingBudget: common.GetPointer(0)}
+	case "gemini-2.5-pro", "gemini-2.5-pro-preview-06-05":
+		return 256, &dto.GeminiThinkingConfig{ThinkingBudget: common.GetPointer(128)}
+	case "gemini-3-flash", "gemini-3.1-flash-lite":
+		return capabilityOutputLimit, &dto.GeminiThinkingConfig{ThinkingLevel: "minimal"}
+	case "gemini-3-pro", "gemini-3.1-pro", "gemini-3.1-pro-preview-customtools",
+		"gemini-4-argon", "gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen":
+		return 256, &dto.GeminiThinkingConfig{ThinkingLevel: "low"}
+	default:
+		return capabilityOutputLimit, nil
+	}
+}
+
+func capabilityProbeOutputLimit(p model.ChannelCapability) int {
+	limit, _ := capabilityProbeGeneration(p)
+	return limit
+}
+
 type capabilitySample struct {
 	ReservedTokens int
 	InputTokens    int
 	KeyFingerprint string
+	Protocol       string // actual wire protocol, after the ingress adapter
 	Run            func() capabilitySampleResult
 }
 
@@ -48,7 +106,7 @@ type capabilityMarkers struct {
 
 // The prefix is an independent system instruction. None of the three user
 // markers is repeated in the question, so losing one cannot be masked by it.
-func (m capabilityMarkers) request(profile model.ChannelCapability, target int) (dto.Request, types.RelayFormat, string, error) {
+func (m capabilityMarkers) request(profile model.ChannelCapability, target, outputLimit int, thinking *dto.GeminiThinkingConfig) (dto.Request, types.RelayFormat, string, error) {
 	system := "Begin your reply with the 12-character code after the equals sign: PREFIX=" + m.prefix + ". Add a space, then answer the user. Omit all labels."
 	var user strings.Builder
 	user.Grow(target * 6)
@@ -65,7 +123,7 @@ func (m capabilityMarkers) request(profile model.ChannelCapability, target int) 
 	}
 	user.WriteString("\nTAIL=" + m.tail + "\nGive the three codes after HEAD, MIDDLE and TAIL, in order, separated by spaces. No explanation.")
 	text := user.String()
-	limit := uint(capabilityOutputLimit)
+	limit := uint(outputLimit)
 	switch profile.Protocol {
 	case "chat":
 		request := &dto.GeneralOpenAIRequest{Model: profile.Model, MaxTokens: &limit}
@@ -89,7 +147,7 @@ func (m capabilityMarkers) request(profile model.ChannelCapability, target int) 
 		request := &dto.GeminiChatRequest{
 			SystemInstructions: &dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: system}}},
 			Contents:           []dto.GeminiChatContent{{Role: "user", Parts: []dto.GeminiPart{{Text: text}}}},
-			GenerationConfig:   dto.GeminiChatGenerationConfig{MaxOutputTokens: &limit},
+			GenerationConfig:   dto.GeminiChatGenerationConfig{MaxOutputTokens: &limit, ThinkingConfig: thinking},
 		}
 		return request, types.RelayFormatGemini, "/v1beta/models/" + url.PathEscape(profile.Model) + ":generateContent", nil
 	default:
@@ -168,7 +226,7 @@ func supportsCapabilityProbe(ch *model.Channel, profile model.ChannelCapability)
 
 // The ingress protocol may have been converted. A max_tokens on a chat
 // payload sent to an embedding, image or Responses endpoint is not a cap.
-func capabilityProbeProtocol(c *gin.Context, info *relaycommon.RelayInfo, prepared *relay.PreparedCapabilityRequest) string {
+func capabilityProbePath(c *gin.Context, info *relaycommon.RelayInfo, prepared *relay.PreparedCapabilityRequest) string {
 	// A short template can otherwise expand to many copies of a large key
 	// when the adapter substitutes credentials after budget approval.
 	keyCopies := 1
@@ -208,18 +266,23 @@ func capabilityProbeProtocol(c *gin.Context, info *relaycommon.RelayInfo, prepar
 		return ""
 	}
 	path = strings.TrimRight(path, "/")
-	switch {
-	case strings.HasSuffix(path, "/chat/completions"), info.ChannelType == constant.ChannelTypeMiniMax && strings.HasSuffix(path, "/text/chatcompletion_v2"):
-		return "chat"
-	case strings.HasSuffix(path, "/messages"):
-		return "claude"
-	case strings.HasSuffix(path, "/responses"):
-		return "responses"
-	case strings.HasSuffix(path, ":generateContent"):
-		return "gemini"
-	default:
+	// The passive protocol classifier includes streaming endpoints. An
+	// active sample must always have a bounded, non-streaming response.
+	if strings.HasSuffix(path, ":streamGenerateContent") {
 		return ""
 	}
+	return path
+}
+
+func capabilityTransportFailure(ctx context.Context, err error) capabilitySampleResult {
+	if ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	var networkError net.Error
+	if errors.Is(err, context.DeadlineExceeded) || errors.As(err, &networkError) && networkError.Timeout() {
+		return capabilitySampleResult{Status: "timeout"}
+	}
+	return capabilitySampleResult{Status: "error"}
 }
 
 func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profile model.ChannelCapability, target int) (*capabilitySample, error) {
@@ -228,6 +291,10 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 		profile.Model == "" || len(profile.Model) > 255 || len(profile.UpstreamModel) > 255 ||
 		common.IsImageGenerationModel(profile.UpstreamModel) || !supportsCapabilityProbe(channel, profile) {
 		return nil, errors.New("invalid capability probe target")
+	}
+	profile.GeminiChannel = channel.Type == constant.ChannelTypeGemini
+	if profile.GeminiChannel && profile.UpstreamModel != "" && !geminiCapabilityTextModel(profile.UpstreamModel) {
+		return nil, errors.New("unsupported Gemini probe model")
 	}
 	selected := *channel
 	key, index, err := capabilityProbeKey(channel, profile.KeyFingerprint)
@@ -241,7 +308,8 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 		return nil, err
 	}
 	markers := capabilityMarkers{fmt.Sprintf("%X", seed[:6]), fmt.Sprintf("%X", seed[6:12]), fmt.Sprintf("%X", seed[12:18]), fmt.Sprintf("%X", seed[18:])}
-	request, format, path, err := markers.request(profile, target)
+	outputLimit, thinking := capabilityProbeGeneration(profile)
+	request, format, path, err := markers.request(profile, target, outputLimit, thinking)
 	if err != nil {
 		return nil, err
 	}
@@ -277,12 +345,16 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	protocol := capabilityProbeProtocol(c, info, prepared)
+	upstreamPath := capabilityProbePath(c, info, prepared)
+	protocol := relaycommon.CapabilityUpstreamProtocol(upstreamPath, info.ChannelType)
 	extra := max(0, len(prepared.Body)-len(body))
 	if common.GetContextKeyBool(c, constant.ContextKeySystemPromptOverride) {
 		extra = max(extra, len(info.ChannelSetting.SystemPrompt))
 	}
-	if protocol == "" || info.IsStream || extra > 64<<10 || !markers.validRequest(prepared.Body, info.UpstreamModelName, protocol) {
+	if protocol == "gemini" && !geminiCapabilityTextModel(info.UpstreamModelName) {
+		return nil, errors.New("unsupported Gemini probe model")
+	}
+	if protocol == "" || info.IsStream || extra > 64<<10 || !markers.validRequest(prepared.Body, info.UpstreamModelName, protocol, outputLimit, thinking) {
 		return nil, errors.New("unbounded or altered capability probe")
 	}
 	// Filler consists of known single-token words. Count each additional
@@ -294,38 +366,39 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 	info.Request = nil
 	return &capabilitySample{
 		InputTokens:    target,
-		ReservedTokens: reserve + (reserve+3)/4 + capabilityOutputLimit,
+		ReservedTokens: reserve + (reserve+3)/4 + outputLimit,
 		KeyFingerprint: service.CapabilityKeyFingerprint(key),
+		Protocol:       protocol,
 		Run: sync.OnceValue(func() capabilitySampleResult {
-			failed := capabilitySampleResult{Status: "error"}
 			timeout, cancel := context.WithTimeout(ctx, 90*time.Second)
 			defer cancel()
 			if timeout.Err() != nil {
-				return failed
+				return capabilityTransportFailure(timeout, nil)
 			}
 			c.Request = c.Request.WithContext(timeout)
 			response, err := prepared.Adaptor.DoRequest(c, info, bytes.NewReader(prepared.Body))
 			resp, ok := response.(*http.Response)
 			if !ok || resp == nil || resp.Body == nil {
-				return failed
+				return capabilityTransportFailure(timeout, err)
 			}
 			defer resp.Body.Close()
 			const maxResponse = 128 << 10
 			contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
-			if err != nil || resp.ContentLength > maxResponse || strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream") {
-				cancel()
-				return failed
+			var data []byte
+			if err == nil && resp.ContentLength <= maxResponse && !strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream") {
+				data, err = io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 			}
-			data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-			if err != nil || len(data) > maxResponse || timeout.Err() != nil {
+			if err != nil || timeout.Err() != nil {
+				failure := capabilityTransportFailure(timeout, err)
 				cancel()
-				return failed
+				return failure
 			}
-			if resp.StatusCode != http.StatusOK {
-				if service.IsCapabilityOverflow(resp.StatusCode, string(data)) {
-					return capabilitySampleResult{Status: "overflow"}
-				}
-				return failed
+			if len(data) == 0 || len(data) > maxResponse {
+				cancel()
+				data = nil
+			}
+			if resp.StatusCode != http.StatusOK || data == nil {
+				return capabilitySampleResult{Status: capabilityProbeHTTPFailure(upstreamPath, resp.StatusCode, data)}
 			}
 			return markers.evaluate(protocol, data)
 		}),

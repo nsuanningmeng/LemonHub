@@ -21,9 +21,10 @@ import { useTranslation } from 'react-i18next'
 import { Dialog } from '@/components/dialog'
 import { formatTimestampToDate } from '@/lib/format'
 
-import { reasonLabels, resultLabels } from '../labels'
+import { protocolSourceLabel, reasonLabels, resultLabels } from '../labels'
 import { protocolNames, type Capabilities, type Profile } from '../types'
 import { BehaviorHistory } from './BehaviorHistory'
+import { ProtocolReadout } from './ProtocolReadout'
 
 export function ProfileDetails(props: {
   profile: Profile
@@ -35,6 +36,8 @@ export function ProfileDetails(props: {
   const probes = props.data.history.filter((probe) => probe.profile_id === p.id)
   const results = resultLabels(t)
   const reasons = reasonLabels(t)
+  let description = `#${p.channel_id} · ${p.channel_name} / ${p.model} → ${p.upstream_model}`
+  if (!p.protocol_selection) description += ` / ${protocolNames[p.protocol]}`
   const stats = [
     [t('Verified input'), p.verified_tokens || '—'],
     [t('Failed length'), p.failed_tokens || '—'],
@@ -67,9 +70,17 @@ export function ProfileDetails(props: {
         if (!open) props.close()
       }}
       title={t('Capability measurements')}
-      description={`#${p.channel_id} · ${p.channel_name} / ${p.model} → ${p.upstream_model} / ${protocolNames[p.protocol]}`}
+      description={description}
       descriptionClassName='break-all'
     >
+      {(p.gemini_default || p.gemini_channel) && (
+        <p className='text-muted-foreground mb-3 text-xs'>
+          {p.gemini_default
+            ? t('Automatic Gemini profile')
+            : t('Gemini channel')}
+        </p>
+      )}
+      <ProtocolReadout profile={p} />
       <dl className='grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3'>
         {stats.map(([name, value]) => (
           <div className='min-w-0 break-words' key={name}>
@@ -107,6 +118,29 @@ export function ProfileDetails(props: {
                 {formatTimestampToDate(probe.started_at)}
               </span>
             </div>
+            {(probe.probe_ingress ||
+              probe.upstream_protocol ||
+              probe.protocol_source) && (
+              <p className='text-muted-foreground text-xs'>
+                {[
+                  probe.probe_ingress &&
+                    `${t('Probe ingress')} · ${protocolNames[probe.probe_ingress] ?? t('Unknown')}`,
+                  probe.upstream_protocol &&
+                    `${t('Upstream protocol')} · ${protocolNames[probe.upstream_protocol] ?? t('Unknown')}`,
+                  probe.protocol_source &&
+                    `${t('Protocol source')} · ${protocolSourceLabel(t, probe.protocol_source)}`,
+                ]
+                  .filter(Boolean)
+                  .join(' / ')}
+              </p>
+            )}
+            {probe.diagnostic_only && (
+              <p className='text-xs'>
+                {t(
+                  'Diagnostic only. This result does not change request protection thresholds.'
+                )}
+              </p>
+            )}
             <p className='text-muted-foreground text-xs'>
               {t(
                 'Target {{target}} · Reserved {{reserved}} · Used {{used}} tokens',

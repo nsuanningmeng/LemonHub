@@ -87,11 +87,18 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 }
 
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
+	return handleStreamResponseData(c, info, claudeInfo, data, nil)
+}
+
+func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, evidence *claudeCapabilityStream) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
 		common.SysLog("error unmarshalling stream response: " + err.Error())
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
+	}
+	if evidence != nil && info.CapabilityProtocol != "" {
+		evidence.observe(&claudeResponse)
 	}
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && claudeError.Type != "" {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
@@ -240,12 +247,16 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 		Usage:        &dto.Usage{},
 	}
 	var err *types.NewAPIError
+	var evidence claudeCapabilityStream
 	compatErr := scanClaudeStream(c, resp, info, claudeInfo, func(data string, sr *helper.StreamResult) {
-		err = HandleStreamResponseData(c, info, claudeInfo, data)
+		err = handleStreamResponseData(c, info, claudeInfo, data, &evidence)
 		if err != nil {
 			sr.Stop(err)
 		}
 	})
+	if info.CapabilityProtocol != "" && (err != nil || !evidence.complete()) {
+		info.CapabilityProtocol = ""
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -268,6 +279,9 @@ func HandleClaudeResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	var claudeResponse dto.ClaudeResponse
 	err := common.Unmarshal(data, &claudeResponse)
+	if info.CapabilityProtocol != "" && (err != nil || !claudeCapabilityMessage(&claudeResponse)) {
+		info.CapabilityProtocol = ""
+	}
 	if err != nil {
 		return types.NewError(err, types.ErrorCodeBadResponseBody)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -43,8 +44,24 @@ func GetCapabilitySettingsContext(ctx context.Context) (CapabilitySettings, erro
 }
 
 func SaveCapabilitySettings(settings CapabilitySettings) error {
+	return SaveCapabilitySettingsPatch(settings, false)
+}
+
+// Older clients omit Gemini controls. Leave those columns out of the
+// conflict update so a concurrent bootstrap or opt-out remains authoritative.
+func SaveCapabilitySettingsPatch(settings CapabilitySettings, preserveGeminiOnly bool) error {
 	settings.ID = 1
-	return DB.Clauses(clause.OnConflict{UpdateAll: true}).Create(&settings).Error
+	columns := []string{"enabled", "probes_enabled", "daily_tokens", "channel_daily_tokens", "cooldown_hours", "anomaly_threshold"}
+	if !preserveGeminiOnly {
+		columns = append(columns, "gemini_only")
+	}
+	if settings.GeminiDefaults != nil {
+		columns = append(columns, "gemini_defaults")
+	}
+	return DB.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoUpdates: clause.AssignmentColumns(columns),
+	}).Create(&settings).Error
 }
 
 // CapabilityHistories reads only the current page of private learner data.
@@ -62,8 +79,8 @@ func CapabilityHistories(ctx context.Context, ids []int) (map[int]ChannelCapabil
 	return out, nil
 }
 
-// ListCapabilityPolicies deliberately excludes the private history at the SQL
-// boundary. Refreshing relay policies must not materialize every learner blob.
+// ListCapabilityPolicies includes the compact protocol counters but keeps
+// the much larger behavior history out of the relay snapshot.
 func ListCapabilityPolicies(ctx context.Context) ([]ChannelCapability, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -71,6 +88,26 @@ func ListCapabilityPolicies(ctx context.Context) ([]ChannelCapability, error) {
 	var profiles []ChannelCapability
 	err := DB.WithContext(ctx).Omit("behavior_data").Order("id DESC").Find(&profiles).Error
 	return profiles, err
+}
+
+// CapabilityProtocolPeers reads current route evidence across ingress
+// protocols. Keep each key fingerprint so the caller can isolate credentials.
+func CapabilityProtocolPeers(ctx context.Context, channelID int, modelName, routeHash string) ([]ChannelCapability, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if channelID <= 0 || modelName == "" || routeHash == "" {
+		return nil, nil
+	}
+	query := DB.WithContext(ctx).
+		Select("id", "channel_id", "model", "route_hash", "key_fingerprint", "protocol", "protocol_data").
+		Where("channel_id = ? AND model = ? AND route_hash = ?", channelID, modelName, routeHash)
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		query = query.Where(mysqlExactColumn("model")+" = ? AND "+mysqlExactColumn("route_hash")+" = ?", modelName, routeHash)
+	}
+	var peers []ChannelCapability
+	err := query.Order("id ASC").Find(&peers).Error
+	return peers, err
 }
 
 // CapabilityPolicyChannels fetches a batch of complete upstream configurations.
@@ -101,17 +138,46 @@ func GetCapabilityContext(ctx context.Context, id int) (ChannelCapability, error
 }
 
 func CreateCapability(profile *ChannelCapability) error {
-	res := DB.Clauses(clause.OnConflict{
-		Columns:   []clause.Column{{Name: "identity_hash"}},
-		DoNothing: true,
-	}).Create(profile)
-	if res.Error != nil {
-		return res.Error
+	// Only a manual creation may replace a deletion marker. Allocate a new
+	// ID so stale work for the removed profile cannot reach its replacement.
+	next := *profile
+	next.ID, next.DeletedAt = 0, gorm.DeletedAt{}
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		res := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "identity_hash"}},
+			DoNothing: true,
+		}).Create(&next)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 0 && next.ID != 0 {
+			return nil
+		}
+		var marker ChannelCapability
+		res = lockForUpdate(tx.Unscoped()).Select("id").
+			Where("identity_hash = ? AND deleted_at IS NOT NULL", next.Identity).Limit(1).Find(&marker)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrCapabilityDuplicate
+		}
+		// SQLite can recycle the highest row ID immediately after a delete.
+		// Release the unique identity but keep the old ID occupied until the
+		// new row exists. Both changes roll back if the replacement fails.
+		if err := tx.Unscoped().Model(&marker).UpdateColumn("identity_hash", nil).Error; err != nil {
+			return err
+		}
+		next.ID = 0
+		if err := tx.Create(&next).Error; err != nil {
+			return err
+		}
+		return tx.Unscoped().Delete(&marker).Error
+	})
+	if err == nil {
+		*profile = next
 	}
-	if res.RowsAffected == 0 || profile.ID == 0 {
-		return ErrCapabilityDuplicate
-	}
-	return nil
+	return err
 }
 
 // SQLite deferred transactions can fail immediately on a read-to-write lock
@@ -133,14 +199,24 @@ func capabilityWrite(ctx context.Context, id int, write func(*gorm.DB) error) er
 }
 
 // Avoid retransmitting large unchanged TEXT fields on token observations and
-// probe completion. Deliberately clearing either value must still persist.
+// probe completion. Deliberately clearing a value must still persist.
 func persistCapabilityChanges(tx *gorm.DB, before, profile *ChannelCapability) error {
 	if *before == *profile {
 		return nil
 	}
-	omit := []string{"id", "identity_hash", "last_probe_at"}
+	// Protocol evidence belongs to the observed route and credential.
+	// Ordinary policy edits may bump ConfigVersion without changing either.
+	if before.RouteHash != profile.RouteHash || before.UpstreamModel != profile.UpstreamModel ||
+		before.ChannelID != profile.ChannelID || before.Model != profile.Model ||
+		before.Protocol != profile.Protocol || before.KeyFingerprint != profile.KeyFingerprint {
+		profile.ProtocolData = ""
+	}
+	omit := []string{"id", "identity_hash", "last_probe_at", "deleted_at"}
 	if before.BehaviorData == profile.BehaviorData {
 		omit = append(omit, "behavior_data")
+	}
+	if before.ProtocolData == profile.ProtocolData {
+		omit = append(omit, "protocol_data")
 	}
 	if before.Reminder == profile.Reminder {
 		omit = append(omit, "reminder")
@@ -184,9 +260,11 @@ func DeleteCapability(id int) error {
 		if profile.RunningUntil > GetDBTimestampTx(tx) {
 			return ErrCapabilityRunning
 		}
-		// Probe rows are independent of profile lifetime. Deleting a profile must
-		// never reset today's spend or authorize another run during cooldown.
-		return tx.Delete(&profile).Error
+		// Discovery respects both an exact deletion and a manual choice for
+		// the same model. The independent ledger keeps spend and cooldown.
+		marker := ChannelCapability{DeletedAt: gorm.DeletedAt{Time: tx.NowFunc(), Valid: true}}
+		return tx.Model(&profile).Select("*").
+			Omit("id", "identity_hash", "channel_id", "model", "gemini_default").Updates(&marker).Error
 	})
 }
 
@@ -268,22 +346,31 @@ func (p *ChannelCapability) CanRetestBehavior(now int64) bool {
 }
 
 // A route rebind preserves spend and cooldown, but explicitly clears prior
-// measurements. The lifetime count alone cannot identify a tested route.
+// measurements. An unsupported protocol also supplies no capacity evidence.
+// The scheduler checks for a new successful protocol before retrying.
 func (p *ChannelCapability) NeedsInitialProbe() bool {
-	return p.LastResult == "" && p.VerifiedTokens == 0 && p.InstructionTokens == 0 && p.FailedTokens == 0
+	return (p.LastResult == "" || p.LastResult == "protocol_unsupported") &&
+		p.VerifiedTokens == 0 && p.InstructionTokens == 0 && p.FailedTokens == 0
 }
 
 func ReserveCapabilityProbe(id int, reason string, tokens int, version int64, target int) (CapabilityProbe, error) {
 	return ReserveCapabilityProbeForKey(context.Background(), id, reason, tokens, version, target, "")
 }
 
-// ReserveCapabilityProbeForKey takes the singleton settings row lock before
+func ReserveCapabilityProbeForKey(ctx context.Context, id int, reason string, tokens int, version int64, target int, behaviorKey string) (CapabilityProbe, error) {
+	return ReserveCapabilityProbeWithProtocol(ctx, id, reason, tokens, version, target, behaviorKey, "", "", "", false)
+}
+
+// ReserveCapabilityProbeWithProtocol takes the singleton settings row lock before
 // aggregate reads, so all workers share one global and channel budget. Check
 // the current alert and consent again under the profile lock: other replicas
 // can update measurements without changing ConfigVersion during preflight.
-func ReserveCapabilityProbeForKey(ctx context.Context, id int, reason string, tokens int, version int64, target int, behaviorKey string) (CapabilityProbe, error) {
+func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason string, tokens int, version int64, target int, behaviorKey, upstreamProtocol, probeIngress, protocolSource string, diagnosticOnly bool) (CapabilityProbe, error) {
 	if target <= 0 || tokens < target {
 		return CapabilityProbe{}, ErrCapabilityBudget
+	}
+	if len(upstreamProtocol) > 16 || len(probeIngress) > 16 || len(protocolSource) > 16 {
+		return CapabilityProbe{}, ErrCapabilityChanged
 	}
 	var probe CapabilityProbe
 	err := capabilityWrite(ctx, id, func(tx *gorm.DB) error {
@@ -296,7 +383,7 @@ func ReserveCapabilityProbeForKey(ctx context.Context, id int, reason string, to
 		}
 
 		var profile ChannelCapability
-		if err := lockForUpdate(tx).Omit("behavior_data", "reminder").First(&profile, id).Error; err != nil {
+		if err := lockForUpdate(tx).Omit("behavior_data", "protocol_data", "reminder").First(&profile, id).Error; err != nil {
 			return err
 		}
 		if profile.ConfigVersion != version {
@@ -304,6 +391,39 @@ func ReserveCapabilityProbeForKey(ctx context.Context, id int, reason string, to
 		}
 		if profile.Locked {
 			return ErrCapabilityLocked
+		}
+		if profile.GeminiDefault && reason != "manual" && (reason != "health_check" || profile.Protocol != "gemini") {
+			return ErrCapabilityDisabled
+		}
+		if settings.GeminiOnly || profile.GeminiDefault {
+			var channel Channel
+			res := lockForUpdate(tx).Select("id").
+				Where("id = ? AND type = ? AND status = ?", profile.ChannelID, constant.ChannelTypeGemini, common.ChannelStatusEnabled).
+				Limit(1).Find(&channel)
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected == 0 {
+				return ErrCapabilityDisabled
+			}
+		}
+		if profile.GeminiDefault && reason == "health_check" {
+			// A new manual binding, including one restricted to a specific
+			// key, takes precedence over a queued channel-wide health check.
+			// Legacy manual rows have NULL gemini_default. Retain exclusions
+			// on deletion, consistently with background discovery.
+			managed := tx.Unscoped().Select("id").Where("channel_id = ? AND model = ?", profile.ChannelID, profile.Model).
+				Where("(gemini_default = ? OR gemini_default IS NULL)", false)
+			if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+				managed = managed.Where(mysqlExactColumn("model")+" = ?", profile.Model)
+			}
+			res := managed.Limit(1).Find(&ChannelCapability{})
+			if res.Error != nil {
+				return res.Error
+			}
+			if res.RowsAffected != 0 {
+				return ErrCapabilityDisabled
+			}
 		}
 		now := GetDBTimestampTx(tx)
 		switch reason {
@@ -359,7 +479,9 @@ func ReserveCapabilityProbeForKey(ctx context.Context, id int, reason string, to
 		probe = CapabilityProbe{
 			ProfileID: id, ChannelID: profile.ChannelID, Identity: profile.Identity,
 			ConfigVersion: version, Reason: reason, Result: "running",
-			Target: target, ReservedTokens: tokens, StartedAt: now,
+			UpstreamProtocol: upstreamProtocol, ProbeIngress: probeIngress, ProtocolSource: protocolSource,
+			DiagnosticOnly: diagnosticOnly,
+			Target:         target, ReservedTokens: tokens, StartedAt: now,
 		}
 		if err := tx.Create(&probe).Error; err != nil {
 			return err

@@ -326,7 +326,8 @@ func TestCapabilityAutomaticRecheckRequiresConflictingEvidence(t *testing.T) {
 	p, err := model.GetCapability(id)
 	require.NoError(t, err)
 
-	obs := service.CapabilityObservation{ProfileID: id, Version: p.ConfigVersion, At: time.Now().Unix(), UserID: 1, Estimated: 4096, Reported: 4096}
+	obs := service.CapabilityObservation{ProfileID: id, Version: p.ConfigVersion, At: time.Now().Unix(), UserID: 1, Estimated: 4096, Reported: 4096,
+		Protocol: &service.CapabilityProtocolEvent{Ingress: "chat", UpstreamProtocol: "chat", Source: "relay", At: time.Now().UnixMilli()}}
 	queueCapabilityObservation(obs)
 	flushCapabilityObservations()
 	capabilityRuntime.probes.Load().wg.Wait()

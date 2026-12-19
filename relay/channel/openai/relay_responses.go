@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -20,6 +21,66 @@ import (
 
 	"github.com/gin-gonic/gin"
 )
+
+// Capability evidence is stricter than relay success. Reasoning, refusals
+// and usage alone do not demonstrate a usable generation.
+func capabilityResponsesOutput(item *dto.ResponsesOutput) bool {
+	if item == nil || (item.Status != "" && item.Status != "completed") {
+		return false
+	}
+	if item.Type == dto.BuildInCallFunctionCall {
+		return strings.TrimSpace(item.Name) != "" && hasNonEmptyJSONValue(item.Arguments)
+	}
+	if item.Type != "message" || (item.Role != "" && item.Role != "assistant") {
+		return false
+	}
+	for i := range item.Content {
+		part := &item.Content[i]
+		if (part.Type == "output_text" || part.Type == "text") && part.Refusal == "" && strings.TrimSpace(part.Text) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func validCapabilityResponsesReply(response *dto.OpenAIResponsesResponse, priorOutput bool) bool {
+	if response == nil || response.Error != nil || response.IncompleteDetails != nil ||
+		(len(response.Status) != 0 && !bytes.Equal(response.Status, []byte(`"completed"`))) {
+		return false
+	}
+	// Some providers send only metadata and usage in the terminal event.
+	if priorOutput {
+		return true
+	}
+	for i := range response.Output {
+		if capabilityResponsesOutput(&response.Output[i]) {
+			return true
+		}
+	}
+	return false
+}
+
+type responsesCapabilityEvidence struct {
+	output, complete bool
+}
+
+func (e *responsesCapabilityEvidence) observe(event *dto.ResponsesStreamResponse, completed bool) {
+	if completed {
+		e.complete = validCapabilityResponsesReply(event.Response, e.output)
+		return
+	}
+	if e.output {
+		return
+	}
+	switch event.Type {
+	case "response.output_text.delta":
+		e.output = strings.TrimSpace(event.Delta) != ""
+	case "response.output_text.done":
+		e.output = event.Text != nil && strings.TrimSpace(*event.Text) != ""
+	case dto.ResponsesOutputTypeItemDone:
+		e.output = capabilityResponsesOutput(event.Item)
+	}
+}
 
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
@@ -50,6 +111,9 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			return nil, toolcompat.ResponseError(errToolResponseInvalid)
 		}
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
+	}
+	if info.CapabilityProtocol != "" && !validCapabilityResponsesReply(&responsesResponse, false) {
+		info.CapabilityProtocol = ""
 	}
 	var responseStatus string
 	_ = common.Unmarshal(responsesResponse.Status, &responseStatus)
@@ -127,6 +191,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	accumulator := responsesUsageAccumulator{info: info}
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
+	var evidence responsesCapabilityEvidence
 	imageCommitted := false
 	forwardedSemantic := false
 	sourceTerminal := false
@@ -156,6 +221,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		completed, otherTerminal, failed := responsesStreamTerminal(&streamResponse, data)
+		if info.CapabilityProtocol != "" {
+			evidence.observe(&streamResponse, completed)
+		}
 		if streamResponse.Response != nil {
 			if streamResponse.Response.ID != "" {
 				responseID = streamResponse.Response.ID
@@ -296,6 +364,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	if compatErr != nil && !forwardedSemantic {
 		return nil, compatErr
+	}
+	if info.CapabilityProtocol != "" && !evidence.complete {
+		info.CapabilityProtocol = ""
 	}
 	if !sourceTerminal || (info.StreamStatus != nil && info.StreamStatus.EndReason != relaycommon.StreamEndReasonEOF && info.StreamStatus.EndReason != relaycommon.StreamEndReasonDone && info.StreamStatus.EndReason != relaycommon.StreamEndReasonScannerErr) {
 		observeResponsesStreamEnd(c, info)

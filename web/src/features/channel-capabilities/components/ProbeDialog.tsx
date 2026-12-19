@@ -22,8 +22,9 @@ import { ConfirmDialog } from '@/components/confirm-dialog'
 import { formatTimestampToDate } from '@/lib/format'
 
 import { runProbe, useCapabilityAction } from '../api'
-import { minimumProbeBudget } from '../policy'
+import { minimumProbeBudget, outsideProbeScope } from '../policy'
 import { protocolNames, type Capabilities, type Profile } from '../types'
+import { ProtocolReadout } from './ProtocolReadout'
 
 export function ProbeDialog(props: {
   profile: Profile
@@ -42,10 +43,15 @@ export function ProbeDialog(props: {
       settings.channel_daily_tokens - (channel_usage[profile.channel_id] ?? 0)
     )
   )
-  const minimum = minimumProbeBudget(profile.probe_target)
+  const minimum = minimumProbeBudget(
+    profile.probe_target,
+    profile.probe_output_limit
+  )
   const run = useCapabilityAction(runProbe, t('Probe queued'), props.close)
   let blocked = ''
-  if (
+  if (outsideProbeScope(settings.gemini_only, profile)) {
+    blocked = t('This channel is outside the paid probe scope')
+  } else if (
     !settings.enabled ||
     !settings.probes_enabled ||
     !settings.daily_tokens ||
@@ -56,6 +62,10 @@ export function ProbeDialog(props: {
     blocked = t('Unlock this profile to run a probe.')
   } else if (profile.state === 'stale') {
     blocked = t('Review and save the changed configuration first.')
+  } else if (profile.protocol_selection?.status === 'unsupported') {
+    blocked = t(
+      'A successful response on a compatible protocol is required before probing can resume.'
+    )
   } else if (profile.running_until > now) {
     blocked = t('A probe is already running.')
   } else if (profile.last_probe_at && next > now) {
@@ -76,9 +86,12 @@ export function ProbeDialog(props: {
       desc={
         <div className='space-y-3'>
           <p className='text-foreground break-all'>
-            #{profile.channel_id} · {profile.channel_name} / {profile.model} /{' '}
-            {protocolNames[profile.protocol]}
+            #{profile.channel_id} · {profile.channel_name} / {profile.model}
+            {!profile.protocol_selection && (
+              <> / {protocolNames[profile.protocol]}</>
+            )}
           </p>
+          <ProtocolReadout profile={profile} manual />
           <p>
             {t(
               'A short baseline and a synthetic input test may incur upstream charges. No user conversation is sent.'
@@ -87,11 +100,24 @@ export function ProbeDialog(props: {
           <dl className='grid grid-cols-[1fr_auto] gap-2 rounded-lg border p-3 tabular-nums'>
             <dt>{t('Target input (tokens)')}</dt>
             <dd>{profile.probe_target.toLocaleString()}</dd>
+            {profile.probe_output_limit !== undefined && (
+              <>
+                <dt>{t('Probe output limit per response')}</dt>
+                <dd>{profile.probe_output_limit.toLocaleString()}</dd>
+              </>
+            )}
             <dt>{t('Estimated reservation')}</dt>
             <dd>≥ {minimum.toLocaleString()}</dd>
             <dt>{t('Available tokens today')}</dt>
             <dd>{remaining.toLocaleString()}</dd>
           </dl>
+          {profile.probe_output_limit === 256 && (
+            <p>
+              {t(
+                'Some Gemini models reserve up to 256 output tokens per response, including thinking tokens.'
+              )}
+            </p>
+          )}
           {blocked && (
             <p role='alert' className='text-destructive'>
               {blocked}
@@ -102,7 +128,9 @@ export function ProbeDialog(props: {
       disabled={!!blocked}
       isLoading={run.isPending}
       confirmText={t('Run probe')}
-      handleConfirm={() => run.mutate(profile.id)}
+      handleConfirm={() => {
+        if (!blocked) run.mutate(profile.id)
+      }}
     />
   )
 }

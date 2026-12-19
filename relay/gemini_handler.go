@@ -77,7 +77,9 @@ func geminiHelper(c *gin.Context, info *relaycommon.RelayInfo, probe *PreparedCa
 	}
 
 	if model_setting.GetGeminiSettings().ThinkingAdapterEnabled {
-		if isNoThinkingRequest(request) {
+		// Synthetic samples have no billing alias. Keep their mapped target
+		// even when they explicitly disable thinking to limit probe cost.
+		if probe == nil && isNoThinkingRequest(request) {
 			// check is thinking
 			if !strings.Contains(info.OriginModelName, "-nothinking") {
 				// try to get no thinking model price

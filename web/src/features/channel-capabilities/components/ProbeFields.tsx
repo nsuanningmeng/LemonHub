@@ -33,7 +33,7 @@ import { firstProbeLabel } from '../labels'
 import type { ProfileForm } from '../types'
 import { NumberField, ToggleField } from './Fields'
 
-export function ProbeFields() {
+export function ProbeFields(props: { scopeNote: string }) {
   const { t } = useTranslation()
   const { control } = useFormContext<ProfileForm>()
   const [locked, behavior, automatic] = useWatch({
@@ -43,6 +43,9 @@ export function ProbeFields() {
   return (
     <fieldset className='space-y-4 rounded-xl border p-4'>
       <legend className='px-1 text-sm font-medium'>{t('Active probes')}</legend>
+      {props.scopeNote && (
+        <p className='text-muted-foreground text-xs'>{props.scopeNote}</p>
+      )}
       <NumberField
         control={control}
         name='probe_target'
@@ -83,7 +86,7 @@ export function ProbeFields() {
                       'Each successful check of an enabled channel can queue one independent probe. This includes scheduled checks and single or bulk tests by admins with channel.sensitive_write. Channels excluded from automatic testing are skipped. User traffic never triggers the first probe.'
                     )
                   : t(
-                      'The first regular request queues a separate background probe.'
+                      'The first regular request can queue a separate background probe.'
                     )}{' '}
                 {t(
                   'Probes share token budgets and a cooldown. Only one probe can run per profile at a time.'

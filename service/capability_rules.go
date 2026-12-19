@@ -66,7 +66,10 @@ func DetectCapabilityRules(data []byte, p *model.ChannelCapability) *CapabilityR
 	}
 	// These providers may add instructions or previous turns that the gateway
 	// cannot inspect. A partial prompt is not a trustworthy learning cohort.
-	for _, key := range []string{"previous_response_id", "conversation", "prompt", "cachedContent", "cached_content"} {
+	for _, key := range []string{
+		"previous_response_id", "conversation", "prompt", "container",
+		"cachedContent", "cached_content", "continuationToken", "continuation_token",
+	} {
 		if fields[key].String() != "" {
 			return nil
 		}

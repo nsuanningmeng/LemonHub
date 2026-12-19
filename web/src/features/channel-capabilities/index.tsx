@@ -46,6 +46,7 @@ import { ProfileDetails } from './components/ProfileDetails'
 import { ProfileEditor } from './components/ProfileEditor'
 import { ProfileList, type ProfileAction } from './components/ProfileList'
 import { SettingsDialog } from './components/SettingsDialog'
+import { geminiDefaultsNotice, probeScopeLabel } from './labels'
 import { capabilityRefreshInterval } from './policy'
 import type { Capabilities } from './types'
 
@@ -71,10 +72,21 @@ function Overview({ data }: { data: Capabilities }) {
             variant={settings.enabled ? 'success' : 'neutral'}
             copyable={false}
           />
+          {settings.gemini_defaults !== undefined && (
+            <p className='text-muted-foreground mt-1 text-xs'>
+              {t('Gemini profile creation')} ·{' '}
+              {settings.gemini_defaults ? t('Enabled') : t('Disabled')}
+            </p>
+          )}
         </dd>
       </div>
       <div className='space-y-1.5'>
-        <dt className='text-muted-foreground'>{t('Active probes')}</dt>
+        <dt className='text-muted-foreground'>
+          {t('Active probes')}
+          {settings.gemini_only !== undefined && (
+            <> · {probeScopeLabel(t, settings.gemini_only)}</>
+          )}
+        </dt>
         <dd>
           {probes
             ? t('{{limit}} tokens per channel per day', {
@@ -115,7 +127,12 @@ export function ChannelCapabilities() {
       if (panel && panel.type !== 'details' && panel.type !== 'probe') {
         return false
       }
-      return capabilityRefreshInterval(query.state.data?.profiles)
+      const snapshot = query.state.data
+      return capabilityRefreshInterval(
+        snapshot?.profiles,
+        Date.now() / 1000,
+        snapshot?.settings.enabled && snapshot.settings.gemini_defaults
+      )
     },
     refetchIntervalInBackground: false,
     gcTime: 0,
@@ -203,22 +220,37 @@ export function ChannelCapabilities() {
                   </h3>
                   <p className='text-muted-foreground max-w-md text-sm'>
                     {t(
-                      'Add a channel and model to monitor long requests. New profiles do not change traffic or send probes by default.'
+                      'Add a channel and model to monitor long requests. Manually created profiles start with passive monitoring only.'
                     )}
                   </p>
+                  {data.settings.gemini_defaults && (
+                    <p className='max-w-xl text-sm'>
+                      {geminiDefaultsNotice(t)}
+                    </p>
+                  )}
                 </div>
               ) : (
                 <ProfileList
                   profiles={data.profiles}
+                  geminiOnly={data.settings.gemini_only}
                   open={(type, p) => setPanel({ type, id: p.id })}
                 />
               )}
               {panel?.type === 'settings' && (
                 <SettingsDialog settings={data.settings} close={close} />
               )}
-              {panel?.type === 'add' && <ProfileEditor close={close} />}
+              {panel?.type === 'add' && (
+                <ProfileEditor
+                  geminiOnly={data.settings.gemini_only}
+                  close={close}
+                />
+              )}
               {panel?.type === 'edit' && current && (
-                <ProfileEditor profile={current} close={close} />
+                <ProfileEditor
+                  profile={current}
+                  geminiOnly={data.settings.gemini_only}
+                  close={close}
+                />
               )}
               {panel?.type === 'details' && current && (
                 <ProfileDetails profile={current} data={data} close={close} />
@@ -233,10 +265,23 @@ export function ChannelCapabilities() {
                     if (!open && !remove.isPending) close()
                   }}
                   title={t('Delete capability profile?')}
-                  desc={t(
-                    'Stop monitoring and protecting {{model}} on channel #{{id}}. Today’s probe usage is retained.',
-                    { model: current.model, id: current.channel_id }
-                  )}
+                  desc={
+                    <>
+                      <p>
+                        {t(
+                          'Stop monitoring and protecting {{model}} on channel #{{id}}. Today’s probe usage is retained.',
+                          { model: current.model, id: current.channel_id }
+                        )}
+                      </p>
+                      {current.gemini_default && (
+                        <p className='mt-2'>
+                          {t(
+                            'This Gemini profile will not be recreated automatically after deletion.'
+                          )}
+                        </p>
+                      )}
+                    </>
+                  }
                   destructive
                   confirmText={t('Delete')}
                   isLoading={remove.isPending}

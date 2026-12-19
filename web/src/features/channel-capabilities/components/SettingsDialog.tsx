@@ -27,6 +27,7 @@ import { Button } from '@/components/ui/button'
 import { Form } from '@/components/ui/form'
 
 import { saveSettings, useCapabilityAction } from '../api'
+import { geminiDefaultsNotice, probeScopeLabel } from '../labels'
 import { settingsSchema, type Settings } from '../types'
 import { NumberField, ToggleField } from './Fields'
 
@@ -104,6 +105,16 @@ export function SettingsDialog(props: {
               'Turn off to pause monitoring, probes and request protection.'
             )}
           />
+          {props.settings.gemini_defaults !== undefined && (
+            <ToggleField
+              control={form.control}
+              name='gemini_defaults'
+              label={t('Automatically create Gemini profiles')}
+              description={t(
+                'After a successful channel check, a native Gemini profile can queue an 8,192-token input probe in the background. Other protocols start with passive monitoring on demand. Turning this off stops new profiles only.'
+              )}
+            />
+          )}
           <div className='space-y-4 rounded-xl border p-4'>
             <ToggleField
               control={form.control}
@@ -113,6 +124,16 @@ export function SettingsDialog(props: {
                 'Applies to both manual and automatic probes. Upstream providers may charge for synthetic requests.'
               )}
             />
+            {props.settings.gemini_only !== undefined && (
+              <ToggleField
+                control={form.control}
+                name='gemini_only'
+                label={t('Limit paid probes to Gemini channels')}
+                description={t(
+                  'Channel type determines eligibility for manual probes, automatic probes and retests across all protocols and model aliases.'
+                )}
+              />
+            )}
             <div className='grid gap-4 sm:grid-cols-2'>
               <NumberField
                 control={form.control}
@@ -128,6 +149,9 @@ export function SettingsDialog(props: {
               />
             </div>
             <p className='text-muted-foreground text-xs'>
+              {props.settings.gemini_defaults !== undefined && (
+                <>{geminiDefaultsNotice(t)} </>
+              )}
               {t(
                 'Both budgets reset at midnight UTC. Set either budget to zero to block probes.'
               )}
@@ -160,13 +184,32 @@ export function SettingsDialog(props: {
             if (!open) setConfirmation(undefined)
           }}
           title={t('Allow paid probes?')}
-          desc={t(
-            'Daily limits are {{total}} tokens across all channels and {{channel}} tokens per channel. Both automatic probes and instruction retests can spend this budget.',
-            {
-              total: confirmation.daily_tokens.toLocaleString(),
-              channel: confirmation.channel_daily_tokens.toLocaleString(),
-            }
-          )}
+          desc={
+            <>
+              {confirmation.gemini_only !== undefined && (
+                <p className='text-foreground mb-2 font-medium'>
+                  {probeScopeLabel(t, confirmation.gemini_only)}
+                </p>
+              )}
+              <p>
+                {t(
+                  'Daily limits are {{total}} tokens site-wide and {{channel}} per channel. Manual probes, automatic probes and retests share both budgets.',
+                  {
+                    total: confirmation.daily_tokens.toLocaleString(),
+                    channel: confirmation.channel_daily_tokens.toLocaleString(),
+                  }
+                )}
+              </p>
+              {props.settings.gemini_only &&
+                confirmation.gemini_only === false && (
+                  <p className='text-destructive mt-2'>
+                    {t(
+                      'Existing profiles on other channel types with automatic probes or retests enabled may now incur charges.'
+                    )}
+                  </p>
+                )}
+            </>
+          }
           confirmText={t('Save Settings')}
           handleConfirm={() => {
             setConfirmation(undefined)

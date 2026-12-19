@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 )
@@ -106,6 +107,22 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 	if reason != "manual" && p.ConfigVersion != job.version {
 		return result, model.ErrCapabilityChanged
 	}
+	channels, err := model.CapabilityPolicyChannels(preflight, []int{p.ChannelID})
+	if err != nil {
+		return result, err
+	}
+	if len(channels) != 1 || channels[0].Status != common.ChannelStatusEnabled ||
+		reason == "health_check" && channels[0].GetSetting().AutoTestDisabled {
+		return result, model.ErrCapabilityChanged
+	}
+	ch := channels[0]
+	if (settings.GeminiOnly || p.GeminiDefault) && ch.Type != constant.ChannelTypeGemini {
+		return result, model.ErrCapabilityDisabled
+	}
+	savedHash := p.RouteHash
+	if err = bindCapabilityProfile(&p, ch); err != nil || p.RouteHash != savedHash {
+		return result, model.ErrCapabilityChanged
+	}
 	if reason == "health_check" {
 		if !p.AutoProbe || p.InitialProbeMode != "health_check" || !p.NeedsInitialProbe() {
 			return result, model.ErrCapabilityChanged
@@ -121,7 +138,7 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 	}
 	target := capabilityProbeTarget(p, reason)
 	// Check the cheapest possible cost before preparing a large payload.
-	minimum := int64(target + (target+3)/4 + 640 + 2*capabilityOutputLimit)
+	minimum := int64(target + (target+3)/4 + 640 + 2*capabilityProbeOutputLimit(p))
 	if min(settings.DailyTokens, settings.ChannelDailyTokens) < minimum {
 		return result, model.ErrCapabilityBudget
 	}
@@ -132,19 +149,6 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 	if min(settings.DailyTokens-total, settings.ChannelDailyTokens-byChannel) < minimum {
 		return result, model.ErrCapabilityBudget
 	}
-	channels, err := model.CapabilityPolicyChannels(preflight, []int{p.ChannelID})
-	if err != nil {
-		return result, err
-	}
-	if len(channels) != 1 || channels[0].Status != common.ChannelStatusEnabled ||
-		reason == "health_check" && channels[0].GetSetting().AutoTestDisabled {
-		return result, model.ErrCapabilityChanged
-	}
-	ch := channels[0]
-	savedHash := p.RouteHash
-	if err = bindCapabilityProfile(&p, ch); err != nil || p.RouteHash != savedHash {
-		return result, model.ErrCapabilityChanged
-	}
 	if reason == "behavior" && ch.ChannelInfo.IsMultiKey {
 		// Recheck the credential that produced the signal, including for a
 		// channel-wide profile. Never sample a random sibling key instead.
@@ -153,25 +157,35 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 		}
 		p.KeyFingerprint = p.BehaviorKey
 	}
-	baseline, err := prepareCapabilitySample(ctx, ch, p, 512)
+	peers, err := model.CapabilityProtocolPeers(preflight, p.ChannelID, p.Model, p.RouteHash)
 	if err != nil {
-		return result, errCapabilityUnsafe
+		return result, err
 	}
+	plan, err := selectCapabilityBaseline(ctx, ch, p, job, peers)
+	if err != nil {
+		return result, err
+	}
+	baseline := plan.baseline
 	// A multi-key channel must not compare different credentials in one run.
-	p.KeyFingerprint = baseline.KeyFingerprint
+	p.Protocol, p.KeyFingerprint = plan.ingress, baseline.KeyFingerprint
+	protocolKey := ""
+	if ch.ChannelInfo.IsMultiKey {
+		protocolKey = baseline.KeyFingerprint
+	}
 	sample, err := prepareCapabilitySample(ctx, ch, p, target)
-	if err != nil || ctx.Err() != nil {
+	if err != nil || ctx.Err() != nil || sample.Protocol != baseline.Protocol || sample.KeyFingerprint != baseline.KeyFingerprint {
 		return result, errCapabilityUnsafe
 	}
 	if capabilityOverloaded() {
 		return result, errCapabilityBusy
 	}
-	result, err = model.ReserveCapabilityProbeForKey(preflight, id, reason, baseline.ReservedTokens+sample.ReservedTokens, p.ConfigVersion, target, p.BehaviorKey)
+	result, err = model.ReserveCapabilityProbeWithProtocol(preflight, id, reason, baseline.ReservedTokens+sample.ReservedTokens, p.ConfigVersion, target, p.BehaviorKey,
+		baseline.Protocol, plan.ingress, plan.source, plan.diagnosticOnly)
 	if err != nil {
 		return result, err
 	}
 	if reason != "manual" {
-		runCapabilityProbe(ctx, result, baseline, sample)
+		runCapabilityProbe(ctx, result, baseline, sample, protocolKey)
 		return result, nil
 	}
 	started = true
@@ -184,12 +198,12 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 				common.SysError("could not finalize channel capability probe")
 			}
 		}()
-		runCapabilityProbe(ctx, probe, baseline, sample)
+		runCapabilityProbe(ctx, probe, baseline, sample, protocolKey)
 	}(result)
 	return result, nil
 }
 
-func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseline, sample *capabilitySample) {
+func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseline, sample *capabilitySample, protocolKey string) {
 	verified := 0
 	probe.Result = "error"
 	defer func() {
@@ -197,10 +211,20 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 			probe.Result = "error"
 			probe.Tokens = 0
 		}
+		completedAt := time.Now().UnixMilli()
 		settlement, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		err := model.FinishCapabilityProbeContext(settlement, probe, func(p *model.ChannelCapability) {
-			applyCapabilityProbeResult(p, probe, verified)
+			switch probe.Result {
+			case "ok", "recall", "instruction", "protocol_unsupported":
+				service.RecordCapabilityProtocol(p, service.CapabilityProtocolEvent{
+					Ingress: probe.ProbeIngress, UpstreamProtocol: probe.UpstreamProtocol, Source: "probe",
+					At: completedAt, KeyFingerprint: protocolKey, Unsupported: probe.Result == "protocol_unsupported",
+				})
+			}
+			if !probe.DiagnosticOnly {
+				applyCapabilityProbeResult(p, probe, verified)
+			}
 		})
 		if err != nil {
 			common.SysError("could not finish channel capability probe")
@@ -219,6 +243,11 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 		probe.Tokens = baseline.ReservedTokens
 	}
 	if first.Status != "ok" {
+		// Even an explicit overflow at baseline says nothing about the
+		// (unsent) long sample.
+		if first.Status != "overflow" {
+			probe.Result = first.Status
+		}
 		return
 	}
 	if !first.Instruction || !first.Head || !first.Middle || !first.Tail {
@@ -252,6 +281,9 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 		return
 	}
 	ch := channels[0]
+	if (settings.GeminiOnly || current.GeminiDefault) && ch.Type != constant.ChannelTypeGemini {
+		return
+	}
 	if probe.Reason == "health_check" && ch.GetSetting().AutoTestDisabled {
 		return
 	}
@@ -268,11 +300,12 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 	}
 	probe.Tokens += r.Tokens
 	probe.Instruction, probe.Head, probe.Middle, probe.Tail = r.Instruction, r.Head, r.Middle, r.Tail
-	if r.Status == "overflow" {
-		probe.Result = "overflow"
-		return
-	}
 	if r.Status != "ok" {
+		// The same endpoint already answered the short sample. Conflicting
+		// evidence in one run cannot establish a protocol refusal.
+		if r.Status != "protocol_unsupported" {
+			probe.Result = r.Status
+		}
 		return
 	}
 	verified = probe.Target
@@ -295,7 +328,18 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 }
 
 func applyCapabilityProbeResult(p *model.ChannelCapability, probe model.CapabilityProbe, verified int) {
-	p.Consecutive, p.LastActor, p.SuspectTokens = 0, "", 0
+	switch probe.Result {
+	case "ok", "instruction", "overflow", "recall":
+		p.Consecutive, p.LastActor, p.SuspectTokens = 0, "", 0
+	case "baseline", "error":
+		if p.State == "unknown" {
+			p.State = "insufficient"
+		}
+		return
+	default:
+		// Transport, authentication and protocol errors do not measure capacity.
+		return
+	}
 	switch probe.Result {
 	case "ok", "instruction":
 		// A positive sample establishes a lower bound only. Never interpret a
@@ -332,8 +376,5 @@ func applyCapabilityProbeResult(p *model.ChannelCapability, probe model.Capabili
 		if p.VerifiedTokens >= probe.Target {
 			p.State = "unstable"
 		}
-	case "baseline", "error":
-		// Failures and timeouts do not erase a previously verified capacity.
-		p.State = "insufficient"
 	}
 }

@@ -20,18 +20,21 @@ import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
 
-import { firstProbeLabel } from '../labels'
+import { automaticProtocolNotice, firstProbeLabel } from '../labels'
 import { minimumProbeBudget, resetsBehavior } from '../policy'
 import type { Profile, ProfileForm } from '../types'
 
 export function ProfileConfirmation(props: {
   profile?: Profile
+  scopeNote: string
+  showOutputHint: boolean
   policy: ProfileForm
   close: () => void
   save: () => void
 }) {
   const { t } = useTranslation()
   const policy = props.policy
+  const paid = (policy.auto_probe || policy.behavior_retest) && !policy.locked
   return (
     <ConfirmDialog
       open
@@ -43,6 +46,16 @@ export function ProfileConfirmation(props: {
       confirmText={t('Save')}
       desc={
         <div className='space-y-2'>
+          {props.profile?.gemini_default && (
+            <p>
+              {t(
+                'Saving this automatic Gemini profile switches it to manual management.'
+              )}
+            </p>
+          )}
+          {paid && props.scopeNote && (
+            <p className='font-medium'>{props.scopeNote}</p>
+          )}
           {props.profile?.state === 'stale' && (
             <p>
               {t(
@@ -84,15 +97,29 @@ export function ProfileConfirmation(props: {
               )}
             </p>
           )}
-          {(policy.auto_probe || policy.behavior_retest) && !policy.locked && (
+          {paid && (!props.profile || props.profile.protocol_selection) && (
+            <p>
+              {automaticProtocolNotice(t)}{' '}
+              {t('Errors never trigger paid retries on another protocol.')}
+            </p>
+          )}
+          {paid && (
             <p className='font-medium'>
               {t(
                 'At the full target length, each probe needs a budget of at least {{tokens}} tokens.',
                 {
                   tokens: minimumProbeBudget(
-                    policy.probe_target
+                    policy.probe_target,
+                    props.profile?.probe_output_limit
                   ).toLocaleString(),
                 }
+              )}
+            </p>
+          )}
+          {paid && props.showOutputHint && (
+            <p>
+              {t(
+                'Some Gemini models reserve up to 256 output tokens per response, including thinking tokens.'
               )}
             </p>
           )}

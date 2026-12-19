@@ -42,6 +42,7 @@ func (b *behaviorBudget) reserve(n int) bool {
 type behaviorQueue struct {
 	analysis chan behaviorWork
 	events   chan service.CapabilityObservation
+	gemini   chan geminiChannelEvent
 	budget   *behaviorBudget
 	send     sync.RWMutex
 	stopped  atomic.Bool
@@ -51,6 +52,7 @@ func newBehaviorQueue() *behaviorQueue {
 	return &behaviorQueue{
 		analysis: make(chan behaviorWork, 8),
 		events:   make(chan service.CapabilityObservation, 1024),
+		gemini:   make(chan geminiChannelEvent, geminiDiscoveryBatch),
 		budget:   &behaviorBuffers,
 	}
 }
@@ -87,16 +89,17 @@ func (q *behaviorQueue) offer(job behaviorWork) bool {
 
 type capabilityResponse struct {
 	gin.ResponseWriter
-	profile *model.ChannelCapability
-	queue   *behaviorQueue
-	check   *behaviorCheck
-	body    []byte
-	invalid bool
+	profile        *model.ChannelCapability
+	queue          *behaviorQueue
+	check          *behaviorCheck
+	body           []byte
+	invalid        bool
+	deliveryFailed bool
 }
 
 func startCapabilityCapture(c *gin.Context, info *relaycommon.RelayInfo, p *model.ChannelCapability) *capabilityResponse {
 	q := capabilityRuntime.observer.Load()
-	if q == nil || !q.available() || capabilityOverloaded() {
+	if q == nil || !q.available() || capabilityOverloaded() || service.CapabilityHasExternalContext(info.Request) {
 		return nil
 	}
 	if q.budget.active.Add(1) > q.budget.maxStreams {
@@ -128,6 +131,7 @@ func (w *capabilityResponse) Unwrap() http.ResponseWriter { return w.ResponseWri
 func (w *capabilityResponse) FlushError() error {
 	err := http.NewResponseController(w.ResponseWriter).Flush()
 	if err != nil {
+		w.deliveryFailed = true
 		w.discard()
 	}
 	return err
@@ -136,10 +140,15 @@ func (w *capabilityResponse) FlushError() error {
 // Always write to the client first. Only grow the observation buffer after
 // reserving the full new capacity, including the transient copy during growth.
 func (w *capabilityResponse) capture(n, want int, err error) []byte {
+	if err != nil || n != want {
+		w.deliveryFailed = true
+		w.discard()
+		return nil
+	}
 	if w.invalid || w.check == nil {
 		return nil
 	}
-	if err != nil || n != want || n > maxBehaviorResponse-len(w.body) ||
+	if n > maxBehaviorResponse-len(w.body) ||
 		w.check.skip.Load() || w.queue.stopped.Load() {
 		w.discard()
 		return nil
@@ -236,7 +245,9 @@ func (w *capabilityResponse) submit(c *gin.Context, info *relaycommon.RelayInfo,
 	job := behaviorWork{check: w.check, profile: w.profile, response: w.body, observation: obs,
 		stream:   info.IsStream || strings.HasPrefix(w.Header().Get("Content-Type"), "text/event-stream"),
 		upstream: strings.Clone(upstream)}
-	if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) {
+	if obs.Protocol != nil {
+		job.key = obs.Protocol.KeyFingerprint
+	} else if common.GetContextKeyBool(c, constant.ContextKeyChannelIsMultiKey) {
 		job.key = service.CapabilityKeyFingerprint(common.GetContextKeyString(c, constant.ContextKeyChannelKey))
 	}
 	if !w.queue.offer(job) {

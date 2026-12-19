@@ -10,12 +10,26 @@ import (
 	"testing"
 	"time"
 
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func testedCapabilityRoute(ch *model.Channel) testResult {
+	name := ch.GetModels()[0]
+	if ch.TestModel != nil {
+		name = *ch.TestModel
+	}
+	protocol := "chat"
+	if ch.Type == constant.ChannelTypeGemini {
+		protocol = "gemini"
+	}
+	return testResult{perfModel: name, protocol: &service.CapabilityProtocolEvent{Ingress: protocol, UpstreamProtocol: protocol, Source: "health_check", At: time.Now().UnixMilli()}}
+}
 
 // Hold the synthetic request open until both a normal relay and another
 // ordinary test have completed. This tests ordering without latency thresholds.
@@ -104,7 +118,7 @@ func TestCapabilityHealthCheckIndependentFromUserTraffic(t *testing.T) {
 	require.EqualValues(t, 6, normal.Load())
 	unblock()
 	probes.wg.Wait()
-	offerCapabilityHealthCheck(ctx, f.channel.Id)
+	offerSuccessfulChannelCheck(ctx, &f.channel, testedCapabilityRoute(&f.channel))
 	probes.wg.Wait()
 	history, err := model.RecentCapabilityProbes()
 	require.NoError(t, err)
@@ -132,7 +146,7 @@ func TestCapabilityHealthCheckRevalidatesConsentAndExclusions(t *testing.T) {
 	f.request(t, http.MethodPut, UpdateChannelCapability, id, edit, true)
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
-	offerCapabilityHealthCheck(cancelled, f.channel.Id)
+	offerSuccessfulChannelCheck(cancelled, &f.channel, testedCapabilityRoute(&f.channel))
 	q.wg.Wait()
 	require.Zero(t, requests.Load())
 
@@ -141,7 +155,7 @@ func TestCapabilityHealthCheckRevalidatesConsentAndExclusions(t *testing.T) {
 	q.slot <- struct{}{}
 	free := sync.OnceFunc(func() { <-q.slot })
 	t.Cleanup(free)
-	offerCapabilityHealthCheck(t.Context(), f.channel.Id)
+	offerSuccessfulChannelCheck(t.Context(), &f.channel, testedCapabilityRoute(&f.channel))
 	edit["auto_probe"] = false
 	f.request(t, http.MethodPut, UpdateChannelCapability, id, edit, true)
 	free()
@@ -154,7 +168,7 @@ func TestCapabilityHealthCheckRevalidatesConsentAndExclusions(t *testing.T) {
 	require.NoError(t, model.DB.Save(&f.channel).Error)
 	edit["auto_probe"] = true
 	f.request(t, http.MethodPut, UpdateChannelCapability, id, edit, true)
-	offerCapabilityHealthCheck(t.Context(), f.channel.Id)
+	offerSuccessfulChannelCheck(t.Context(), &f.channel, testedCapabilityRoute(&f.channel))
 	q.wg.Wait()
 	require.Zero(t, requests.Load())
 	records, err := model.RecentCapabilityProbes()
@@ -164,7 +178,7 @@ func TestCapabilityHealthCheckRevalidatesConsentAndExclusions(t *testing.T) {
 	f.channel.SetSetting(config)
 	require.NoError(t, model.DB.Save(&f.channel).Error)
 	f.request(t, http.MethodPut, UpdateChannelCapability, id, edit, true)
-	offerCapabilityHealthCheck(t.Context(), f.channel.Id)
+	offerSuccessfulChannelCheck(t.Context(), &f.channel, testedCapabilityRoute(&f.channel))
 	q.wg.Wait()
 	require.EqualValues(t, 1, requests.Load(), "a corrected profile can initialize on its next successful check")
 }

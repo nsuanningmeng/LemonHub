@@ -28,32 +28,16 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 			return fmt.Errorf("unmarshal_model_mapping_failed")
 		}
 
-		// 支持链式模型重定向，最终使用链尾的模型
-		currentModel := info.OriginModelName
-		visitedModels := map[string]bool{
-			currentModel: true,
+		currentModel, err := ResolveMappedModel(modelMap, info.OriginModelName)
+		if err != nil {
+			return err
 		}
-		for {
-			if mappedModel, exists := modelMap[currentModel]; exists && mappedModel != "" {
-				// 模型重定向循环检测，避免无限循环
-				if visitedModels[mappedModel] {
-					if mappedModel == currentModel {
-						if currentModel == info.OriginModelName {
-							info.IsModelMapped = false
-							return nil
-						} else {
-							info.IsModelMapped = true
-							break
-						}
-					}
-					return errors.New("model_mapping_contains_cycle")
-				}
-				visitedModels[mappedModel] = true
-				currentModel = mappedModel
-				info.IsModelMapped = true
-			} else {
-				break
-			}
+		if modelMap[info.OriginModelName] == info.OriginModelName && info.OriginModelName != "" {
+			info.IsModelMapped = false
+			return nil
+		}
+		if currentModel != info.OriginModelName {
+			info.IsModelMapped = true
 		}
 		if info.IsModelMapped {
 			info.UpstreamModelName = currentModel
@@ -70,4 +54,22 @@ func ModelMappedHelper(c *gin.Context, info *relaycommon.RelayInfo, request dto.
 		request.SetModelName(info.UpstreamModelName)
 	}
 	return nil
+}
+
+// ResolveMappedModel follows a channel's alias chain. Callers checking a
+// batch of configured models can reuse the same decoded mapping.
+func ResolveMappedModel(mapping map[string]string, name string) (string, error) {
+	current := name
+	visited := map[string]bool{name: true}
+	for {
+		next := mapping[current]
+		if next == "" || next == current {
+			return current, nil
+		}
+		if visited[next] {
+			return "", errors.New("model_mapping_contains_cycle")
+		}
+		visited[next] = true
+		current = next
+	}
 }

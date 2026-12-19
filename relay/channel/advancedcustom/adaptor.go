@@ -287,6 +287,14 @@ func (a *Adaptor) DoRequest(c *gin.Context, info *relaycommon.RelayInfo, request
 	return channel.DoApiRequest(a, c, info, requestBody)
 }
 
+// A custom URL can look like a different protocol. Only retain evidence
+// when the actual HTTP endpoint and the selected response decoder agree.
+func confirmCapabilityProtocol(info *relaycommon.RelayInfo, protocol string) {
+	if info.CapabilityProtocol != "" && info.CapabilityProtocol != protocol {
+		info.CapabilityProtocol = ""
+	}
+}
+
 func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (usage any, err *types.NewAPIError) {
 	if err := a.resolve(c, info); err != nil {
 		return nil, types.NewOpenAIError(err, types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
@@ -297,25 +305,29 @@ func (a *Adaptor) DoResponse(c *gin.Context, resp *http.Response, info *relaycom
 		return a.doNativeResponse(c, resp, info)
 	case relayconvert.ConverterClaudeMessagesToOpenAIChat,
 		relayconvert.ConverterGeminiContentToOpenAIChat:
+		confirmCapabilityProtocol(info, "chat")
 		return a.openaiAdaptor.DoResponse(c, resp, info)
 	case relayconvert.ConverterOpenAIChatToClaudeMessages:
+		confirmCapabilityProtocol(info, "claude")
 		return a.claudeAdaptor.DoResponse(c, resp, info)
-	case relayconvert.ConverterOpenAIChatToGeminiContent:
+	case relayconvert.ConverterOpenAIChatToGeminiContent, relayconvert.ConverterOpenAIResponsesToGemini:
+		confirmCapabilityProtocol(info, "gemini")
 		return a.geminiAdaptor.DoResponse(c, resp, info)
 	case relayconvert.ConverterOpenAIResponsesToClaudeMessages:
+		confirmCapabilityProtocol(info, "claude")
 		info.FinalRequestRelayFormat = types.RelayFormatClaude
 		if info.IsStream {
 			return claude.ClaudeResponsesStreamHandler(c, resp, info)
 		}
 		return a.claudeAdaptor.DoResponse(c, resp, info)
-	case relayconvert.ConverterOpenAIResponsesToGemini:
-		return a.geminiAdaptor.DoResponse(c, resp, info)
 	case relayconvert.ConverterOpenAIChatToOpenAIResponses:
+		confirmCapabilityProtocol(info, "responses")
 		if info.IsStream {
 			return openai.OaiResponsesToChatStreamHandler(c, info, resp)
 		}
 		return openai.OaiResponsesToChatHandler(c, info, resp)
 	case relayconvert.ConverterOpenAIResponsesToOpenAIChat:
+		confirmCapabilityProtocol(info, "chat")
 		if info.IsStream {
 			return openai.OaiChatToResponsesStreamHandler(c, info, resp)
 		}
@@ -340,10 +352,17 @@ func (a *Adaptor) GetChannelName() string {
 func (a *Adaptor) doNativeResponse(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo) (any, *types.NewAPIError) {
 	switch info.RelayFormat {
 	case types.RelayFormatClaude:
+		confirmCapabilityProtocol(info, "claude")
 		return a.claudeAdaptor.DoResponse(c, resp, info)
 	case types.RelayFormatGemini:
+		confirmCapabilityProtocol(info, "gemini")
 		return a.geminiAdaptor.DoResponse(c, resp, info)
 	default:
+		if info.RelayMode == relayconstant.RelayModeResponses {
+			confirmCapabilityProtocol(info, "responses")
+		} else {
+			confirmCapabilityProtocol(info, "chat")
+		}
 		return a.openaiAdaptor.DoResponse(c, resp, info)
 	}
 }

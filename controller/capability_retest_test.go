@@ -59,7 +59,8 @@ func TestCapabilityBehaviorRecheckIsSeparatelyBudgeted(t *testing.T) {
 					sample.Failure = "json"
 				}
 				queueCapabilityObservation(service.CapabilityObservation{ProfileID: id, Version: p.ConfigVersion, At: now,
-					Estimated: sample.Tokens, Reported: sample.Tokens, Behavior: sample})
+					Estimated: sample.Tokens, Reported: sample.Tokens, Behavior: sample,
+					Protocol: &service.CapabilityProtocolEvent{Ingress: "chat", UpstreamProtocol: "chat", Source: "relay", KeyFingerprint: key, At: time.Now().UnixMilli()}})
 			}
 			flushCapabilityObservations()
 			capabilityRuntime.probes.Load().wg.Wait()

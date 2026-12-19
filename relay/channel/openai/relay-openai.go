@@ -127,6 +127,76 @@ type chatResponseEnvelope struct {
 	Usage any `json:"usage"`
 }
 
+func validChatFinish(reason string) bool {
+	return reason == "stop" || reason == "tool_calls" || reason == "function_call"
+}
+
+func validCapabilityChatReply(reply *dto.OpenAITextResponse, tool bool) bool {
+	if reply.Error != nil || len(reply.Choices) != 1 {
+		return false
+	}
+	choice := &reply.Choices[0]
+	if choice.Role != "" && choice.Role != "assistant" || choice.FinishReason != "" && !validChatFinish(choice.FinishReason) {
+		return false
+	}
+	if tool {
+		return true
+	}
+	switch content := choice.Content.(type) {
+	case string:
+		return strings.TrimSpace(content) != ""
+	case []any:
+		for _, part := range content {
+			item, _ := part.(map[string]any)
+			text, _ := item["text"].(string)
+			if item["type"] == "text" && strings.TrimSpace(text) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// Use the upstream finish reason, since downstream conversion can generate a
+// terminal event even when the provider ended the stream prematurely.
+type chatCapabilityEvidence struct {
+	protocol         string
+	output, finished bool
+}
+
+func (e *chatCapabilityEvidence) observe(chunk *dto.ChatCompletionsStreamResponse) {
+	if e.protocol == "" {
+		return
+	}
+	if hasNonEmptyJSONValue(chunk.Error) {
+		e.protocol = ""
+		return
+	}
+	if len(chunk.Choices) == 0 {
+		return // Usage-only frame.
+	}
+	choice := &chunk.Choices[0]
+	if e.finished || len(chunk.Choices) != 1 || choice.Index != 0 || choice.Delta.Role != "" && choice.Delta.Role != "assistant" {
+		e.protocol = ""
+		return
+	}
+	if !e.output {
+		e.output = strings.TrimSpace(choice.Delta.GetContentString()) != ""
+		for i := range choice.Delta.ToolCalls {
+			if strings.TrimSpace(choice.Delta.ToolCalls[i].Function.Name) != "" {
+				e.output = true
+				break
+			}
+		}
+	}
+	if reason := choice.FinishReason; reason != nil && *reason != "" {
+		e.finished = validChatFinish(*reason)
+		if !e.finished {
+			e.protocol = ""
+		}
+	}
+}
+
 func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -135,6 +205,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 
 	defer service.CloseResponseBodyGracefully(resp)
 
+	evidence := chatCapabilityEvidence{protocol: info.CapabilityProtocol}
+	info.CapabilityProtocol = ""
 	model := info.UpstreamModelName
 	var responseId string
 	var createAt int64 = 0
@@ -186,6 +258,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			fail(types.NewOpenAIError(fmt.Errorf("invalid upstream stream frame"), types.ErrorCodeBadResponse, http.StatusBadGateway))
 			return
 		}
+		evidence.observe(&chunk)
 		if chunk.Id != "" {
 			responseId = chunk.Id
 		}
@@ -288,6 +361,9 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	for _, name := range streamFunctionCallNames {
 		info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
 	}
+	if evidence.output && evidence.finished {
+		info.CapabilityProtocol = evidence.protocol
+	}
 
 	return usage, nil
 }
@@ -323,6 +399,8 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
+	protocol := info.CapabilityProtocol
+	info.CapabilityProtocol = ""
 	tools := newChatTools(info, resp, false)
 	var simpleResponse dto.OpenAITextResponse
 	responseBody, err := io.ReadAll(resp.Body)
@@ -425,9 +503,13 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	if err != nil {
 		return nil, toolcompat.ResponseError(err)
 	}
+	hasTool := false
 	for _, choice := range simpleResponse.Choices {
 		for _, tc := range choice.Message.ParseToolCalls() {
 			info.CountBillableToolCall(dto.BuildInCallFunctionCall, tc.Function.Name)
+			if protocol != "" && strings.TrimSpace(tc.Function.Name) != "" {
+				hasTool = true
+			}
 		}
 	}
 
@@ -472,6 +554,9 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 		responseBody = geminiRespStr
 	}
 
+	if protocol != "" && validCapabilityChatReply(&simpleResponse, hasTool) {
+		info.CapabilityProtocol = protocol
+	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 
 	return &simpleResponse.Usage, nil

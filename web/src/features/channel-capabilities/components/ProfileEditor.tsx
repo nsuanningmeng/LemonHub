@@ -36,7 +36,7 @@ import { Textarea } from '@/components/ui/textarea'
 
 import { saveProfile, useCapabilityAction } from '../api'
 import { strategyLabels } from '../labels'
-import { resetsBehavior } from '../policy'
+import { outsideProbeScope, resetsBehavior } from '../policy'
 import {
   newProfile,
   profileSchema,
@@ -50,9 +50,23 @@ import { ProbeFields } from './ProbeFields'
 import { ProfileConfirmation } from './ProfileConfirmation'
 import { ProfileTarget } from './ProfileTarget'
 
-export function ProfileEditor(props: { profile?: Profile; close: () => void }) {
+export function ProfileEditor(props: {
+  profile?: Profile
+  geminiOnly?: boolean
+  close: () => void
+}) {
   const { t } = useTranslation()
   const profile = props.profile
+  let scopeNote = ''
+  if (profile && outsideProbeScope(props.geminiOnly, profile)) {
+    scopeNote = props.geminiOnly
+      ? t(
+          'This channel cannot run paid probes under the current Gemini-only setting. Saved probe options may take effect if the scope changes.'
+        )
+      : t('This channel is outside the paid probe scope')
+  } else if (props.geminiOnly) {
+    scopeNote = t('Gemini channels only')
+  }
   const form = useForm<ProfileForm>({
     resolver: zodResolver(profileSchema),
     defaultValues: profile
@@ -87,6 +101,7 @@ export function ProfileEditor(props: { profile?: Profile; close: () => void }) {
   function submit(body: ProfileForm) {
     if (
       stale ||
+      profile?.gemini_default ||
       body.strategy !== 'monitor' ||
       body.reinforce_at > 0 ||
       resetsBehavior(profile, body) ||
@@ -238,12 +253,18 @@ export function ProfileEditor(props: { profile?: Profile; close: () => void }) {
               />
             )}
           </fieldset>
-          <ProbeFields />
+          <ProbeFields scopeNote={scopeNote} />
         </form>
       </Form>
       {confirmation && (
         <ProfileConfirmation
           profile={profile}
+          scopeNote={scopeNote}
+          showOutputHint={
+            profile
+              ? profile.probe_output_limit === 256
+              : props.geminiOnly !== undefined
+          }
           policy={confirmation}
           close={() => setConfirmation(undefined)}
           save={() => {

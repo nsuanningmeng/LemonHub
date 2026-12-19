@@ -25,6 +25,8 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
+	protocol := info.CapabilityProtocol
+	info.CapabilityProtocol = ""
 	tools := newChatTools(info, resp, false)
 	body, err := io.ReadAll(resp.Body)
 	if errors.Is(err, errToolResponseTooLarge) {
@@ -99,6 +101,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	tools.countEmulatedCalls(info)
+	if protocol != "" && chatResp.Error == nil && validCapabilityResponsesReply(responsesResp, false) {
+		info.CapabilityProtocol = protocol
+	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)
 	return usage, nil
 }
@@ -109,6 +114,8 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	defer service.CloseResponseBodyGracefully(resp)
 
+	evidence := chatCapabilityEvidence{protocol: info.CapabilityProtocol}
+	info.CapabilityProtocol = ""
 	responseID := helper.GetResponseID(c)
 	state, err := relayconvert.NewResponseStreamState(types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, relayconvert.ResponseStreamOptions{
 		ID:    responseID,
@@ -211,6 +218,7 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			sr.Stop(nil)
 			return
 		}
+		evidence.observe(&chunk)
 		if err := tools.observe(&chunk); err != nil {
 			fail(err)
 			return
@@ -335,5 +343,8 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	}
 	tools.countEmulatedCalls(info)
+	if evidence.output && evidence.finished {
+		info.CapabilityProtocol = evidence.protocol
+	}
 	return usage, nil
 }

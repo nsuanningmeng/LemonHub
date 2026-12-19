@@ -67,6 +67,9 @@ func OaiResponsesToChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return nil, toolcompat.ResponseError(err)
 		}
 	}
+	if info.CapabilityProtocol != "" && !validCapabilityResponsesReply(&responsesResp, false) {
+		info.CapabilityProtocol = ""
+	}
 	if oaiError := responsesResp.GetOpenAIError(); oaiError != nil && oaiError.Type != "" {
 		return nil, types.WithOpenAIError(*oaiError, resp.StatusCode)
 	}
@@ -121,6 +124,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 
 	observed := responsesUsageAccumulator{info: info}
 	accumulator := relayconvert.NewResponsesBufferedAccumulator()
+	var evidence responsesCapabilityEvidence
 	var finalResponse *dto.OpenAIResponsesResponse
 	var streamErr *types.NewAPIError
 
@@ -148,6 +152,14 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			logger.LogError(c, "failed to unmarshal buffered responses stream event: "+err.Error())
 			streamErr = types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 			break
+		}
+		if info.CapabilityProtocol != "" {
+			if streamResp.Type == "error" || streamResp.Type == "response.canceled" || streamResp.Type == "response.cancelled" ||
+				(streamResp.Response != nil && streamResp.Response.Error != nil) {
+				info.CapabilityProtocol = ""
+			} else {
+				evidence.observe(&streamResp, streamResp.Type == "response.completed" || streamResp.Type == "response.done")
+			}
 		}
 		if tools != nil {
 			observed.observe(&streamResp)
@@ -189,6 +201,10 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		if streamErr != nil || finalResponse != nil {
 			break
 		}
+	}
+	// A synthesized response after EOF is valid for compatibility only.
+	if info.CapabilityProtocol != "" && !evidence.complete {
+		info.CapabilityProtocol = ""
 	}
 	if streamErr != nil {
 		return nil, streamErr
@@ -273,6 +289,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 	}
 	streamErr := (*types.NewAPIError)(nil)
 	accumulator := responsesUsageAccumulator{info: info}
+	var evidence responsesCapabilityEvidence
 
 	if info.RelayFormat == types.RelayFormatClaude && info.ClaudeConvertInfo == nil {
 		info.ClaudeConvertInfo = &relaycommon.ClaudeConvertInfo{LastMessagesType: relaycommon.LastMessageTypeNone}
@@ -348,6 +365,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			return
 		}
 		completed, otherTerminal, failed := responsesStreamTerminal(&streamResp, data)
+		if info.CapabilityProtocol != "" {
+			evidence.observe(&streamResp, completed)
+		}
 		if c.Request.Context().Err() != nil && !completed && !otherTerminal && !failed {
 			info.MarkDownstreamCancelled()
 			return
@@ -414,6 +434,9 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	})
 
+	if info.CapabilityProtocol != "" && !evidence.complete {
+		info.CapabilityProtocol = ""
+	}
 	observeResponsesStreamEnd(c, info)
 	if tools != nil && info.StreamStatus != nil && errors.Is(info.StreamStatus.EndError, toolcompat.ErrResponseTooLarge) {
 		return nil, toolcompat.ResponseError(toolcompat.ErrResponseTooLarge)

@@ -61,6 +61,21 @@ func CapabilityInputLimit(request dto.Request, profile model.ChannelCapability) 
 	return max(0, window-max(profile.ReserveTokens, int(output)))
 }
 
+// CapabilityHasExternalContext identifies requests that depend on state held
+// by one upstream. Their visible messages are only part of the conversation.
+func CapabilityHasExternalContext(request dto.Request) bool {
+	switch r := request.(type) {
+	case *dto.OpenAIResponsesRequest:
+		return r != nil && (r.PreviousResponseID != "" || len(r.Conversation) > 0 || len(r.Prompt) > 0)
+	case *dto.GeminiChatRequest:
+		return r != nil && (r.CachedContent != "" || len(r.ContinuationToken) > 0)
+	case *dto.ClaudeRequest:
+		return r != nil && len(r.Container) > 0
+	default:
+		return false
+	}
+}
+
 // ProtectCapabilityRequest only changes an attempt-local copy. In particular,
 // a different channel must always be able to retry the original conversation.
 func ProtectCapabilityRequest(request dto.Request, profile model.ChannelCapability, estimatedTokens int, settings dto.ChannelSettings) (dto.Request, string) {
@@ -70,6 +85,15 @@ func ProtectCapabilityRequest(request dto.Request, profile model.ChannelCapabili
 	enforce := bounded && (profile.Strategy == "reject" || profile.Strategy == "reroute" || profile.Strategy == "trim")
 	if !enforce && !reinforce {
 		return request, ""
+	}
+	if CapabilityHasExternalContext(request) {
+		if !enforce {
+			return request, ""
+		}
+		reinforce = false
+		if profile.Strategy == "trim" {
+			profile.Strategy = "reject"
+		}
 	}
 	upstream := profile.UpstreamModel
 	if upstream == "" {
@@ -684,7 +708,7 @@ func reinforceCapabilityPrompt(request dto.Request, upstream, reminder string, s
 		return &clone
 	case *dto.ClaudeRequest:
 		clone := *r
-		if len(r.Container) > 0 || (r.System != nil && !scan.canAppend(r.System, reminder)) {
+		if r.System != nil && !scan.canAppend(r.System, reminder) {
 			return nil
 		}
 		switch old := r.System.(type) {
@@ -701,7 +725,7 @@ func reinforceCapabilityPrompt(request dto.Request, upstream, reminder string, s
 		}
 		return &clone
 	case *dto.GeminiChatRequest:
-		if r.CachedContent != "" || len(r.Requests) > 0 {
+		if len(r.Requests) > 0 {
 			return nil
 		}
 		clone := *r
@@ -719,9 +743,6 @@ func reinforceCapabilityPrompt(request dto.Request, upstream, reminder string, s
 		clone.SystemInstructions = &system
 		return &clone
 	case *dto.OpenAIResponsesRequest:
-		if len(r.Prompt) > 0 || len(r.Conversation) > 0 || r.PreviousResponseID != "" {
-			return nil
-		}
 		old := fallback
 		if len(r.Instructions) > 0 && (common.GetJsonType(r.Instructions) != "string" || common.Unmarshal(r.Instructions, &old) != nil) {
 			return nil

@@ -188,6 +188,10 @@ type RelayInfo struct {
 	BillingRequestInput   *billingexpr.RequestInput
 
 	Request dto.Request
+	// Endpoint protocol for this HTTP attempt. Only consume after successful
+	// response handling. Never retain an upstream URL or its credentials.
+	CapabilityProtocol string `json:"-"`
+	CapabilityTracking bool   `json:"-"`
 	// Non-nil only for an observed channel attempt. Negative means locally estimated.
 	CapabilityInput *int
 	// Attempt-local observer of the final immutable payload. The observer may
@@ -739,6 +743,25 @@ func (info *RelayInfo) GetFinalRequestRelayFormat() types.RelayFormat {
 		return info.RequestConversionChain[n-1]
 	}
 	return info.RelayFormat
+}
+
+// CapabilityUpstreamProtocol classifies the final HTTP URL.Path. Custom paths
+// without a known endpoint suffix provide no evidence about the wire format.
+func CapabilityUpstreamProtocol(path string, channelType int) string {
+	path = strings.TrimRight(path, "/")
+	switch {
+	case strings.HasSuffix(path, "/chat/completions"),
+		channelType == constant.ChannelTypeMiniMax && strings.HasSuffix(path, "/text/chatcompletion_v2"):
+		return "chat"
+	case strings.HasSuffix(path, "/messages"):
+		return "claude"
+	case strings.HasSuffix(path, "/responses"):
+		return "responses"
+	case strings.HasSuffix(path, ":generateContent"), strings.HasSuffix(path, ":streamGenerateContent"):
+		return "gemini"
+	default:
+		return ""
+	}
 }
 
 func GenRelayInfoResponsesCompaction(c *gin.Context, request *dto.OpenAIResponsesCompactionRequest) *RelayInfo {

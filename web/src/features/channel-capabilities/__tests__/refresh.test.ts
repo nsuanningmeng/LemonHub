@@ -27,6 +27,7 @@ test('empty snapshots do not poll and the last expired probe returns the page to
   const profiles = [{ running_until: 0 }, { running_until: 1030 }]
   expect(capabilityRefreshInterval(undefined, 1000)).toBe(false)
   expect(capabilityRefreshInterval([], 1000)).toBe(false)
+  expect(capabilityRefreshInterval([], 1000, true)).toBe(120000)
   expect(capabilityRefreshInterval(profiles, 1000)).toBe(10000)
   expect(capabilityRefreshInterval(profiles, 1030)).toBe(120000)
 })

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"gorm.io/gorm"
@@ -20,11 +21,14 @@ type capabilityRoute struct {
 	model, protocol, key string
 }
 type capabilityPolicies struct {
-	settings     model.CapabilitySettings
-	profiles     map[capabilityRoute]*model.ChannelCapability
-	keyed        map[int]bool
-	alternatives map[capabilityRoute][]*model.ChannelCapability
-	health       map[int]*capabilityHealthTargets
+	settings       model.CapabilitySettings
+	profiles       map[capabilityRoute]*model.ChannelCapability
+	protocolOwners map[capabilityRoute]*model.ChannelCapability
+	keyed          map[int]bool
+	alternatives   map[capabilityRoute][]*model.ChannelCapability
+	health         map[int]*capabilityHealthTargets
+	gemini         map[int]bool
+	geminiPassive  sync.Map // capabilityRoute -> newly registered protocol, or nil if suppressed
 }
 
 var capabilityRuntime struct {
@@ -73,6 +77,7 @@ func loadCapabilityProfiles(ctx context.Context, onlyEnabled bool) ([]model.Chan
 			hashes := make(map[bool]string)
 			for _, p := range byChannel[ch.Id] {
 				p.ChannelName = ch.Name
+				p.GeminiChannel = ch.Type == constant.ChannelTypeGemini
 				responses := service.ShouldChatCompletionsUseResponsesGlobal(ch.Id, ch.Type, p.Model)
 				hash, ok := hashes[responses]
 				if !ok {
@@ -85,7 +90,8 @@ func loadCapabilityProfiles(ctx context.Context, onlyEnabled bool) ([]model.Chan
 						keys[service.CapabilityKeyFingerprint(key)] = true
 					}
 				}
-				if !models[p.Model] || hash == "" || hash != p.RouteHash || p.KeyFingerprint != "" && !keys[p.KeyFingerprint] {
+				if !models[p.Model] || hash == "" || hash != p.RouteHash || p.KeyFingerprint != "" && !keys[p.KeyFingerprint] ||
+					p.GeminiDefault && (!p.GeminiChannel || ch.Status != common.ChannelStatusEnabled) {
 					p.State = "stale"
 				}
 			}
@@ -118,11 +124,20 @@ func refreshCapabilityPolicies() {
 	}
 	previous := capabilityRuntime.snapshot.Load()
 	snapshot := &capabilityPolicies{
-		settings:     settings,
-		profiles:     make(map[capabilityRoute]*model.ChannelCapability, len(profiles)),
-		keyed:        make(map[int]bool),
-		alternatives: make(map[capabilityRoute][]*model.ChannelCapability),
-		health:       make(map[int]*capabilityHealthTargets),
+		settings:       settings,
+		profiles:       make(map[capabilityRoute]*model.ChannelCapability, len(profiles)),
+		protocolOwners: make(map[capabilityRoute]*model.ChannelCapability),
+		keyed:          make(map[int]bool),
+		alternatives:   make(map[capabilityRoute][]*model.ChannelCapability),
+		health:         make(map[int]*capabilityHealthTargets),
+		gemini:         make(map[int]bool),
+	}
+	managed := make(map[capabilityRoute]bool)
+	for i := range profiles {
+		p := &profiles[i]
+		if p.GeminiChannel && !p.GeminiDefault {
+			managed[capabilityRoute{channel: p.ChannelID, model: p.Model}] = true
+		}
 	}
 	now := time.Now().Unix()
 	// A long response may keep its own profile past multiple refreshes.
@@ -132,14 +147,23 @@ func refreshCapabilityPolicies() {
 		if p.State == "stale" {
 			continue
 		}
+		if p.GeminiChannel {
+			snapshot.gemini[p.ChannelID] = true
+		}
+		// Only the worker and the admin API decode protocol history.
+		p.ProtocolData = ""
 		snapshot.profiles[capabilityRoute{p.ChannelID, p.Model, p.Protocol, p.KeyFingerprint}] = p
+		snapshot.protocolOwners[capabilityRoute{channel: p.ChannelID, model: p.Model, key: p.KeyFingerprint}] = p
 		if p.KeyFingerprint != "" {
 			snapshot.keyed[p.ChannelID] = true
-		} else if p.State != "unstable" && (p.ContextLimit > 0 || p.VerifiedTokens > 0) {
+		} else if !p.GeminiDefault && p.State != "unstable" && (p.ContextLimit > 0 || p.VerifiedTokens > 0) {
 			key := capabilityRoute{model: p.Model, protocol: p.Protocol}
 			snapshot.alternatives[key] = append(snapshot.alternatives[key], p)
 		}
-		if settings.ProbesEnabled && min(settings.ChannelDailyTokens, settings.DailyTokens) > 0 && p.AutoProbe &&
+		if p.GeminiDefault && managed[capabilityRoute{channel: p.ChannelID, model: p.Model}] {
+			continue
+		}
+		if settings.ProbesEnabled && (!settings.GeminiOnly || p.GeminiChannel) && min(settings.ChannelDailyTokens, settings.DailyTokens) > 0 && p.AutoProbe &&
 			p.InitialProbeMode == "health_check" && p.NeedsInitialProbe() && !p.Locked && p.RunningUntil <= now &&
 			now-p.LastProbeAt >= int64(settings.CooldownHours)*3600 {
 			targets := snapshot.health[p.ChannelID]
@@ -152,6 +176,22 @@ func refreshCapabilityPolicies() {
 			}
 			targets.profiles = append(targets.profiles, p)
 		}
+	}
+	for _, targets := range snapshot.health {
+		// Honor manual probes first. Discovery inserts the configured test
+		// model first, whereas the admin list is ordered newest first.
+		slices.SortStableFunc(targets.profiles, func(a, b *model.ChannelCapability) int {
+			if a.GeminiDefault && b.GeminiDefault {
+				return cmp.Compare(a.ID, b.ID)
+			}
+			if a.GeminiDefault != b.GeminiDefault {
+				if a.GeminiDefault {
+					return 1
+				}
+				return -1
+			}
+			return 0
+		})
 	}
 	for _, choices := range snapshot.alternatives {
 		slices.SortStableFunc(choices, func(a, b *model.ChannelCapability) int {
@@ -167,6 +207,8 @@ func StartChannelCapabilities() func() {
 	capabilityRuntime.probes.Store(probes)
 	observer := newBehaviorQueue()
 	capabilityRuntime.observer.Store(observer)
+	var discovery geminiCapabilityDiscovery
+	discovery.scan(ctx)
 	refreshCapabilityPolicies()
 	done := make(chan struct{})
 	go func() {
@@ -206,9 +248,11 @@ func StartChannelCapabilities() func() {
 					}
 				}
 			case <-refresh.C:
+				discovery.scan(ctx)
 				refreshCapabilityPolicies()
 			case <-flush.C:
 				flushCapabilityObservations()
+				observer.discoverGeminiChannels(ctx)
 			}
 		}
 	}()
@@ -237,20 +281,29 @@ func flushCapabilityObservations() {
 	snapshot := capabilityRuntime.snapshot.Load()
 	events := capabilityRuntime.observer.Load().events
 	batches := make(map[int][]service.CapabilityObservation)
+	var pending []service.CapabilityObservation
 	drop := snapshot == nil || capabilityOverloaded()
 	for range len(events) {
 		event := <-events
-		if !drop {
+		if drop {
+			continue
+		}
+		if event.PendingGemini != nil {
+			pending = append(pending, event)
+		} else {
 			batches[event.ProfileID] = append(batches[event.ProfileID], event)
 		}
 	}
-	if len(batches) == 0 {
+	if len(batches) == 0 && len(pending) == 0 {
 		return
 	}
 	// Bound the entire flush, including pool waits. Random map iteration
 	// shares limited write slots across busy profiles on successive ticks.
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
+	if len(pending) != 0 {
+		snapshot.registerGeminiObservations(ctx, pending, batches)
+	}
 	now := time.Now().Unix()
 	remaining := 64
 	for id, batch := range batches {
@@ -260,12 +313,21 @@ func flushCapabilityObservations() {
 		remaining--
 		var reason string
 		var version int64
+		var learned bool
 		err := model.UpdateCapabilityContext(ctx, id, func(p *model.ChannelCapability) error {
 			version = p.ConfigVersion
+			p.GeminiChannel = snapshot.gemini[p.ChannelID]
 			var demand, valid bool
+			var protocols []service.CapabilityProtocolEvent
 			var samples []service.BehaviorSample
 			for _, obs := range batch {
-				if obs.Version != p.ConfigVersion || obs.At < p.LastProbeAt {
+				if obs.Version != p.ConfigVersion {
+					continue
+				}
+				if obs.Protocol != nil {
+					protocols = append(protocols, *obs.Protocol)
+				}
+				if obs.ProtocolOnly || obs.At < p.LastProbeAt {
 					continue
 				}
 				valid = true
@@ -275,13 +337,17 @@ func flushCapabilityObservations() {
 					samples = append(samples, *obs.Behavior)
 				}
 			}
+			learned = len(protocols) > 0 && service.RecordCapabilityProtocols(p, protocols)
 			if !valid {
+				if learned {
+					return nil
+				}
 				return model.ErrCapabilityChanged
 			}
 			if len(samples) > 0 {
 				target := service.LearnCapabilityBehavior(p, samples, snapshot.settings.AnomalyThreshold, now)
 				if target > 0 && target <= p.ProbeTarget && p.BehaviorRetest && !p.Locked &&
-					snapshot.settings.ProbesEnabled && min(snapshot.settings.DailyTokens, snapshot.settings.ChannelDailyTokens) > 0 {
+					snapshot.settings.ProbesEnabled && (!snapshot.settings.GeminiOnly || p.GeminiChannel) && min(snapshot.settings.DailyTokens, snapshot.settings.ChannelDailyTokens) > 0 {
 					p.BehaviorTarget, p.BehaviorPendingAt = target, now
 				}
 				if p.BehaviorTarget != 0 {
@@ -305,12 +371,17 @@ func flushCapabilityObservations() {
 			continue
 		}
 		if reason != "" {
-			capabilityRuntime.probes.Load().submit(capabilityProbeJob{id: id, version: version, reason: reason})
+			capabilityRuntime.probes.Load().submit(capabilityProbeJob{id: id, version: version, reason: reason, learned: learned})
 		}
 	}
 }
 
 func automaticProbeReason(p model.ChannelCapability, settings model.CapabilitySettings, now int64, demand bool) string {
+	// Default Gemini probes are initial health-check jobs only. No real
+	// request can initiate a paid probe or a retest on one of these profiles.
+	if p.GeminiDefault || settings.GeminiOnly && !p.GeminiChannel {
+		return ""
+	}
 	if !settings.Enabled || !settings.ProbesEnabled || p.Locked || p.RunningUntil > now ||
 		now-p.LastProbeAt < int64(settings.CooldownHours)*3600 || settings.ChannelDailyTokens <= 0 || settings.DailyTokens <= 0 {
 		return ""

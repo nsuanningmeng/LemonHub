@@ -41,6 +41,7 @@ import (
 )
 
 type testResult struct {
+	protocol    *service.CapabilityProtocolEvent
 	context     *gin.Context
 	localErr    error
 	newAPIError *types.NewAPIError
@@ -273,6 +274,7 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 	}
 
 	info.IsChannelTest = true
+	ingress := capabilityProtocol(info)
 	info.InitChannelMeta(c)
 
 	// Expose the relay info so the deferred read can report the resolved
@@ -572,6 +574,7 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 		localErr:    nil,
 		newAPIError: nil,
 		perfSample:  perfSample,
+		protocol:    successfulCapabilityProtocol(c, info, ingress, "health_check"),
 	}
 }
 
@@ -994,8 +997,8 @@ func TestChannel(c *gin.Context) {
 		"message": "",
 		"time":    consumedTime,
 	})
-	if policies := capabilityRuntime.snapshot.Load(); eligibleForProbe && policies != nil && policies.health[channel.Id] != nil && authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
-		offerCapabilityHealthCheck(requestCtx, channel.Id)
+	if eligibleForProbe && authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+		offerSuccessfulChannelCheck(requestCtx, channel, result)
 	}
 }
 
@@ -1146,7 +1149,7 @@ func testChannelForHealthCheck(ctx context.Context, channel *model.Channel, test
 
 	channel.UpdateResponseTime(milliseconds)
 	if isChannelEnabled && currentChannel.Status == common.ChannelStatusEnabled && result.localErr == nil && newAPIError == nil && ctx.Value(capabilityHealthPermission{}) == true {
-		offerCapabilityHealthCheck(ctx, channel.Id)
+		offerSuccessfulChannelCheck(ctx, channel, result)
 	}
 	return summary
 }

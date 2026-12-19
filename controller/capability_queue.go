@@ -2,12 +2,15 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/QuantumNous/new-api/model"
 )
+
+var errCapabilityNoProtocol = errors.New("no successful protocol observation")
 
 // A successful ordinary channel test provides one opportunity, never a
 // request body or a billing identity. Rotate eligible profiles so a route
@@ -22,6 +25,8 @@ type capabilityProbeJob struct {
 	version int64
 	reason  string
 	expires int64
+	check   *capabilityHealthEvidence
+	learned bool
 }
 
 // CPU-heavy preflight and paid dispatch share one slot. The two producers
@@ -74,7 +79,10 @@ func (q *capabilityProbeQueue) run() {
 	defer close(q.done)
 	// Back off on disabled, out-of-budget or unsupported routes even when
 	// checks are frequent. Only this consumer touches the failure cache.
-	type failure struct{ until, version int64 }
+	type failure struct {
+		until, version     int64
+		waitingForProtocol bool
+	}
 	retryAfter := make(map[int]failure)
 	var purgeAt int64
 	for job := range q.jobs {
@@ -88,9 +96,11 @@ func (q *capabilityProbeQueue) run() {
 			purgeAt = now + 60
 		}
 		previous := retryAfter[job.id]
-		if q.ctx.Err() == nil && now < job.expires && (job.version != previous.version || now >= previous.until) {
+		newEvidence := previous.waitingForProtocol && (job.learned || job.check != nil)
+		if q.ctx.Err() == nil && now < job.expires && (newEvidence || job.version != previous.version || now >= previous.until) {
+			delete(retryAfter, job.id)
 			if _, err := q.schedule(job); err != nil && len(retryAfter) < 1024 {
-				retryAfter[job.id] = failure{now + 600, job.version}
+				retryAfter[job.id] = failure{now + 600, job.version, err == errCapabilityNoProtocol}
 			}
 		}
 		q.mu.Lock()
@@ -100,16 +110,41 @@ func (q *capabilityProbeQueue) run() {
 	}
 }
 
-func offerCapabilityHealthCheck(ctx context.Context, channelID int) {
+func offerCapabilityHealthCheck(ctx context.Context, channelID int, check *capabilityHealthEvidence) {
 	policies := capabilityRuntime.snapshot.Load()
-	if policies == nil || ctx.Err() != nil {
+	if policies == nil || check == nil || ctx.Err() != nil {
 		return
 	}
+	event := &check.event
+	owner := policies.protocolOwner(channelID, check.model, event.Ingress, event.KeyFingerprint)
+	if owner == nil || owner.RouteHash != check.routeHash {
+		return
+	}
+	queueProtocolObservation(owner, event)
 	targets := policies.health[channelID]
 	if targets == nil {
 		return
 	}
+	// Prefer the tested ingress and credential. A check can only authorize
+	// one job and cannot establish support for another model on this channel.
+	var selected *model.ChannelCapability
 	n := uint64(len(targets.profiles))
-	p := targets.profiles[(targets.next.Add(1)-1)%n]
-	capabilityRuntime.probes.Load().submit(capabilityProbeJob{id: p.ID, version: p.ConfigVersion, reason: "health_check"})
+	start := targets.next.Add(1) - 1
+	for i := uint64(0); i < n; i++ {
+		p := targets.profiles[(start+i)%n]
+		if p.Model != check.model || p.RouteHash != check.routeHash ||
+			p.KeyFingerprint != "" && p.KeyFingerprint != event.KeyFingerprint {
+			continue
+		}
+		if p == owner {
+			selected = p
+			break
+		}
+		if selected == nil {
+			selected = p
+		}
+	}
+	if selected != nil {
+		capabilityRuntime.probes.Load().submit(capabilityProbeJob{id: selected.ID, version: selected.ConfigVersion, reason: "health_check", check: check})
+	}
 }

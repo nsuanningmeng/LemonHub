@@ -1,10 +1,12 @@
 package controller
 
 import (
+	"net/http"
 	"strconv"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/tidwall/gjson"
 )
@@ -57,7 +59,7 @@ func capabilityTuningField(path string) bool {
 
 // A channel can replace the output limit or add expensive tools after request
 // validation. Only dispatch single, bounded, text-only wire formats we know.
-func (m capabilityMarkers) validRequest(data []byte, model, protocol string) bool {
+func (m capabilityMarkers) validRequest(data []byte, model, protocol string, outputLimit int, expectedThinking *dto.GeminiThinkingConfig) bool {
 	var req map[string]any
 	if common.Unmarshal(data, &req) != nil {
 		return false
@@ -94,8 +96,23 @@ func (m capabilityMarkers) validRequest(data []byte, model, protocol string) boo
 			capField = key
 		case "generationConfig":
 			config, ok := value.(map[string]any)
-			if !ok || capField != "" || config["maxOutputTokens"] != float64(capabilityOutputLimit) {
+			if !ok || capField != "" || config["maxOutputTokens"] != float64(outputLimit) {
 				return false
+			}
+			// The channel may have replaced generationConfig after conversion.
+			// Reject a missing or altered low-cost thinking policy before spend.
+			if expectedThinking != nil {
+				thinking, ok := config["thinkingConfig"].(map[string]any)
+				if !ok || len(thinking) != 1 {
+					return false
+				}
+				if budget := expectedThinking.ThinkingBudget; budget != nil {
+					if thinking["thinkingBudget"] != float64(*budget) {
+						return false
+					}
+				} else if thinking["thinkingLevel"] != expectedThinking.ThinkingLevel {
+					return false
+				}
 			}
 			for name, item := range config {
 				switch name {
@@ -194,6 +211,91 @@ func capabilityTextOnly(value any) bool {
 		return false
 	}
 	return true
+}
+
+// A protocol rejection can authorize a future, separately funded probe. Only
+// a structured provider error about this endpoint is strong enough. In
+// particular, 404s are also used for unknown models and inaccessible accounts.
+func capabilityProbeHTTPFailure(path string, status int, data []byte) string {
+	switch status {
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return "auth_error"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
+	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
+		return "timeout"
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
+		// Check the provider's error below.
+	default:
+		if status >= 500 && status < 600 {
+			return "upstream_error"
+		}
+		return "error"
+	}
+	if service.IsCapabilityOverflow(status, string(data)) {
+		return "overflow"
+	}
+	if status == http.StatusRequestEntityTooLarge || len(data) > 8192 || !gjson.ValidBytes(data) {
+		return "error"
+	}
+	detail := gjson.ParseBytes(data)
+	if nested := detail.Get("error"); nested.Exists() {
+		detail = nested
+	}
+	if !detail.IsObject() {
+		return "error"
+	}
+	explicit, invalidRequest, other := false, false, false
+	for _, field := range []string{"code", "type", "status"} {
+		switch strings.ToLower(detail.Get(field).String()) {
+		case "authentication_error", "invalid_api_key", "permission_error", "permission_denied", "unauthorized", "access_denied":
+			return "auth_error"
+		case "rate_limit_error", "rate_limit_exceeded", "too_many_requests", "resource_exhausted", "insufficient_quota":
+			return "rate_limited"
+		case "deadline_exceeded", "request_timeout":
+			return "timeout"
+		case "model_not_found", "model_unavailable", "model_not_available", "unknown_model", "invalid_model", "unsupported_model", "deployment_not_found", "deploymentnotfound":
+			return "model_unavailable"
+		case "unsupported_endpoint", "endpoint_not_supported", "endpoint_unsupported", "unsupported_protocol", "protocol_not_supported", "protocol_unsupported":
+			explicit = true
+		case "invalid_request_error":
+			invalidRequest = true
+		case "":
+		default:
+			other = true
+		}
+	}
+	message := strings.ToLower(strings.TrimSpace(detail.Get("message").Str))
+	if status == http.StatusNotFound && strings.HasPrefix(message, "models/") && strings.Contains(message, " is not found for api version ") {
+		return "model_unavailable"
+	}
+	if other || !explicit && !invalidRequest || detail.Get("param").String() != "" || path == "" {
+		return "error"
+	}
+	path = strings.ToLower(path)
+	if status == http.StatusNotFound && message == "invalid url (post "+path+")" {
+		return "protocol_unsupported"
+	}
+	// Match the complete explanation. A parameter, credential or model
+	// restriction that merely mentions the endpoint must not cause a switch.
+	message = strings.TrimSuffix(message, ".")
+	message = strings.TrimPrefix(message, "the ")
+	for _, subject := range []string{path, path + " endpoint", strings.TrimPrefix(path, "/") + " endpoint"} {
+		if message == subject+" is not supported" || message == subject+" not supported" ||
+			message == "unsupported endpoint: "+subject || message == "this model does not support "+subject {
+			return "protocol_unsupported"
+		}
+	}
+	if explicit {
+		message = strings.TrimPrefix(message, "this ")
+		switch message {
+		case "unsupported endpoint", "endpoint is not supported", "endpoint not supported", "endpoint unsupported",
+			"unsupported protocol", "protocol is not supported", "protocol not supported", "protocol unsupported",
+			"model does not support this endpoint", "model does not support this protocol":
+			return "protocol_unsupported"
+		}
+	}
+	return "error"
 }
 
 // Only inspect the final assistant text. A marker in echoed input, metadata,

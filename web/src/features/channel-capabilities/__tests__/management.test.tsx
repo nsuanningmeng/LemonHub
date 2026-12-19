@@ -16,146 +16,23 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  createMemoryHistory,
-  createRootRoute,
-  createRouter,
-  RouterProvider,
-} from '@tanstack/react-router'
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, expect, test, vi } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { ChannelCapabilities } from '../index'
-import type { Capabilities, Profile } from '../types'
+import {
+  data,
+  openPage,
+  passiveDefaults,
+  path,
+  profile,
+  renderPage,
+  setupCapabilityPage,
+} from './management-fixture'
 
-const path = '/api/channel/capabilities'
-const passiveDefaults = {
-  behavior_mode: 'auto',
-  require_json: false,
-  required_text: '',
-  forbidden_text: '',
-  reply_language: '',
-  required_tool: '',
-  behavior_retest: false,
-} as const
-const profile: Profile = {
-  ...passiveDefaults,
-  id: 4,
-  channel_id: 5,
-  channel_name: 'Artemis',
-  model: 'unit-chat',
-  upstream_model: 'unit-chat-v1',
-  protocol: 'chat',
-  strategy: 'monitor',
-  key_fingerprint: '',
-  config_version: 3,
-  context_limit: 0,
-  reserve_tokens: 0,
-  reinforce_at: 0,
-  reminder: '',
-  probe_target: 8192,
-  auto_probe: false,
-  initial_probe_mode: 'on_demand',
-  locked: false,
-  state: 'unknown',
-  verified_tokens: 0,
-  failed_tokens: 0,
-  instruction_tokens: 0,
-  observed_tokens: 0,
-  samples: 0,
-  anomalies: 0,
-  unknown_samples: 0,
-  consecutive: 0,
-  last_observed_at: 0,
-  last_probe_at: 0,
-  running_until: 0,
-  probe_count: 0,
-  probe_tokens: 0,
-  last_result: '',
-}
-let data: Capabilities
-let client: QueryClient
-
-beforeEach(() => {
-  client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  data = {
-    profiles: [{ ...profile }],
-    history: [],
-    used_today: 5000,
-    channel_usage: { 5: 1500 },
-    settings: {
-      enabled: true,
-      probes_enabled: true,
-      daily_tokens: 70000,
-      channel_daily_tokens: 30000,
-      cooldown_hours: 24,
-      anomaly_threshold: 3,
-    },
-  }
-  vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === path) return { data: { success: true, data } }
-    if (url === '/api/channel') {
-      return {
-        data: {
-          success: true,
-          data: {
-            items: [
-              {
-                id: 5,
-                name: 'Artemis',
-                models: 'unit-chat,unit-chat-v2',
-                channel_info: {
-                  is_multi_key: true,
-                  multi_key_size: 102,
-                  multi_key_status_list: { 100: 2 },
-                },
-              },
-            ],
-          },
-        },
-      }
-    }
-    throw new Error('Unexpected request')
-  })
-  vi.spyOn(api, 'post').mockImplementation(async () => ({
-    data: { success: true },
-  }))
-  vi.spyOn(api, 'put').mockImplementation(async () => ({
-    data: { success: true },
-  }))
-  vi.spyOn(api, 'delete').mockImplementation(async () => ({
-    data: { success: true },
-  }))
-})
-afterEach(() => client.clear())
-
-function renderPage() {
-  const router = createRouter({
-    routeTree: createRootRoute({ component: ChannelCapabilities }),
-    history: createMemoryHistory({ initialEntries: ['/'] }),
-  })
-  render(
-    <QueryClientProvider client={client}>
-      <RouterProvider router={router} />
-    </QueryClientProvider>
-  )
-}
-
-async function openPage() {
-  renderPage()
-  await screen.findByText('Used or reserved today (UTC)')
-  return userEvent.setup()
-}
+setupCapabilityPage()
 
 test(
   'an empty list can register the first key without activating probes or rewriting requests',
@@ -317,6 +194,16 @@ test('enabling paid probes confirms both daily limits before saving', async () =
   const user = await openPage()
   await user.click(screen.getByRole('button', { name: 'Settings' }))
   const dialog = within(await screen.findByRole('dialog'))
+  expect(
+    dialog.queryByRole('switch', {
+      name: 'Limit paid probes to Gemini channels',
+    })
+  ).not.toBeInTheDocument()
+  expect(
+    dialog.queryByRole('switch', {
+      name: 'Automatically create Gemini profiles',
+    })
+  ).not.toBeInTheDocument()
   await user.click(dialog.getByRole('switch', { name: 'Allow paid probes' }))
   await user.click(dialog.getByRole('button', { name: 'Save Settings' }))
   const confirm = within(await screen.findByRole('alertdialog'))

@@ -22,18 +22,30 @@ import type { Profile, ProfileForm } from './types'
 // and return to the idle interval as soon as the last active lease expires.
 export function capabilityRefreshInterval(
   profiles: ReadonlyArray<Pick<Profile, 'running_until'>> | undefined,
-  now = Date.now() / 1000
+  now = Date.now() / 1000,
+  autoCreate = false
 ) {
-  if (!profiles?.length) return false
+  if (!profiles || (!profiles.length && !autoCreate)) return false
   if (!profiles.some((profile) => profile.running_until > now)) {
     return 120000
   }
   return Math.min(60000, Math.max(10000, profiles.length * 100))
 }
 
-// The scheduler reserves against the actual token estimate after checking this minimum.
-export function minimumProbeBudget(target: number) {
-  return Math.ceil((target + 512) * 1.25) + 2 * 128
+// Protocol and model aliases do not identify the upstream channel type.
+export function outsideProbeScope(
+  geminiOnly: boolean | undefined,
+  profile: Profile
+) {
+  return (
+    (geminiOnly === true || profile.gemini_default === true) &&
+    profile.gemini_channel !== true
+  )
+}
+
+// Both the baseline and long sample reserve output. Legacy servers use 128.
+export function minimumProbeBudget(target: number, outputLimit = 128) {
+  return Math.ceil((target + 512) * 1.25) + 2 * outputLimit
 }
 
 export function resetsBehavior(

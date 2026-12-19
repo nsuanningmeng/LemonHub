@@ -400,6 +400,19 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 }
 
 func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.RelayFormat, profile *model.ChannelCapability) *types.NewAPIError {
+	// An earlier failed attempt may have received HTTP 200 with an error body.
+	info.CapabilityProtocol = ""
+	ingress := capabilityProtocol(info)
+	owner := profile
+	if snapshot := capabilityRuntime.snapshot.Load(); owner == nil && snapshot != nil && ingress != "" {
+		channelID := c.GetInt("channel_id")
+		if snapshot.keyed[channelID] {
+			owner = snapshot.protocolOwner(channelID, info.OriginModelName, ingress, capabilityCredential(c))
+		} else {
+			owner = snapshot.protocolOwners[capabilityRoute{channel: channelID, model: info.OriginModelName}]
+		}
+	}
+	info.CapabilityTracking = owner != nil
 	var capture *capabilityResponse
 	if profile != nil && profile.BehaviorMode != "off" && info.CapabilityInput != nil {
 		capture = startCapabilityCapture(c, info, profile)
@@ -418,8 +431,16 @@ func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.Rela
 	default:
 		err = relayHandler(c, info)
 	}
-	if profile != nil && !riskgate.Rejected(c) {
-		observeCapabilityAttempt(c, info, profile, err, capture)
+	if owner != nil && !riskgate.Rejected(c) {
+		var protocol *service.CapabilityProtocolEvent
+		if err == nil && !info.IsChannelTest {
+			protocol = successfulCapabilityProtocol(c, info, ingress, "relay")
+		}
+		if profile != nil && info.CapabilityInput != nil {
+			observeCapabilityAttempt(c, info, profile, err, capture, protocol)
+		} else if protocol != nil && owner.ID != 0 {
+			queueProtocolObservation(owner, protocol)
+		}
 	}
 	return err
 }

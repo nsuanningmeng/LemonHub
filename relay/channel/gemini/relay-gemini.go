@@ -213,10 +213,83 @@ func handleFinalStream(c *gin.Context, info *relaycommon.RelayInfo, resp *dto.Ch
 	return nil
 }
 
+// An HTTP 200 or a converter's synthetic finish is insufficient proof that the
+// upstream answered. Track only the primary candidate, across frames if needed.
+type geminiProtocolEvidence struct {
+	output, finished, invalid bool
+}
+
+func (e *geminiProtocolEvidence) observe(reply *dto.GeminiChatResponse) {
+	if e.invalid {
+		return
+	}
+	if feedback := reply.PromptFeedback; feedback != nil && feedback.BlockReason != nil {
+		if reason := *feedback.BlockReason; reason != "" && reason != "BLOCK_REASON_UNSPECIFIED" {
+			e.invalid = true
+			return
+		}
+	}
+	if len(reply.Candidates) == 0 {
+		// An error envelope decodes as an empty reply. A usage-only frame
+		// can legitimately follow the terminal candidate.
+		e.invalid = !reply.HasUsageMetadata && reply.PromptFeedback == nil
+		return
+	}
+	for i := range reply.Candidates {
+		candidate := &reply.Candidates[i]
+		if candidate.Index != 0 {
+			continue
+		}
+		if e.finished || candidate.Content.Role != "" && candidate.Content.Role != "model" {
+			e.invalid = true
+			return
+		}
+		if reason := candidate.FinishReason; reason != nil {
+			switch *reason {
+			case "STOP":
+				e.finished = true
+			case "", "FINISH_REASON_UNSPECIFIED":
+			default:
+				e.invalid = true
+				return
+			}
+		}
+		if e.output {
+			continue
+		}
+		for j := range candidate.Content.Parts {
+			part := &candidate.Content.Parts[j]
+			if part.Thought {
+				continue
+			}
+			if strings.TrimSpace(part.Text) != "" || part.FunctionCall != nil && strings.TrimSpace(part.FunctionCall.FunctionName) != "" {
+				e.output = true
+				break
+			}
+		}
+	}
+}
+
+func (e geminiProtocolEvidence) complete() bool {
+	return e.output && e.finished && !e.invalid
+}
+
+func confirmGeminiProtocol(info *relaycommon.RelayInfo, reply *dto.GeminiChatResponse) {
+	if info.CapabilityProtocol != "gemini" {
+		return
+	}
+	var evidence geminiProtocolEvidence
+	evidence.observe(reply)
+	if !evidence.complete() {
+		info.CapabilityProtocol = ""
+	}
+}
+
 func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response, callback func(data string, geminiResponse *dto.GeminiChatResponse) bool) (*dto.Usage, *types.NewAPIError) {
 	var usage = &dto.Usage{}
 	var output geminiOutputEstimate
 	var hasBillableUsageMetadata bool
+	var evidence geminiProtocolEvidence
 	tools := newGeminiTools(info)
 	var toolErr error
 
@@ -226,8 +299,12 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			if tools != nil {
 				toolErr = err
 			}
+			evidence.invalid = true
 			sr.Stop(fmt.Errorf("unmarshal: %w", err))
 			return
+		}
+		if info.CapabilityProtocol == "gemini" {
+			evidence.observe(&geminiResponse)
 		}
 
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {
@@ -258,6 +335,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			data = string(wire)
 		}
 		if !callback(data, &geminiResponse) {
+			evidence.invalid = true
 			sr.Stop(fmt.Errorf("gemini callback stopped"))
 		}
 	})
@@ -280,6 +358,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 			return usage, toolcompat.ResponseError(toolErr)
 		}
+	}
+	if info.CapabilityProtocol == "gemini" && !evidence.complete() {
+		info.CapabilityProtocol = ""
 	}
 	if !hasBillableUsageMetadata {
 		if info.ReceivedResponseCount == 0 {

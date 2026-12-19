@@ -31,7 +31,9 @@ import {
   resultLabels,
   stateLabels,
   strategyLabels,
+  upstreamLabel,
 } from '../labels'
+import { outsideProbeScope } from '../policy'
 import { protocolNames, type Profile } from '../types'
 
 export type ProfileAction = 'details' | 'edit' | 'delete' | 'probe'
@@ -40,6 +42,7 @@ const pageSize = 20
 
 export function ProfileList(props: {
   profiles: Profile[]
+  geminiOnly?: boolean
   open: (type: ProfileAction, profile: Profile) => void
 }) {
   const { t } = useTranslation()
@@ -63,6 +66,9 @@ export function ProfileList(props: {
         p.model,
         p.upstream_model,
         protocolNames[p.protocol],
+        p.protocol_selection?.upstream_protocol
+          ? protocolNames[p.protocol_selection.upstream_protocol]
+          : '',
         p.key_fingerprint,
       ].some((value) => String(value).toLowerCase().includes(keyword))
     })
@@ -121,6 +127,16 @@ export function ProfileList(props: {
           const [label, variant] = states[p.state] ?? states.unknown
           const [behavior, behaviorVariant] = behaviorStatus(t, p)
           const running = p.running_until > Date.now() / 1000
+          const restricted = outsideProbeScope(props.geminiOnly, p)
+          const unsupported = p.protocol_selection?.status === 'unsupported'
+          let probeHint: string | undefined
+          if (restricted) {
+            probeHint = t('This channel is outside the paid probe scope')
+          } else if (unsupported) {
+            probeHint = t(
+              'A successful response on a compatible protocol is required before probing can resume.'
+            )
+          }
           return (
             <li
               key={p.id}
@@ -145,9 +161,22 @@ export function ProfileList(props: {
                   #{p.channel_id} · {p.channel_name} ·{' '}
                   {protocolNames[p.protocol]}
                 </p>
+                {p.protocol_selection && (
+                  <p className='text-muted-foreground text-xs'>
+                    {t('Upstream protocol')} ·{' '}
+                    {upstreamLabel(t, p.protocol_selection)}
+                  </p>
+                )}
                 {p.key_fingerprint && (
                   <p className='text-muted-foreground truncate font-mono text-xs'>
                     {p.key_fingerprint}
+                  </p>
+                )}
+                {(p.gemini_default || p.gemini_channel) && (
+                  <p className='text-muted-foreground text-xs'>
+                    {p.gemini_default
+                      ? t('Automatic Gemini profile')
+                      : t('Gemini channel')}
                   </p>
                 )}
               </div>
@@ -189,7 +218,8 @@ export function ProfileList(props: {
                 <Button
                   variant='secondary'
                   size='sm'
-                  disabled={running}
+                  disabled={running || restricted || unsupported}
+                  title={probeHint}
                   onClick={() => props.open('probe', p)}
                 >
                   {running ? t('Running') : t('Run probe')}
@@ -230,13 +260,18 @@ export function ProfileList(props: {
                     {t('Last probe')} · {results[p.last_result] ?? t('Unknown')}
                   </span>
                 )}
-                {p.auto_probe && !p.locked && (
+                {restricted && (
+                  <p>{t('This channel is outside the paid probe scope')}</p>
+                )}
+                {p.auto_probe && !p.locked && !restricted && !unsupported && (
                   <span>
                     {t('First probe')} ·{' '}
                     {firstProbeLabel(t, p.initial_probe_mode)}
                   </span>
                 )}
-                {p.behavior_retest &&
+                {!restricted &&
+                  !unsupported &&
+                  p.behavior_retest &&
                   p.behavior_mode !== 'off' &&
                   !p.locked && <span>{t('Retest instruction declines')}</span>}
                 {p.anomalies > 0 && (

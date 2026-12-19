@@ -271,7 +271,7 @@ func TestChannelToolCheckPreservesExplicitLimitsAndCustomMessages(t *testing.T) 
 			c, _ := gin.CreateTestContext(httptest.NewRecorder())
 			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 			info := &relaycommon.RelayInfo{
-				IsChannelTest: true, RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions,
+				IsChannelTest: true, RelayFormat: types.RelayFormatOpenAI, RelayMode: relayconstant.RelayModeChatCompletions, Request: &chat,
 				ChannelMeta: &relaycommon.ChannelMeta{
 					ApiType: constant.APITypeMistral, ChannelId: ch.Id, ChannelType: constant.ChannelTypeMistral,
 					ChannelSetting:  dto.ChannelSettings{ToolCallCompatibilityEnabled: true},
@@ -298,10 +298,15 @@ func TestChannelToolCheckPreservesExplicitLimitsAndCustomMessages(t *testing.T) 
 				_, _ = fmt.Fprintf(w, `{"choices":[{"message":{"tool_calls":[{"type":"function","id":"p","function":{"name":"verify_tool","arguments":"{\"key\":\"%s\"}"}}]},"finish_reason":"tool_calls"}]}`, key)
 			}))
 			defer server.Close()
-			resp, err := DoApiRequest(contextHTTPAdaptor{target: server.URL}, c, info, bytes.NewReader(wire))
+			resp, err := DoApiRequest(contextHTTPAdaptor{target: server.URL + "/v1/chat/completions"}, c, info, bytes.NewReader(wire))
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 			assert.Equal(t, tc.wantProbe, info.ToolCheckUsed)
+			if tc.wantProbe {
+				assert.Empty(t, info.CapabilityProtocol, "a synthetic tool challenge cannot stand in for an ordinary completion")
+			} else {
+				assert.Equal(t, "chat", info.CapabilityProtocol)
+			}
 			assert.EqualValues(t, 1, calls.Load())
 		})
 	}
