@@ -84,8 +84,13 @@ export function UserAuthForm({
     (status?.password_login_enabled ??
       status?.data?.password_login_enabled ??
       true) !== false
-  const { isCaptchaEnabled, captchaToken, setCaptchaToken, validateCaptcha } =
-    useCaptcha()
+  const {
+    isCaptchaEnabled,
+    captchaProvider,
+    captchaToken,
+    setCaptchaToken,
+    validateCaptcha,
+  } = useCaptcha()
   const { handleLoginSuccess, redirectTo2FA } = useAuthRedirect()
   const setPending2FAFlowToken = useAuthStore(
     (state) => state.auth.setPending2FAFlowToken
@@ -379,9 +384,15 @@ export function UserAuthForm({
 
             {/* Human verification */}
             {isCaptchaEnabled && (
-              <div className='min-w-0 overflow-x-auto'>
+              <div
+                className={cn(
+                  'min-w-0',
+                  captchaProvider !== 'geetest' && 'overflow-x-auto'
+                )}
+              >
                 <CaptchaWidget
                   key={captchaWidgetKey}
+                  geetestProduct='popup'
                   onVerify={setCaptchaToken}
                   onExpire={() => setCaptchaToken('')}
                 />

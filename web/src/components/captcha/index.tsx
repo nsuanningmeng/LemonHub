@@ -19,10 +19,14 @@ For commercial licensing, please contact support@quantumnous.com
 import { useStatus } from '@/hooks/use-status'
 
 import { Altcha } from './altcha'
-import { Geetest } from './geetest'
+import { Geetest, type GeetestProduct } from './geetest'
 import { TencentCaptchaWidget } from './tencent'
 import { Turnstile } from './turnstile'
 import type { CaptchaChannelProps } from './types'
+
+interface CaptchaWidgetProps extends CaptchaChannelProps {
+  geetestProduct?: GeetestProduct
+}
 
 // CaptchaWidget renders whichever human-verification channel the admin has
 // configured. The produced token is provider-specific but always travels to
@@ -31,13 +35,15 @@ export function CaptchaWidget({
   onVerify,
   onExpire,
   className,
-}: CaptchaChannelProps) {
+  geetestProduct,
+}: CaptchaWidgetProps) {
   const { status } = useStatus()
   switch (status?.captcha_provider) {
     case 'geetest':
       return (
         <Geetest
           captchaId={status?.geetest_captcha_id || ''}
+          product={geetestProduct}
           onVerify={onVerify}
           onExpire={onExpire}
           className={className}

@@ -52,8 +52,13 @@ export function ForgotPasswordForm({
   const [isLoading, setIsLoading] = useState(false)
   const [captchaWidgetKey, setCaptchaWidgetKey] = useState(0)
 
-  const { isCaptchaEnabled, captchaToken, setCaptchaToken, validateCaptcha } =
-    useCaptcha()
+  const {
+    isCaptchaEnabled,
+    captchaProvider,
+    captchaToken,
+    setCaptchaToken,
+    validateCaptcha,
+  } = useCaptcha()
   const {
     secondsLeft,
     isActive,
@@ -125,9 +130,15 @@ export function ForgotPasswordForm({
         />
 
         {isCaptchaEnabled && (
-          <div className='min-w-0 overflow-x-auto'>
+          <div
+            className={cn(
+              'min-w-0',
+              captchaProvider !== 'geetest' && 'overflow-x-auto'
+            )}
+          >
             <CaptchaWidget
               key={captchaWidgetKey}
+              geetestProduct='popup'
               onVerify={setCaptchaToken}
               onExpire={() => setCaptchaToken('')}
             />
