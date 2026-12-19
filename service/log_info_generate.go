@@ -103,6 +103,9 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 	if outcome.OutputOverrun {
 		adminInfo["output_limit_exceeded"] = true
+		if outcome.GeminiOutputTokens != nil {
+			adminInfo["gemini_output_tokens"] = outcome.GeminiOutputTokens
+		}
 	}
 	isMultiKey := common.GetContextKeyBool(ctx, constant.ContextKeyChannelIsMultiKey)
 	if isMultiKey {

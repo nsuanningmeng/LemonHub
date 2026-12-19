@@ -34,6 +34,10 @@ type ToolCompatibility struct {
 	Locked           bool   `json:"locked"`
 	DegradedAt       int64  `json:"degraded_at"`
 	Recoveries       int    `json:"recoveries"`
+	// Derived at read time from the latest observation. Trials never replace
+	// the stored route strategy or renew themselves through prompt deliveries.
+	ForcedTrialStrategy string `json:"forced_trial_strategy,omitempty" gorm:"-"`
+	ForcedTrialUntil    int64  `json:"forced_trial_until,omitempty" gorm:"-"`
 }
 
 // ScheduleChannelToolCheck advances one shared deadline for all of a

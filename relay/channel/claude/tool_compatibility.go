@@ -221,7 +221,7 @@ func (s *claudeToolStream) releaseText(data string) []string {
 	return frames
 }
 
-func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converted bool) ([]string, error) {
+func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converted, errorEvent bool) ([]string, error) {
 	root, err := claudeToolEnvelope(data)
 	if err != nil {
 		return nil, err
@@ -236,7 +236,12 @@ func (s *claudeToolStream) frame(data string, info *ClaudeResponseInfo, converte
 		}
 		return []string{data}, nil
 	}
-	if kind == "ping" {
+	// Never buffer an SSE error with a call. A later message_stop must
+	// not release it as an ordinary argument or text delta.
+	if errorEvent && s.policy.StreamError(common.StringToByteSlice(data), true) {
+		return nil, errClaudeToolResponse
+	}
+	if errorEvent || kind == "ping" {
 		return []string{data}, nil
 	}
 	s.refused = s.refused || root.Get("refusal").Type != gjson.Null || root.Get("stop_reason").Str != ""
@@ -474,7 +479,7 @@ func scanClaudeStream(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 			sr.Stop(apiErr)
 			return
 		}
-		frames, err := stream.frame(data, parsed, info.RelayFormat != types.RelayFormatClaude)
+		frames, err := stream.frame(data, parsed, info.RelayFormat != types.RelayFormatClaude, sr.ErrorEvent)
 		if err != nil {
 			apiErr = toolcompat.ResponseError(err)
 			sr.Stop(apiErr)

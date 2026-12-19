@@ -27,12 +27,6 @@ import (
 	"github.com/tidwall/sjson"
 )
 
-type ThinkingContentInfo struct {
-	IsFirstThinkingContent  bool
-	SendLastThinkingContent bool
-	HasSentThinkingContent  bool
-}
-
 const (
 	LastMessageTypeNone     = convmeta.LastMessageTypeNone
 	LastMessageTypeText     = convmeta.LastMessageTypeText
@@ -218,7 +212,7 @@ type RelayInfo struct {
 	// convOptions caches the converter settings snapshot (see ConvOptions).
 	convOptions *convmeta.Options
 
-	ThinkingContentInfo
+	ThinkingContentOpen map[int]bool // Chat choices with an open <think> block
 	TokenCountMeta
 	*ClaudeConvertInfo
 	*RerankerInfo
@@ -591,10 +585,6 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 
 		StartTime:         startTime,
 		FirstResponseTime: startTime.Add(-time.Second),
-		ThinkingContentInfo: ThinkingContentInfo{
-			IsFirstThinkingContent:  true,
-			SendLastThinkingContent: false,
-		},
 		TokenCountMeta: TokenCountMeta{
 			//promptTokens: common.GetContextKeyInt(c, constant.ContextKeyPromptTokens),
 			estimatePromptTokens: common.GetContextKeyInt(c, constant.ContextKeyEstimatedTokens),
@@ -1296,6 +1286,20 @@ func (info *RelayInfo) ResetConversionDiagnostics() {
 	info.conversionDiagnosticsLogged = false
 }
 
+// GeminiOutputTokens records only counters, never user content or model output.
+// Completion is the reconciled aggregate. Candidates and Thoughts are the
+// upstream values before removing any overlap.
+type GeminiOutputTokens struct {
+	Limit                uint `json:"limit"`
+	Prompt               int  `json:"prompt"`
+	ToolPrompt           int  `json:"tool_prompt"`
+	Candidates           int  `json:"candidates"`
+	Thoughts             int  `json:"thoughts"`
+	Total                int  `json:"total"`
+	Completion           int  `json:"completion"`
+	ThoughtsInCandidates bool `json:"thoughts_in_candidates"`
+}
+
 // StreamOutcome records per-attempt protocol and downstream facts separately
 // from settlement policy. Read its snapshot only after handler cleanup joins.
 type StreamOutcome struct {
@@ -1306,9 +1310,10 @@ type StreamOutcome struct {
 	DownstreamCancelled            bool
 	CancelledWithoutBillableOutput bool
 	// Set only by local protocol parsers, never deserialized from a response.
-	ResponseFailure string
-	PartialUsage    *dto.Usage
-	OutputOverrun   bool
+	ResponseFailure    string
+	PartialUsage       *dto.Usage
+	OutputOverrun      bool
+	GeminiOutputTokens *GeminiOutputTokens
 }
 
 // MarkResponseFailure separates an unsuccessful response from its billing
@@ -1347,13 +1352,14 @@ func (info *RelayInfo) MarkResponseFailure(reason string, delivered *dto.Usage) 
 	return types.NewErrorWithStatusCode(errors.New(message), code, http.StatusBadGateway, types.ErrOptionWithSkipRetry())
 }
 
-func (info *RelayInfo) MarkOutputOverrun() {
+func (info *RelayInfo) MarkGeminiOutputOverrun(tokens GeminiOutputTokens) {
 	if info == nil {
 		return
 	}
 	info.streamOutcomeMu.Lock()
 	defer info.streamOutcomeMu.Unlock()
 	info.streamOutcome.OutputOverrun = true
+	info.streamOutcome.GeminiOutputTokens = &tokens
 }
 
 // ClaimResponseSettlement covers the whole request, including retries. Only
@@ -1372,6 +1378,7 @@ func (info *RelayInfo) ResetStreamOutcome() {
 	if info == nil {
 		return
 	}
+	info.ThinkingContentOpen = nil
 	info.streamOutcomeMu.Lock()
 	defer info.streamOutcomeMu.Unlock()
 	info.streamOutcome = StreamOutcome{}

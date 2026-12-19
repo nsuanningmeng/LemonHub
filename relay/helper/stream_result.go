@@ -8,9 +8,12 @@ import (
 // to record soft errors, signal fatal stops, or mark normal completion.
 // StreamScannerHandler checks IsStopped() after each callback invocation.
 type StreamResult struct {
-	status  *relaycommon.StreamStatus
-	stopped bool
-	done    bool
+	// ErrorEvent is set when the SSE event name itself declares failure.
+	// Some gateways send only a bare code/message in the data field.
+	ErrorEvent bool
+	status     *relaycommon.StreamStatus
+	stopped    bool
+	done       bool
 }
 
 func newStreamResult(status *relaycommon.StreamStatus) *StreamResult {

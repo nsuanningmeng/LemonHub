@@ -118,12 +118,12 @@ func TestClaudeToolStreamReleasesPlainAutoAndRequiresCompletion(t *testing.T) {
 	policy := &toolcompat.Policy{Allowed: map[string]bool{"find": true, "save": true}, Parallel: true}
 	stream := &claudeToolStream{policy: policy}
 	info := &ClaudeResponseInfo{}
-	_, err := stream.frame(claudeToolStart, info, false)
+	_, err := stream.frame(claudeToolStart, info, false, false)
 	require.NoError(t, err)
-	_, err = stream.frame(claudeTextStart, info, false)
+	_, err = stream.frame(claudeTextStart, info, false, false)
 	require.NoError(t, err)
 	plain := `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ordinary answer"}}`
-	frames, err := stream.frame(plain, info, false)
+	frames, err := stream.frame(plain, info, false, false)
 	require.NoError(t, err)
 	assert.Equal(t, []string{claudeTextStart, plain}, frames)
 

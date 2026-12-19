@@ -116,19 +116,19 @@ func (d *geminiDelivery) observe(info *relaycommon.RelayInfo, reply *dto.GeminiC
 				d.visible, d.tool = true, true
 			}
 			if part.Thought {
-				d.thought = d.thought || strings.TrimSpace(part.Text) != ""
+				d.thought = d.thought || relaycommon.HasAnswerText(part.Text)
 				continue
 			}
-			if data := part.InlineData; data != nil && strings.TrimSpace(data.Data) != "" {
+			if data := part.InlineData; data != nil && relaycommon.HasAnswerText(data.Data) {
 				// Streaming Chat conversion supports inline images only.
 				if !stream || info.RelayFormat == types.RelayFormatGemini || strings.HasPrefix(data.MimeType, "image") {
 					d.visible = true
 				}
 			}
-			d.visible = d.visible || strings.TrimSpace(part.Text) != "" ||
-				part.ExecutableCode != nil && part.ExecutableCode.Code != "" ||
-				part.CodeExecutionResult != nil && (part.CodeExecutionResult.Output != "" || info.RelayFormat == types.RelayFormatGemini && part.CodeExecutionResult.Outcome != "") ||
-				info.RelayFormat == types.RelayFormatGemini && part.FileData != nil && part.FileData.FileUri != ""
+			d.visible = d.visible || relaycommon.HasAnswerText(part.Text) ||
+				part.ExecutableCode != nil && relaycommon.HasAnswerText(part.ExecutableCode.Code) ||
+				part.CodeExecutionResult != nil && (relaycommon.HasAnswerText(part.CodeExecutionResult.Output) || info.RelayFormat == types.RelayFormatGemini && relaycommon.HasAnswerText(part.CodeExecutionResult.Outcome)) ||
+				info.RelayFormat == types.RelayFormatGemini && part.FileData != nil && relaycommon.HasAnswerText(part.FileData.FileUri)
 		}
 	}
 	return ""
@@ -150,40 +150,82 @@ func (d *geminiDelivery) failure(stream bool) string {
 	return "empty"
 }
 
-func (d *geminiDelivery) checkLimit(info *relaycommon.RelayInfo, usage *dto.Usage) {
-	if d.outputLimit > 0 && usage.CompletionTokens > 0 && uint(usage.CompletionTokens) > d.outputLimit &&
-		usage.BillingUsage != nil && !usage.BillingUsage.Estimated {
-		info.MarkOutputOverrun()
+func (d *geminiDelivery) checkLimit(info *relaycommon.RelayInfo, usage *dto.Usage, m *dto.GeminiUsageMetadata) {
+	if d.outputLimit == 0 || usage.CompletionTokens <= 0 || uint(usage.CompletionTokens) <= d.outputLimit {
+		return
 	}
+	// The difference between a total and a locally estimated prompt is
+	// not evidence that the provider exceeded the requested output budget.
+	if m.PromptTokenCount == 0 && m.CandidatesTokenCount == 0 && m.ThoughtsTokenCount == 0 {
+		return
+	}
+	info.MarkGeminiOutputOverrun(relaycommon.GeminiOutputTokens{
+		Limit: d.outputLimit, Prompt: m.PromptTokenCount, ToolPrompt: m.ToolUsePromptTokenCount,
+		Candidates: m.CandidatesTokenCount, Thoughts: m.ThoughtsTokenCount, Total: m.TotalTokenCount,
+		Completion:           usage.CompletionTokens,
+		ThoughtsInCandidates: m.ThoughtsTokenCount > 0 && m.CandidatesTokenCount == usage.CompletionTokens,
+	})
 }
 
-// Gemini normally reports thoughts separately. Some compatible gateways
-// include them in candidates. Only correct an exact overlap with measured
-// input and a reported total, never infer it from a client output budget.
-func normalizeGeminiGenerationUsage(m *dto.GeminiUsageMetadata) *dto.GeminiUsageMetadata {
+func validGeminiGenerationUsage(m *dto.GeminiUsageMetadata) bool {
 	if !dto.HasGeminiUsageMetadataTokens(m) {
-		return nil
+		return false
 	}
 	for _, n := range []int{m.PromptTokenCount, m.ToolUsePromptTokenCount, m.CandidatesTokenCount,
 		m.ThoughtsTokenCount, m.TotalTokenCount, m.CachedContentTokenCount} {
 		if n < 0 || n > common.MaxQuota {
-			return nil
+			return false
 		}
 	}
 	for _, details := range [][]dto.GeminiPromptTokensDetails{m.CacheTokensDetails, m.PromptTokensDetails, m.ToolUsePromptTokensDetails, m.CandidatesTokensDetails} {
 		remaining := common.MaxQuota
 		for _, detail := range details {
 			if detail.TokenCount < 0 || detail.TokenCount > remaining {
-				return nil
+				return false
 			}
 			remaining -= detail.TokenCount
 		}
 	}
-	if m.ThoughtsTokenCount > 0 && m.CandidatesTokenCount >= m.ThoughtsTokenCount && m.PromptTokenCount > 0 &&
-		m.TotalTokenCount-m.PromptTokenCount-m.ToolUsePromptTokenCount == m.CandidatesTokenCount {
-		normalized := *m
-		normalized.CandidatesTokenCount -= m.ThoughtsTokenCount
-		return &normalized
+	return true
+}
+
+// Some compatible streams send input and output usage in separate frames.
+// Retain the measured input, without ever adding cumulative output snapshots
+// or modifying a frame which may still be waiting to reach a native client.
+func mergeGeminiStreamUsage(previous, next dto.GeminiUsageMetadata) dto.GeminiUsageMetadata {
+	if next.PromptTokenCount == 0 {
+		next.PromptTokenCount = previous.PromptTokenCount
 	}
-	return m
+	if next.PromptTokenCount > 0 && next.PromptTokenCount == previous.PromptTokenCount {
+		if len(next.PromptTokensDetails) == 0 {
+			next.PromptTokensDetails = previous.PromptTokensDetails
+		}
+		if next.CachedContentTokenCount == 0 && previous.CachedContentTokenCount <= next.PromptTokenCount {
+			next.CachedContentTokenCount = previous.CachedContentTokenCount
+		}
+		if next.CachedContentTokenCount == previous.CachedContentTokenCount && len(next.CacheTokensDetails) == 0 {
+			next.CacheTokensDetails = previous.CacheTokensDetails
+		}
+		if next.ToolUsePromptTokenCount == 0 {
+			next.ToolUsePromptTokenCount = previous.ToolUsePromptTokenCount
+		}
+		if next.ToolUsePromptTokenCount == previous.ToolUsePromptTokenCount && len(next.ToolUsePromptTokensDetails) == 0 {
+			next.ToolUsePromptTokensDetails = previous.ToolUsePromptTokensDetails
+		}
+	}
+	// Carry over an omitted output counter only when the final total
+	// corroborates the split. A newer complete report always wins.
+	if next.PromptTokenCount > 0 && next.TotalTokenCount > next.PromptTokenCount {
+		output := next.TotalTokenCount - next.PromptTokenCount - next.ToolUsePromptTokenCount
+		if next.ThoughtsTokenCount == 0 && previous.ThoughtsTokenCount > 0 &&
+			output == next.CandidatesTokenCount+previous.ThoughtsTokenCount {
+			next.ThoughtsTokenCount = previous.ThoughtsTokenCount
+		}
+		if next.CandidatesTokenCount == 0 && previous.CandidatesTokenCount > 0 &&
+			output == previous.CandidatesTokenCount+next.ThoughtsTokenCount {
+			next.CandidatesTokenCount = previous.CandidatesTokenCount
+			next.CandidatesTokensDetails = previous.CandidatesTokensDetails
+		}
+	}
+	return next
 }

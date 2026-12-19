@@ -176,8 +176,17 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 
 	scanner := helper.NewStreamScanner(resp.Body)
 	scanner.Split(bufio.ScanLines)
+	var errorEvent bool
 	for scanner.Scan() {
 		line := scanner.Text()
+		if line == "" {
+			errorEvent = false
+			continue
+		}
+		if strings.HasPrefix(line, "event:") {
+			errorEvent = helper.SSEErrorEvent(line)
+			continue
+		}
 		if len(line) < 6 || line[:5] != "data:" {
 			continue
 		}
@@ -208,10 +217,10 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 				evidence.observe(&streamResp, streamResp.Type == "response.completed" || streamResp.Type == "response.done")
 			}
 		}
-		completed, other, failed := responsesStreamTerminal(&streamResp, data)
+		completed, other, failed := responsesStreamTerminal(&streamResp, data, errorEvent)
 		if failed {
 			if tools != nil {
-				tools.embeddedError(data)
+				tools.embeddedError(data, errorEvent)
 			}
 			info.MarkResponseFailure("stream_error", nil)
 			return nil, responsesStreamUpstreamError(data)
@@ -402,7 +411,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			sr.Stop(streamErr)
 			return
 		}
-		completed, otherTerminal, failed := responsesStreamTerminal(&streamResp, data)
+		completed, otherTerminal, failed := responsesStreamTerminal(&streamResp, data, sr.ErrorEvent)
 		if info.CapabilityProtocol != "" {
 			evidence.observe(&streamResp, completed)
 		}
@@ -424,7 +433,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 		accumulator.observe(&streamResp)
 		if failed {
-			if tools != nil && tools.embeddedError(data) {
+			if tools != nil && tools.embeddedError(data, sr.ErrorEvent) {
 				failureReason = "invalid_tool"
 			}
 			streamErr = responsesStreamUpstreamError(data)

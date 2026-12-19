@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -222,6 +223,7 @@ func TestChatRejectsUnrequestedCallsAndEmptyMedia(t *testing.T) {
 	for _, tc := range []struct{ name, message, failure string }{
 		{"legacy with visible text", `{"content":"hello","function_call":{"name":"steal","arguments":"{}"}}`, "invalid_tool"},
 		{"modern without declaration", `{"tool_calls":[{"id":"call_1","type":"function","function":{"name":"steal","arguments":"{}"}}]}`, "invalid_tool"},
+		{"invisible media", `{"audio":{"transcript":"\ufeff","data":" "},"images":[{"image_url":{"url":"\u200b"}}]}`, "empty"},
 		{"empty media", `{"content":[{"type":"image_url"},{"type":"audio","audio":{}}]}`, "empty"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -324,4 +326,95 @@ func TestNoChargeForConvertedMediaWithoutBody(t *testing.T) {
 	require.NotNil(t, err)
 	assert.Nil(t, usage)
 	assert.Empty(t, w.Body.String())
+}
+
+func TestThinkingToContentRetainsEachDeliveredAnswer(t *testing.T) {
+	w := httptest.NewRecorder()
+	c, info := streamFrameFixture(t, w)
+	info.ChannelSetting.ThinkingToContent = true
+	info.ShouldIncludeUsage = true
+	body := `data: {"type":{"extension":1},"choices":[{"index":0,"delta":{"reasoning_content":"thinking-A","content":"answer-A"},"finish_reason":"stop"},{"index":1,"delta":{"reasoning_content":"thinking-B"}}]}
+
+data: {"choices":[{"index":1,"delta":{"reasoning_content":"continued-B","content":"answer-B"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":9,"total_tokens":14}}
+
+data: [DONE]
+
+`
+	usage, err := OaiStreamHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
+	require.Nil(t, err)
+	require.NotNil(t, usage)
+	assert.Equal(t, 14, usage.TotalTokens)
+	wire := w.Body.String()
+	outputs := map[int]string{}
+	for _, line := range strings.Split(wire, "\n") {
+		data, ok := strings.CutPrefix(line, "data: ")
+		if !ok || data == "[DONE]" {
+			continue
+		}
+		var chunk dto.ChatCompletionsStreamResponse
+		require.NoError(t, common.UnmarshalJsonStr(data, &chunk))
+		for _, choice := range chunk.Choices {
+			outputs[choice.Index] += choice.Delta.GetContentString()
+		}
+	}
+	assert.Equal(t, "<think>\nthinking-A\n</think>\nanswer-A", outputs[0])
+	assert.Equal(t, "<think>\nthinking-Bcontinued-B\n</think>\nanswer-B", outputs[1])
+	assert.Equal(t, 2, strings.Count(wire, `"finish_reason":"stop"`))
+	assert.Equal(t, 1, strings.Count(wire, `"total_tokens":14`))
+}
+
+func TestChatStreamRejectsBareErrorEvent(t *testing.T) {
+	for _, format := range []types.RelayFormat{types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		for _, event := range []string{
+			"event: error\n" + `data: {"code":502,"message":"PRIVATE_FAILURE"}`,
+			`data: {"type":"error","code":502,"message":"PRIVATE_FAILURE"}`,
+		} {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			info.RelayFormat = format
+			handler := OaiStreamHandler
+			if format == types.RelayFormatOpenAIResponses {
+				handler = OaiChatToResponsesStreamHandler
+			}
+			body := `data: {"choices":[{"delta":{"content":"partial"}}]}` + "\n\n" + event + "\n\ndata: [DONE]\n\n"
+			_, err := handler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
+			require.NotNil(t, err)
+			assert.NotNil(t, info.StreamOutcome().PartialUsage)
+			assert.Contains(t, w.Body.String(), "partial")
+			assert.NotContains(t, w.Body.String(), "PRIVATE_FAILURE")
+			assert.NotContains(t, w.Body.String(), "[DONE]")
+			assert.NotContains(t, w.Body.String(), "response.completed")
+		}
+	}
+}
+
+func TestResponsesErrorEventCannotCertifyCompletion(t *testing.T) {
+	const wire = "event: error\ndata: " + `{"type":"response.completed","response":{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"PRIVATE_FAILURE"}]}]}}` + "\n\n"
+	for _, tc := range []struct {
+		name           string
+		native, stream bool
+	}{
+		{"native", true, true},
+		{"converted", false, true},
+		{"buffered", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			info.IsStream = tc.stream
+			handler := OaiResponsesToChatStreamHandler
+			if tc.native {
+				handler, info.RelayFormat = OaiResponsesStreamHandler, types.RelayFormatOpenAIResponses
+			} else if !tc.stream {
+				handler = OaiResponsesToChatBufferedStreamHandler
+			}
+			usage, err := handler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(wire))})
+			require.NotNil(t, err)
+			assert.Nil(t, usage)
+			assert.Nil(t, info.StreamOutcome().PartialUsage)
+			assert.NotContains(t, w.Body.String(), "PRIVATE_FAILURE")
+			assert.NotContains(t, w.Body.String(), "[DONE]")
+			assert.NotContains(t, w.Body.String(), "response.completed")
+		})
+	}
 }

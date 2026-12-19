@@ -47,85 +47,56 @@ func sendStreamData(c *gin.Context, info *relaycommon.RelayInfo, data string, fo
 		return writeOpenAIChatObject(c, info, lastStreamResponse)
 	}
 
-	hasThinkingContent := false
-	hasContent := false
-	compatibility := info.ChannelMeta != nil && info.ToolCompatibility != nil
-	var thinkingContent strings.Builder
-	for _, choice := range lastStreamResponse.Choices {
-		if len(choice.Delta.GetReasoningContent()) > 0 {
-			hasThinkingContent = true
-			thinkingContent.WriteString(choice.Delta.GetReasoningContent())
+	// Keep each choice's thought tags in its own delta. Splitting out a
+	// closing frame can duplicate a finish, call or metering snapshot, and
+	// replacing a mixed delta with reasoning alone drops a billable answer.
+	for i := range lastStreamResponse.Choices {
+		choice := &lastStreamResponse.Choices[i]
+		if choice.Index < 0 || choice.Index >= maxChatToolChoices {
+			return errors.New("invalid stream choice index")
 		}
-		if len(choice.Delta.GetContentString()) > 0 || compatibility && len(choice.Delta.ToolCalls) > 0 {
-			hasContent = true
-		}
-	}
-
-	// Handle think to content conversion
-	if info.ThinkingContentInfo.IsFirstThinkingContent {
-		if hasThinkingContent {
-			response := lastStreamResponse.Copy()
-			for i := range response.Choices {
-				// send `think` tag with thinking content
-				response.Choices[i].Delta.SetContentString("<think>\n" + thinkingContent.String())
-				response.Choices[i].Delta.ReasoningContent = nil
-				response.Choices[i].Delta.Reasoning = nil
+		delta := &choice.Delta
+		thought, answer := delta.GetReasoningContent(), delta.GetContentString()
+		open := info.ThinkingContentOpen[choice.Index]
+		if thought != "" && !open {
+			if info.ThinkingContentOpen == nil {
+				info.ThinkingContentOpen = make(map[int]bool)
 			}
-			info.ThinkingContentInfo.IsFirstThinkingContent = false
-			info.ThinkingContentInfo.HasSentThinkingContent = true
-			return writeOpenAIChatObject(c, info, response)
+			info.ThinkingContentOpen[choice.Index] = true
+			thought = "<think>\n" + thought
+			open = true
 		}
-	}
-
-	if lastStreamResponse.Choices == nil || len(lastStreamResponse.Choices) == 0 {
-		return writeOpenAIChatObject(c, info, lastStreamResponse)
-	}
-
-	// Process each choice
-	for i, choice := range lastStreamResponse.Choices {
-		// Handle transition from thinking to content
-		// only send `</think>` tag when previous thinking content has been sent
-		if hasContent && !info.ThinkingContentInfo.SendLastThinkingContent && info.ThinkingContentInfo.HasSentThinkingContent {
-			response := lastStreamResponse.Copy()
-			if compatibility {
-				// The closing tag is a separate frame. Only the original chunk
-				// may carry a function call, finish or usage.
-				response.Usage = nil
-			}
-			for j := range response.Choices {
-				if compatibility {
-					response.Choices[j] = dto.ChatCompletionsStreamResponseChoice{Index: response.Choices[j].Index}
-				}
-				response.Choices[j].Delta.SetContentString("\n</think>\n")
-				response.Choices[j].Delta.ReasoningContent = nil
-				response.Choices[j].Delta.Reasoning = nil
-			}
-			info.ThinkingContentInfo.SendLastThinkingContent = true
-			if err := writeOpenAIChatObject(c, info, response); err != nil {
-				return err
-			}
+		if open && (answer != "" || len(delta.ToolCalls) > 0 || choice.FinishReason != nil && *choice.FinishReason != "") {
+			thought += "\n</think>\n"
+			delete(info.ThinkingContentOpen, choice.Index)
 		}
-
-		// Convert reasoning content to regular content if any
-		if len(choice.Delta.GetReasoningContent()) > 0 {
-			lastStreamResponse.Choices[i].Delta.SetContentString(choice.Delta.GetReasoningContent())
-			lastStreamResponse.Choices[i].Delta.ReasoningContent = nil
-			lastStreamResponse.Choices[i].Delta.Reasoning = nil
-		} else if !hasThinkingContent && !hasContent {
-			// flush thinking content
-			lastStreamResponse.Choices[i].Delta.ReasoningContent = nil
-			lastStreamResponse.Choices[i].Delta.Reasoning = nil
+		if thought != "" {
+			delta.SetContentString(thought + answer)
 		}
+		delta.ReasoningContent, delta.Reasoning = nil, nil
 	}
-
 	return writeOpenAIChatObject(c, info, lastStreamResponse)
 }
 
 // Only decode metadata here. The typed Chat response below parses the
 // choices once, without also retaining a second tree of untyped objects.
 type chatResponseEnvelope struct {
-	Error any `json:"error"`
-	Usage any `json:"usage"`
+	Type  json.RawMessage `json:"type"`
+	Error any             `json:"error"`
+	Usage any             `json:"usage"`
+}
+
+func (e *chatResponseEnvelope) streamError(errorEvent bool) *types.NewAPIError {
+	if embedded := ClassifyOpenAIEmbeddedError(e.Error); embedded != nil {
+		return embedded
+	}
+	// Chat does not reserve the top-level type field. Ignore non-string
+	// provider extensions without skipping the actual error envelope.
+	var kind string
+	if errorEvent || len(e.Type) > 0 && common.Unmarshal(e.Type, &kind) == nil && kind == "error" {
+		return types.NewOpenAIError(errors.New("upstream returned a stream error"), types.ErrorCodeBadResponse, http.StatusBadGateway)
+	}
+	return nil
 }
 
 func validChatFinish(reason string) bool {
@@ -149,12 +120,12 @@ func validCapabilityChatReply(reply *dto.OpenAITextResponse, tool bool) bool {
 	}
 	switch content := reply.Choices[0].Content.(type) {
 	case string:
-		return strings.TrimSpace(content) != ""
+		return relaycommon.HasAnswerText(content)
 	case []any:
 		for _, part := range content {
 			item, _ := part.(map[string]any)
 			text, _ := item["text"].(string)
-			if item["type"] == "text" && strings.TrimSpace(text) != "" {
+			if item["type"] == "text" && relaycommon.HasAnswerText(text) {
 				return true
 			}
 		}
@@ -186,7 +157,7 @@ func (e *chatCapabilityEvidence) observe(chunk *dto.ChatCompletionsStreamRespons
 		return
 	}
 	if !e.output {
-		e.output = strings.TrimSpace(choice.Delta.GetContentString()) != ""
+		e.output = relaycommon.HasAnswerText(choice.Delta.GetContentString())
 		for i := range choice.Delta.ToolCalls {
 			if strings.TrimSpace(choice.Delta.ToolCalls[i].Function.Name) != "" {
 				e.output = true
@@ -263,7 +234,7 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 	}
 	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, tools.hasStreamOutput, func(data string, sr *helper.StreamResult) {
 		fail := func(err *types.NewAPIError) { fatal = err; sr.Stop(err) }
-		if err := tools.frame(data, "delta"); err != nil {
+		if err := tools.frame(data, "delta", sr.ErrorEvent); err != nil {
 			failureReason = "invalid_tool"
 			fail(toolcompat.ResponseErrorWithCode(err, types.ErrorCodeBadResponse))
 			return
@@ -273,8 +244,8 @@ func OaiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Re
 			fail(types.NewOpenAIError(fmt.Errorf("invalid upstream stream frame"), types.ErrorCodeBadResponse, http.StatusBadGateway))
 			return
 		}
-		if embedded := ClassifyOpenAIEmbeddedError(envelope.Error); embedded != nil {
-			if tools.embeddedError(embedded.StatusCode, common.StringToByteSlice(data)) {
+		if embedded := envelope.streamError(sr.ErrorEvent); embedded != nil {
+			if tools.embeddedError(embedded.StatusCode, common.StringToByteSlice(data), sr.ErrorEvent) {
 				failureReason = "invalid_tool"
 			}
 			fail(embedded)
@@ -560,7 +531,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	if tools != nil {
-		if err := tools.frame(string(responseBody), "message"); err != nil {
+		if err := tools.frame(string(responseBody), "message", false); err != nil {
 			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
@@ -568,7 +539,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	var envelope chatResponseEnvelope
 	if err := common.Unmarshal(responseBody, &envelope); err == nil {
 		if embedded := ClassifyOpenAIEmbeddedError(envelope.Error); embedded != nil {
-			if tools.embeddedError(embedded.StatusCode, responseBody) {
+			if tools.embeddedError(embedded.StatusCode, responseBody, false) {
 				info.MarkResponseFailure("invalid_tool", nil)
 			}
 			return nil, embedded

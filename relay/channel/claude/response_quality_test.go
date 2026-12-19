@@ -83,3 +83,33 @@ func TestClaudeLimitedToolArgumentsDoNotDegrade(t *testing.T) {
 	assert.NotContains(t, body, "unfinished")
 	assert.Empty(t, observations)
 }
+
+func TestClaudeInvisibleOutputAndErrorEventsCannotComplete(t *testing.T) {
+	for _, format := range []types.RelayFormat{types.RelayFormatClaude, types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses} {
+		t.Run(string(format), func(t *testing.T) {
+			for _, frame := range []string{
+				`{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"\u200b\u2060"}}`,
+				"\n\nevent: error\ndata: " + `{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"PRIVATE_FAILURE"}}`,
+			} {
+				body, usage, err := claudeToolReply(t, format, nil, claudeToolStart, frame, claudeToolEnd, claudeToolStop)
+				require.NotNil(t, err)
+				assert.Nil(t, usage)
+				assert.NotContains(t, body, "PRIVATE_FAILURE")
+				assert.NotContains(t, body, "message_stop")
+				assert.NotContains(t, body, "response.completed")
+				assert.NotContains(t, body, "[DONE]")
+			}
+		})
+	}
+}
+
+func TestClaudeToolBufferNeverReleasesSSEErrorAsCall(t *testing.T) {
+	policy := &toolcompat.Policy{Allowed: map[string]bool{"find": true}, Required: true}
+	call := "\n\nevent: error\ndata: " + `{"type":"content_block_start","index":0,"content_block":{"type":"tool_use","id":"hidden_call","name":"find","input":{}}}`
+	end := `{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"output_tokens":12}}`
+	body, usage, err := claudeToolReply(t, types.RelayFormatClaude, policy, claudeToolStart, call, claudeTextEnd, end, claudeToolStop)
+	require.NotNil(t, err)
+	assert.Nil(t, usage)
+	assert.NotContains(t, body, "hidden_call")
+	assert.NotContains(t, body, "message_stop")
+}

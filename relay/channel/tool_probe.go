@@ -428,7 +428,7 @@ func (p toolProbe) readReply(resp *http.Response) (dto.ToolCallResponse, string,
 // Capture only cumulative totals; never sum repeated SSE usage snapshots.
 // Candidate and thought counts can overlap on Gemini-compatible providers.
 func toolProbeUsage(body string, estimate int) (int, bool) {
-	var input, output, total, candidates, thoughts int64
+	var input, output, total, candidates, thoughts, prompt, toolInput int64
 	const limit = 100000000
 	consume := func(root gjson.Result) {
 		usage := root.Get("usage")
@@ -444,7 +444,9 @@ func toolProbeUsage(body string, estimate int) (int, bool) {
 		if !usage.IsObject() {
 			usage = root.Get("message.usage")
 		}
-		input = min(limit, max(input, usage.Get("prompt_tokens").Int(), usage.Get("input_tokens").Int(), usage.Get("promptTokenCount").Int()))
+		input = min(limit, max(input, usage.Get("prompt_tokens").Int(), usage.Get("input_tokens").Int()))
+		prompt = min(limit, max(prompt, usage.Get("promptTokenCount").Int()))
+		toolInput = min(limit, max(toolInput, usage.Get("toolUsePromptTokenCount").Int()))
 		output = min(limit, max(output, usage.Get("completion_tokens").Int(), usage.Get("output_tokens").Int()))
 		total = min(limit, max(total, usage.Get("total_tokens").Int(), usage.Get("totalTokenCount").Int()))
 		candidates = min(limit, max(candidates, usage.Get("candidatesTokenCount").Int()))
@@ -459,14 +461,15 @@ func toolProbeUsage(body string, estimate int) (int, bool) {
 			}
 		}
 	}
-	if input > 0 && candidates >= thoughts && input+candidates == total {
+	input = max(input, prompt+toolInput)
+	if prompt > 0 && candidates >= thoughts && prompt+toolInput+candidates == total {
 		output = max(output, candidates)
 	} else {
 		output = max(output, candidates+thoughts)
 	}
 	used := max(total, input+output)
-	excess := output > 128 || input > 0 && total-input > 128
-	if input <= 0 || output <= 0 {
+	excess := output > 128 || input > toolInput && total-input > 128
+	if input <= toolInput || output <= 0 {
 		return max(estimate, int(used)), excess
 	}
 	return int(used), excess

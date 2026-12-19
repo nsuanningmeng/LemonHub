@@ -511,9 +511,9 @@ func readGeminiGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 	confirmGeminiProtocol(info, &output.response)
 	delivery := newGeminiDelivery(info)
 	output.usage.PromptTokens = info.GetEstimatePromptTokens()
-	if metadata := normalizeGeminiGenerationUsage(output.response.GetUsageMetadata()); metadata != nil {
+	if metadata := output.response.GetUsageMetadata(); validGeminiGenerationUsage(metadata) {
 		output.usage = buildUsageFromGeminiMetadata(metadata, info.GetEstimatePromptTokens())
-		delivery.checkLimit(info, &output.usage)
+		delivery.checkLimit(info, &output.usage, metadata)
 	}
 	var estimate geminiOutputEstimate
 	if output.usage.CompletionTokens == 0 {

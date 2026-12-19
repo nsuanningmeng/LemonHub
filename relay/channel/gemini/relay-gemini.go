@@ -153,6 +153,19 @@ func (o *geminiOutputEstimate) fillMissingCompletion(c *gin.Context, info *relay
 		usage.CompletionTokens = completion
 		usage.CompletionTokenDetails.AudioTokens = common.QuotaFromFloat(min(float64(audio), float64(completion)))
 	}
+	// A total-only reply with no usable prompt estimate starts with the
+	// entire total reserved for input. Split out the locally observed
+	// response without increasing the total or consuming measured cache
+	// and tool input. Never adjust an explicitly reported prompt.
+	if b := usage.BillingUsage; b != nil && b.Estimated && b.GeminiUsageMetadata != nil &&
+		usage.TotalTokens > 0 && usage.TotalTokens == usage.PromptTokens {
+		m := b.GeminiUsageMetadata
+		usage.CompletionTokens = min(usage.CompletionTokens, max(0, m.PromptTokenCount-m.CachedContentTokenCount))
+		usage.CompletionTokenDetails.AudioTokens = min(usage.CompletionTokenDetails.AudioTokens, usage.CompletionTokens)
+		m.PromptTokenCount -= usage.CompletionTokens
+		usage.PromptTokens -= usage.CompletionTokens
+		usage.PromptTokensDetails.TextTokens = min(usage.PromptTokensDetails.TextTokens, usage.PromptTokens)
+	}
 	total, clamp := common.QuotaFromFloatChecked(float64(usage.PromptTokens) + float64(usage.CompletionTokens))
 	if info.QuotaClamp == nil {
 		info.QuotaClamp = clamp
@@ -268,7 +281,7 @@ func (e *geminiProtocolEvidence) observe(reply *dto.GeminiChatResponse) {
 			if part.Thought {
 				continue
 			}
-			if strings.TrimSpace(part.Text) != "" || part.FunctionCall != nil && strings.TrimSpace(part.FunctionCall.FunctionName) != "" {
+			if relaycommon.HasAnswerText(part.Text) || part.FunctionCall != nil && strings.TrimSpace(part.FunctionCall.FunctionName) != "" {
 				e.output = true
 				break
 			}
@@ -356,9 +369,9 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 		frame := common.StringToByteSlice(data)
-		if relaycommon.CapabilityResponseHasError(frame) {
+		if sr.ErrorEvent || relaycommon.CapabilityResponseHasError(frame) {
 			failure = "stream_error"
-			if tools != nil && tools.policy.EmbeddedError(frame) {
+			if tools != nil && tools.policy.StreamError(frame, sr.ErrorEvent) {
 				failure = "invalid_tool"
 			}
 			sr.Stop(errors.New("Gemini stream returned an error"))
@@ -380,8 +393,8 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		output.observe(info, &reply)
 		// Gemini reports cumulative usage. Clone the final snapshot once
 		// after the reader joins.
-		if measured := normalizeGeminiGenerationUsage(reply.GetUsageMetadata()); measured != nil {
-			metadata = *measured
+		if measured := reply.GetUsageMetadata(); validGeminiGenerationUsage(measured) {
+			metadata = mergeGeminiStreamUsage(metadata, *measured)
 		}
 		if tools != nil {
 			wire, err := tools.adapt(frame, &reply, true)
@@ -443,7 +456,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	}
 	if dto.HasGeminiUsageMetadataTokens(&metadata) {
 		*usage = buildUsageFromGeminiMetadata(&metadata, info.GetEstimatePromptTokens())
-		delivery.checkLimit(info, usage)
+		delivery.checkLimit(info, usage, &metadata)
 	}
 	if failure != "" && !delivered {
 		return nil, info.MarkResponseFailure(failure, nil)

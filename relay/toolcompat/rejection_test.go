@@ -53,3 +53,29 @@ func TestOnlyExplicitToolRejectionAllowsReplay(t *testing.T) {
 		assert.Equal(t, tc.want, ClassifyRejection(tc.status, []byte(tc.body)), "%d %s", tc.status, tc.body)
 	}
 }
+
+func TestRequiredCallErrorEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"error":{"message":"upstream did not return a required function call","code":502}}`, true},
+		{`{"error":{"message":"upstream did not return a valid function call (request id: 20261219012345678901234abcdefghABCDEFGH)"}}`, true},
+		{`{"type":"error","message":"upstream did not return a valid function call"}`, true},
+		{`{"error":{"message":"upstream did not return a valid function call","code":429}}`, false},
+		{`{"error":{"message":"upstream did not return a valid function call (request id: malformed)"}}`, false},
+		{`{"message":"upstream did not return a valid function call"}`, false},
+		{`{"error":{"message":"upstream did not return a valid function call"}`, false},
+	} {
+		var evidence string
+		p := Policy{Required: true, OnObservation: func(reason string) { evidence = reason }}
+		assert.Equal(t, tc.want, p.EmbeddedError([]byte(tc.body)), tc.body)
+		if tc.want {
+			assert.Equal(t, "missing_required", evidence)
+		} else {
+			assert.Empty(t, evidence)
+		}
+		p.Required = false
+		assert.False(t, p.EmbeddedError([]byte(tc.body)), tc.body)
+	}
+}

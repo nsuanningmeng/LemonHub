@@ -37,7 +37,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	if tools != nil {
-		if err := tools.frame(string(body), "message"); err != nil {
+		if err := tools.frame(string(body), "message", false); err != nil {
 			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
@@ -50,7 +50,7 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		return nil, types.NewOpenAIError(err, types.ErrorCodeBadResponseBody, http.StatusInternalServerError)
 	}
 	if embedded := ClassifyOpenAIEmbeddedError(chatResp.Error); embedded != nil {
-		if tools.embeddedError(embedded.StatusCode, body) {
+		if tools.embeddedError(embedded.StatusCode, body, false) {
 			info.MarkResponseFailure("invalid_tool", nil)
 		}
 		return nil, embedded
@@ -189,14 +189,14 @@ func OaiChatToResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 			sr.Stop(streamErr)
 		}
-		if err := tools.frame(data, "delta"); err != nil {
+		if err := tools.frame(data, "delta", sr.ErrorEvent); err != nil {
 			fail(err)
 			return
 		}
 		var envelope chatResponseEnvelope
 		if err := common.UnmarshalJsonStr(data, &envelope); err == nil {
-			if apiErr := ClassifyOpenAIEmbeddedError(envelope.Error); apiErr != nil {
-				if tools.embeddedError(apiErr.StatusCode, common.StringToByteSlice(data)) {
+			if apiErr := envelope.streamError(sr.ErrorEvent); apiErr != nil {
+				if tools.embeddedError(apiErr.StatusCode, common.StringToByteSlice(data), sr.ErrorEvent) {
 					failureReason = "invalid_tool"
 				}
 				streamErr = apiErr

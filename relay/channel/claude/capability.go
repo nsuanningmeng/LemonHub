@@ -3,6 +3,7 @@ package claude
 import (
 	"strings"
 
+	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 )
 
@@ -12,7 +13,7 @@ func claudeCapabilityOutput(block *dto.ClaudeMediaMessage) bool {
 	}
 	switch block.Type {
 	case "text", "text_delta":
-		return strings.TrimSpace(block.GetText()) != ""
+		return relaycommon.HasAnswerText(block.GetText())
 	case "tool_use", "server_tool_use":
 		return strings.TrimSpace(block.Name) != ""
 	}
@@ -57,7 +58,10 @@ func (s *claudeCapabilityStream) observeBlock(block *dto.ClaudeMediaMessage) {
 	case "refusal":
 		s.allowed = true
 	case "image", "document":
-		s.visible = s.visible || block.Source != nil
+		if block.Source != nil {
+			data, _ := block.Source.Data.(string)
+			s.visible = s.visible || relaycommon.HasAnswerText(data) || relaycommon.HasAnswerText(block.Source.Url)
+		}
 	case "web_search_tool_result":
 		_, completed := block.Content.([]any)
 		s.visible = s.visible || completed
@@ -73,7 +77,7 @@ func (s *claudeCapabilityStream) observeBlock(block *dto.ClaudeMediaMessage) {
 }
 
 func (s *claudeCapabilityStream) observe(r *dto.ClaudeResponse) {
-	s.visible = s.visible || strings.TrimSpace(r.Completion) != ""
+	s.visible = s.visible || relaycommon.HasAnswerText(r.Completion)
 	s.observeBlock(r.ContentBlock)
 	s.observeBlock(r.Delta)
 	for i := range r.Content {

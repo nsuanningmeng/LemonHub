@@ -30,6 +30,7 @@ type Policy struct {
 	Required      bool
 	Parallel      bool
 	Repair        bool
+	RepairedText  bool // A native wire request returned a validated text call.
 	OnFailure     func()
 	OnObservation func(reason string)
 	validCall     bool

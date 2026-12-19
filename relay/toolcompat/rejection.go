@@ -25,9 +25,10 @@ const (
 )
 
 var (
-	toolFieldPath   = regexp.MustCompile(`(?:tools|tool_choice|parallel_tool_calls|tool_?config|function_?calling_?config|function_?declarations)(?:\[|\.\w)|\btool (?:names?|types?|parameters?|arguments?|descriptions?)\b`)
-	toolOptionField = regexp.MustCompile(toolOption)
-	toolRejection   = regexp.MustCompile(
+	requiredCallFailure = regexp.MustCompile(`^upstream did not return a (?:required|valid) function call(?: \(request id: [0-9]{23}[a-zA-Z0-9]{16}\))?$`)
+	toolFieldPath       = regexp.MustCompile(`(?:tools|tool_choice|parallel_tool_calls|tool_?config|function_?calling_?config|function_?declarations)(?:\[|\.\w)|\btool (?:names?|types?|parameters?|arguments?|descriptions?)\b`)
+	toolOptionField     = regexp.MustCompile(toolOption)
+	toolRejection       = regexp.MustCompile(
 		`\b` + toolField + separator + `(?:(?:is|are)` + separator + `)?` + rejection + `\b|` +
 			`\b` + rejection + separator + `(?:(?:parameter|argument|field)` + separator + `)?` + toolField + `\b|` +
 			`不支持\s*` + chineseField + chineseEnd + `|` + chineseField + `\s*不支持` + chineseEnd)
@@ -60,12 +61,12 @@ func ClassifyRejection(status int, body []byte) Rejection {
 			return NoRejection
 		}
 		envelope := gjson.ParseBytes(body)
-		if unrelatedFailure(envelope) {
+		if unrelatedFailure(envelope, false) {
 			return NoRejection
 		}
 		switch field := envelope.Get("error"); {
 		case field.IsObject():
-			if unrelatedFailure(field) {
+			if unrelatedFailure(field, false) {
 				return NoRejection
 			}
 			envelope = field
@@ -109,10 +110,10 @@ func ClassifyRejection(status int, body []byte) Rejection {
 
 // Some providers wrap authentication, quota or overload errors inside HTTP
 // 200/400 or SSE data frames. These are inconclusive for tool support.
-func unrelatedFailure(field gjson.Result) bool {
+func unrelatedFailure(field gjson.Result, allowGatewayError bool) bool {
 	for _, key := range []string{"type", "code", "status", "status_code"} {
 		value := field.Get(key)
-		if code := value.Int(); code > 400 && code != 422 {
+		if code := value.Int(); code > 400 && code != 422 && !(allowGatewayError && code == http.StatusBadGateway) {
 			return true
 		}
 		switch strings.ToLower(value.Str) {
@@ -123,4 +124,22 @@ func unrelatedFailure(field gjson.Result) bool {
 		}
 	}
 	return false
+}
+
+// RequiredCallError accepts both gateway versions, including the gateway's
+// optional request ID suffix. Only match an error envelope, never assistant
+// text, a truncated frame or an unrelated auth, quota or overload failure.
+func RequiredCallError(body []byte, errorEvent bool) bool {
+	if len(body) > MaxRejectionBytes || common.Unmarshal(body, &struct{}{}) != nil {
+		return false
+	}
+	root := gjson.ParseBytes(body)
+	if unrelatedFailure(root, true) {
+		return false
+	}
+	field := root.Get("error")
+	if field.IsObject() {
+		return !unrelatedFailure(field, true) && requiredCallFailure.MatchString(field.Get("message").Str)
+	}
+	return (errorEvent || root.Get("type").Str == "error") && requiredCallFailure.MatchString(root.Get("message").Str)
 }

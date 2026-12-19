@@ -47,13 +47,17 @@ func ForgetToolStrategy(key string) {
 	toolStrategies.Unlock()
 }
 
-func rememberToolStrategy(key string, strategy ToolStrategy, expiresAt int64) {
-	toolStrategies.Lock()
-	defer toolStrategies.Unlock()
-	toolStrategies.entries.Set(key, &toolStrategyRead{
-		entry: model.ToolCompatibility{CacheKey: key, Strategy: string(strategy), ExpiresAt: expiresAt},
-		until: time.Now().Add(30 * time.Second),
-	})
+// ForcedToolTrial uses the exact same cache key as the request's observation.
+// Never inherit the short route's trial for a long request.
+func ForcedToolTrial(ctx context.Context, key string, weight int64) ToolStrategy {
+	entry, err := readToolStrategy(ctx, key, weight, false)
+	if err != nil {
+		return ToolUnknown
+	}
+	if trial, _ := entry.ForcedToolTrial(time.Now().Unix()); trial != "" {
+		return ToolStrategy(trial)
+	}
+	return ToolUnknown
 }
 
 // Concurrent requests for a cold key share one SELECT. A published result

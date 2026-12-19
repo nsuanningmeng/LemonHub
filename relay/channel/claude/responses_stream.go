@@ -98,7 +98,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(streamErr)
 			return
 		}
-		if event.Type == "error" {
+		if sr.ErrorEvent || event.Type == "error" {
 			streamErr = info.MarkResponseFailure("stream_error", nil)
 			sr.Stop(streamErr)
 			return

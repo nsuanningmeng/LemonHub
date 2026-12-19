@@ -486,13 +486,21 @@ func TestToolCompatibilityLongFailureOnlyChangesMatchingRoute(t *testing.T) {
 	}{
 		{636, "first", true, "native", false},
 		{11007, "first", true, "native", true},
+		{11007, "first", true, "prompt", true},
+		{44170, "first", true, "native", false},
 		{11007, "first", true, "native", true},
 		{11007, "first", true, "prompt", false},
 		{637, "first", true, "native", false},
 		{11007, "second", true, "native", false},
+		{0, "unmetered", true, "native", true},
+		{636, "unmetered", true, "native", false},
+		{0, "unmetered", true, "prompt", false},
 		{11007, "first", false, "native", false},
 	} {
 		data := []byte(fmt.Sprintf(`{"model":"mapped","messages":[{"role":"user","content":"Paris?"}],"tools":[{"type":"function","function":{"name":"weather"}}],"tool_choice":"required","stream":%t}`, tc.stream))
+		if tc.tokens == 0 {
+			data = bytes.Replace(data, []byte("Paris?"), []byte(strings.Repeat(" garden", 9500)), 1)
+		}
 		var chat dto.GeneralOpenAIRequest
 		require.NoError(t, common.Unmarshal(data, &chat))
 		c, _ := gin.CreateTestContext(httptest.NewRecorder())
@@ -511,9 +519,18 @@ func TestToolCompatibilityLongFailureOnlyChangesMatchingRoute(t *testing.T) {
 		if tc.failure {
 			_, err = info.ToolCompatibility.ResolveText("ordinary answer")
 			require.Error(t, err)
+			if tc.want == "prompt" {
+				// Failed emulation cannot count as a second native failure.
+				var row model.ToolCompatibility
+				require.NoError(t, model.DB.Where("channel_id = ? AND context_floor = ?", 355, 8192).Take(&row).Error)
+				require.Equal(t, 1, row.Failures)
+				require.Zero(t, row.DegradedAt)
+				require.NoError(t, model.DB.Model(&row).Update("observed_at", time.Now().Add(-16*time.Minute).Unix()).Error)
+				service.ForgetToolStrategy(row.CacheKey)
+			}
 		}
 	}
-	assert.EqualValues(t, 7, turns.Load())
+	assert.EqualValues(t, 12, turns.Load())
 	var strategy model.ToolCompatibility
 	require.NoError(t, model.DB.Where("strategy = ?", "prompt").Take(&strategy).Error)
 	assert.Equal(t, 8192, strategy.ContextFloor)
@@ -587,4 +604,10 @@ func TestToolProbeStopsWhenAdministratorLocksBeforeFallback(t *testing.T) {
 	var record model.CapabilityProbe
 	require.NoError(t, db.First(&record).Error)
 	assert.Equal(t, 24, record.Tokens)
+}
+
+func TestToolProbeExcludesAdditionalInputFromOutputLimit(t *testing.T) {
+	used, excess := toolProbeUsage("data: "+`{"usageMetadata":{"promptTokenCount":100,"toolUsePromptTokenCount":100}}`+"\n\ndata: "+`{"usageMetadata":{"candidatesTokenCount":60,"thoughtsTokenCount":50,"totalTokenCount":260}}`+"\n\n", 1024)
+	assert.Equal(t, 260, used)
+	assert.False(t, excess, "tool input is not model output")
 }

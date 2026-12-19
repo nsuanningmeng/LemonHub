@@ -13,29 +13,41 @@ import (
 	perfmetrics "github.com/QuantumNous/new-api/pkg/perf_metrics"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
 func TestRelayGeminiFailureAccounting(t *testing.T) {
 	const thoughts = `{"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":22125,"candidatesTokenCount":1056,"thoughtsTokenCount":1024,"totalTokenCount":24205}}`
+	const invisible = `{"candidates":[{"content":{"parts":[{"thought":true,"text":"thinking"},{"text":"\ufeff\u200b\u200d\u2060\n"}]},"finishReason":"STOP"}]}`
+	const lateError = "\n\nevent: error\ndata: " + `{"code":502,"message":"PRIVATE_FAILURE"}`
+	const withheld = `{"candidates":[{"content":{"parts":[{"text":"withheld"}]},"finishReason":"STOP"}]}`
 	const empty = `{"candidates":[{"content":{"parts":[]}}]}`
 	const visible = `{"candidates":[{"content":{"parts":[{"text":"visible fragment"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}`
 	const failed = `{"error":{"code":502,"message":"PRIVATE_FAILURE"}}`
 	for _, preference := range []string{"wallet_only", "subscription_only"} {
 		for _, tc := range []struct {
-			name    string
-			format  types.RelayFormat
-			frames  []string
-			partial bool
+			name             string
+			format           types.RelayFormat
+			frames           []string
+			partial, perCall bool
 		}{
-			{"thought only stop", types.RelayFormatOpenAI, []string{thoughts, "[DONE]"}, false},
-			{"native empty EOF", types.RelayFormatGemini, []string{empty}, false},
-			{"native error after generation", types.RelayFormatGemini, []string{visible, failed}, true},
-			{"chat error after generation", types.RelayFormatOpenAI, []string{visible, failed}, true},
+			{"thought only stop", types.RelayFormatOpenAI, []string{thoughts, "[DONE]"}, false, false},
+			{"invisible placeholder after thought", types.RelayFormatOpenAI, []string{invisible, "[DONE]"}, false, true},
+			{"native uncommitted stop then SSE error", types.RelayFormatGemini, []string{withheld + lateError, "[DONE]"}, false, true},
+			{"chat SSE error after delivery", types.RelayFormatOpenAI, []string{visible, `{"candidates":[{"finishReason":"STOP"}]}` + lateError, "[DONE]"}, true, true},
+			{"native empty EOF", types.RelayFormatGemini, []string{empty}, false, false},
+			{"native error after generation", types.RelayFormatGemini, []string{visible, failed}, true, false},
+			{"chat error after generation", types.RelayFormatOpenAI, []string{visible, failed}, true, false},
 		} {
 			t.Run(preference+"/"+tc.name, func(t *testing.T) {
 				db, user, token, sub := cancellationHostFixture(t, "openai")
+				if tc.perCall {
+					oldPrice := ratio_setting.ModelPrice2JSONString()
+					t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(oldPrice)) })
+					require.NoError(t, ratio_setting.UpdateModelPriceByJSONString(`{"gpt-4o":0.001}`))
+				}
 				reserved := observeCancellationReservation(t, db, user, token, sub)
 				var calls atomic.Int64
 				upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -56,6 +68,7 @@ func TestRelayGeminiFailureAccounting(t *testing.T) {
 				assert.Contains(t, wire, `"error"`)
 				assert.NotContains(t, wire, "[DONE]")
 				assert.NotContains(t, wire, "PRIVATE_FAILURE")
+				assert.NotContains(t, wire, "withheld")
 				assert.NotContains(t, wire, `"finish_reason":"stop"`)
 				assert.Equal(t, tc.partial, strings.Contains(wire, "visible fragment"))
 				var consumes, failures []model.Log
@@ -67,8 +80,11 @@ func TestRelayGeminiFailureAccounting(t *testing.T) {
 				if tc.partial {
 					require.Len(t, consumes, 1)
 					assert.Contains(t, consumes[0].Other, `"partial_output":true`)
-					assert.Equal(t, 18, consumes[0].Quota, "10 input + 2 output at ratio 1/4")
-					quota, status = 18, "settled"
+					quota, status = 18, "settled" // 10 input + 2 output at ratio 1/4
+					if tc.perCall {
+						quota = 500
+					}
+					assert.Equal(t, quota, consumes[0].Quota)
 				} else {
 					assert.Empty(t, consumes, "estimated or reported thought tokens cannot authorize charging")
 				}

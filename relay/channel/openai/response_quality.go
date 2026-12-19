@@ -97,11 +97,11 @@ func (q *answerQuality) observeChatExtensions(choices gjson.Result, field string
 	choices.ForEach(func(_, choice gjson.Result) bool {
 		part := choice.Get(field)
 		if !raw {
-			q.allowed = q.allowed || strings.TrimSpace(part.Get("refusal").Str) != ""
+			q.allowed = q.allowed || relaycommon.HasAnswerText(part.Get("refusal").Str)
 			return !q.allowed
 		}
-		q.visible = q.visible || strings.TrimSpace(choice.Get("text").Str) != "" || strings.TrimSpace(part.Get("refusal").Str) != "" ||
-			part.Get("audio.data").Str != "" || part.Get("audio.transcript").Str != "" || part.Get("images.0.image_url.url").Str != ""
+		q.visible = q.visible || relaycommon.HasAnswerText(choice.Get("text").Str) || relaycommon.HasAnswerText(part.Get("refusal").Str) ||
+			relaycommon.HasAnswerText(part.Get("audio.data").Str) || relaycommon.HasAnswerText(part.Get("audio.transcript").Str) || relaycommon.HasAnswerText(part.Get("images.0.image_url.url").Str)
 		q.tool = q.tool || strings.TrimSpace(part.Get("function_call.name").Str) != ""
 		return !q.tool
 	})
@@ -110,7 +110,7 @@ func (q *answerQuality) observeChatExtensions(choices gjson.Result, field string
 func (q *answerQuality) observeChat(chunk *dto.ChatCompletionsStreamResponse, data string, info *relaycommon.RelayInfo) {
 	for i := range chunk.Choices {
 		choice := &chunk.Choices[i]
-		q.visible = q.visible || strings.TrimSpace(choice.Delta.GetContentString()) != ""
+		q.visible = q.visible || relaycommon.HasAnswerText(choice.Delta.GetContentString())
 		q.thinking = q.thinking || choice.Delta.GetReasoningContent() != ""
 		for _, call := range choice.Delta.ToolCalls {
 			q.tool = q.tool || strings.TrimSpace(call.Function.Name) != ""
@@ -140,7 +140,7 @@ func checkChatAnswer(info *relaycommon.RelayInfo, reply *dto.OpenAITextResponse,
 		choice := &reply.Choices[i]
 		switch content := choice.Content.(type) {
 		case string:
-			q.visible = q.visible || strings.TrimSpace(content) != ""
+			q.visible = q.visible || relaycommon.HasAnswerText(content)
 		case []any:
 			for _, part := range content {
 				if item, ok := part.(map[string]any); ok {
@@ -150,15 +150,15 @@ func checkChatAnswer(info *relaycommon.RelayInfo, reply *dto.OpenAITextResponse,
 					text, _ := item["text"].(string)
 					switch item["type"] {
 					case "text", "output_text":
-						q.visible = q.visible || strings.TrimSpace(text) != ""
+						q.visible = q.visible || relaycommon.HasAnswerText(text)
 					case "image_url", "video_url", "audio", "refusal":
 						kind := item["type"].(string)
 						switch payload := item[kind].(type) {
 						case string:
-							q.visible = q.visible || strings.TrimSpace(payload) != ""
+							q.visible = q.visible || relaycommon.HasAnswerText(payload)
 						case map[string]any:
 							for _, field := range []string{"url", "data", "transcript"} {
-								if value, ok := payload[field].(string); ok && strings.TrimSpace(value) != "" {
+								if value, ok := payload[field].(string); ok && relaycommon.HasAnswerText(value) {
 									q.visible = true
 									break
 								}
@@ -217,7 +217,7 @@ func (q *answerQuality) observeItem(item *dto.ResponsesOutput) {
 			if q.convertedResponses && part.Type != "output_text" && part.Type != "text" && part.Type != "" && part.Refusal == "" {
 				continue
 			}
-			if strings.TrimSpace(part.Text) != "" || strings.TrimSpace(part.Refusal) != "" {
+			if relaycommon.HasAnswerText(part.Text) || relaycommon.HasAnswerText(part.Refusal) {
 				q.visible = true
 			}
 		}
@@ -230,7 +230,7 @@ func (q *answerQuality) observeItem(item *dto.ResponsesOutput) {
 			q.expectsTool = true
 		}
 	case dto.ResponsesOutputTypeImageGenerationCall:
-		q.visible = q.visible || item.Status == "completed" && item.Result != ""
+		q.visible = q.visible || item.Status == "completed" && relaycommon.HasAnswerText(item.Result)
 	case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, "code_interpreter_call", "computer_call", "custom_tool_call", "mcp_call", "mcp_approval_request", "local_shell_call", "shell_call", "apply_patch_call":
 		q.visible = q.visible || item.Status == "" || item.Status == "completed"
 	}
@@ -269,9 +269,9 @@ func (q *answerQuality) observeEvent(event *dto.ResponsesStreamResponse) {
 	switch event.Type {
 	case "response.output_text.delta", "response.refusal.delta", "response.audio.delta", "response.output_audio.delta":
 		q.textDeltaSent = q.textDeltaSent || event.Delta != ""
-		q.visible = q.visible || strings.TrimSpace(event.Delta) != ""
+		q.visible = q.visible || relaycommon.HasAnswerText(event.Delta)
 	case "response.output_text.done":
-		q.visible = q.visible || event.Text != nil && strings.TrimSpace(*event.Text) != ""
+		q.visible = q.visible || event.Text != nil && relaycommon.HasAnswerText(*event.Text)
 	case "response.reasoning_summary_text.delta", "response.reasoning_text.delta":
 		q.thinking = true
 	case dto.ResponsesOutputTypeItemDone:

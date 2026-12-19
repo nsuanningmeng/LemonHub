@@ -463,6 +463,7 @@ func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.Rela
 		c.Set("relay_response_failure", outcome.ResponseFailure)
 		c.Set("relay_partial_output", outcome.PartialUsage != nil)
 		c.Set("relay_output_overrun", outcome.OutputOverrun)
+		c.Set("relay_gemini_output_tokens", outcome.GeminiOutputTokens)
 	}
 	if owner != nil && !riskgate.Rejected(c) {
 		var protocol *service.CapabilityProtocolEvent
@@ -800,6 +801,10 @@ func recordChannelErrorLog(c *gin.Context, err *types.NewAPIError, isRetry bool,
 		adminInfo["partial_output"] = c.GetBool("relay_partial_output")
 		if c.GetBool("relay_output_overrun") {
 			adminInfo["output_limit_exceeded"] = true
+			raw, _ := c.Get("relay_gemini_output_tokens")
+			if tokens, _ := raw.(*relaycommon.GeminiOutputTokens); tokens != nil {
+				adminInfo["gemini_output_tokens"] = tokens
+			}
 		}
 	}
 	if overrideText, tagged := err.UserMessageOverride(); tagged {

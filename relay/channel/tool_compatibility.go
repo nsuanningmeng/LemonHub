@@ -249,7 +249,7 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 	info.ToolCompatibility = &native
 	if !info.ChannelSetting.ToolCallCompatibilityEnabled {
 		// No strategy lookup, probe, learning, text repair or request mutation.
-		return doRequest(c, req, info)
+		return sendToolGeneration(c, req, info)
 	}
 	if len(policy.Allowed) == 0 && (len(chat.Tools) > 0 || info.EmulatedToolHistory || slices.ContainsFunc(chat.Messages, func(message dto.Message) bool {
 		return message.Role == "tool" && strings.HasPrefix(message.ToolCallId, toolcompat.EmulatedCallIDPrefix)
@@ -265,7 +265,7 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 		return nil, err
 	}
 	if key == "" {
-		return doRequest(c, req, info)
+		return sendToolGeneration(c, req, info)
 	}
 	ctx := req.Context()
 	lookupCtx, cancelLookup := context.WithTimeout(ctx, 500*time.Millisecond)
@@ -274,8 +274,15 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 	// Short synthetic challenges never verify long requests. Prefer an
 	// observed segment and otherwise inherit the ordinary route's strategy.
 	target := probe.target
+	// Token accounting may be disabled, and Gemini prompt metadata does
+	// not include all instructions and tools. Reuse the bounded DTO meter
+	// for segmentation only; never replace the estimate used for billing.
+	contextTokens := info.GetEstimatePromptTokens()
+	if contextTokens == 0 || req.ContentLength >= 8192 {
+		contextTokens = max(contextTokens, service.EstimateCapabilityInput(info.Request, probe.model, info.ChannelSetting))
+	}
 	for _, floor := range []int{8192, 32768, 131072} {
-		if info.GetEstimatePromptTokens() >= floor {
+		if contextTokens >= floor {
 			target.ContextFloor = floor
 		}
 	}
@@ -327,6 +334,25 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 		}
 	}
 
+	trialRepair := false
+	if !locked && policy.Required && (strategy == service.ToolUnknown || strategy == service.ToolNative) {
+		trial := service.ForcedToolTrial(lookupCtx, key, weight)
+		if trial != service.ToolUnknown && policy.ValidateTextTools(chat.Tools) != nil {
+			trial = service.ToolUnknown
+		}
+		switch trial {
+		case service.ToolPrompt:
+			// This turn does not exercise native tools. Neither its success
+			// nor its failure counts as another observation of native support.
+			cancelLookup()
+			info.ToolCompatibility = policy
+			return doPromptToolRequest(c, info, req, &chat, policy, nil)
+		case service.ToolRepair:
+			// Keep native declarations. A second well-formed text call can
+			// confirm repair on delivery, a native call breaks the streak.
+			trialRepair = true
+		}
+	}
 	cancelLookup()
 	// A real failure is evidence even when the probe timed out, the
 	// detector was full, or the active test reported native support.
@@ -340,6 +366,9 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 				return
 			}
 			once.Do(func() {
+				if trialRepair && reason == "" && policy.RepairedText {
+					reason = "text_call"
+				}
 				if reason == "options_unsupported" && optionKey != "" {
 					route.CacheKey = optionKey
 				}
@@ -354,30 +383,17 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 	}
 	var rejected *http.Response
 	if strategy != service.ToolPrompt {
-		resp, err := doRequest(c, req, info)
-		if err != nil {
-			return nil, err
-		}
-		if resp.StatusCode == http.StatusBadGateway && policy.Required {
-			// A gateway can also return the same structured failure before
-			// starting SSE. Preserve the body for normal relay error handling.
-			raw, readErr := service.ReadUpstreamErrorBody(resp)
-			resp.Body = io.NopCloser(bytes.NewReader(raw))
-			if readErr == nil && len(raw) <= toolcompat.MaxRejectionBytes && gjson.GetBytes(raw, "error.message").Str == toolcompat.ErrRequiredCall.Error() {
-				observe(strategy, target)("missing_required")
-				return nil, info.MarkResponseFailure("invalid_tool", nil)
-			}
-			return resp, nil
+		info.ToolCompatibility.OnObservation = observe(strategy, target)
+		resp, err := sendToolGeneration(c, req, info)
+		if err != nil || len(policy.Allowed) == 0 {
+			return resp, err
 		}
 		if resp.StatusCode == http.StatusOK {
-			if strategy == service.ToolRepair {
+			if strategy == service.ToolRepair || trialRepair {
 				policy.Repair = true
+				policy.OnObservation = info.ToolCompatibility.OnObservation
 				info.ToolCompatibility = policy
 			}
-			info.ToolCompatibility.OnObservation = observe(strategy, target)
-			return resp, nil
-		}
-		if len(policy.Allowed) == 0 {
 			return resp, nil
 		}
 		// Only an explicit request-level rejection (400/422), before any
@@ -393,7 +409,7 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 			}
 			reason, key, target.CacheKey = "options_unsupported", optionKey, optionKey
 		}
-		observe(strategy, target)(reason)
+		info.ToolCompatibility.OnObservation(reason)
 		if locked || target.ContextFloor > 0 || strategy == service.ToolUnknown || service.ToolStrategyLocked(ctx, key, weight) {
 			return resp, nil
 		}
@@ -486,7 +502,26 @@ func doPromptToolRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.
 	if info.CapabilityWire != nil {
 		info.CapabilityWire(nil)
 	}
-	return doRequest(c, forward, info)
+	return sendToolGeneration(c, forward, info)
+}
+
+// A gateway can report an already generated failure before starting SSE.
+// Protect both native and prompt attempts from a second billable generation.
+// Preserve unrelated failures for the ordinary relay error mapper.
+func sendToolGeneration(c *gin.Context, req *http.Request, info *relaycommon.RelayInfo) (*http.Response, error) {
+	resp, err := doRequest(c, req, info)
+	if err != nil || resp.StatusCode != http.StatusBadGateway || !info.ToolCompatibility.Required {
+		return resp, err
+	}
+	raw, readErr := service.ReadUpstreamErrorBody(resp)
+	if readErr != nil || !toolcompat.RequiredCallError(raw, false) {
+		resp.Body = io.NopCloser(bytes.NewReader(raw))
+		return resp, nil
+	}
+	if observe := info.ToolCompatibility.OnObservation; observe != nil {
+		observe("missing_required")
+	}
+	return nil, info.MarkResponseFailure("invalid_tool", nil)
 }
 
 // Release the upstream connection before probing again. Keep the provider

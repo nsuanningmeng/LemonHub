@@ -450,7 +450,6 @@ func TestToolCompatibilityThinkingTransitionDoesNotRepeatCall(t *testing.T) {
 	w := httptest.NewRecorder()
 	c, info := streamFrameFixture(t, w)
 	info.ChannelSetting.ThinkingToContent = true
-	info.ThinkingContentInfo.IsFirstThinkingContent = true
 	info.ShouldIncludeUsage = true
 	info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}}
 	content, err := common.Marshal(weatherCallText)

@@ -218,11 +218,11 @@ func (t *responseTools) decodeEvent(data string, event *dto.ResponsesStreamRespo
 	return nil
 }
 
-func (t *responseTools) embeddedError(data string) bool {
+func (t *responseTools) embeddedError(data string, errorEvent bool) bool {
 	if gjson.Get(data, "response.error").Type != gjson.Null {
 		data = gjson.Get(data, "response").Raw
 	}
-	return t.policy.EmbeddedError(common.StringToByteSlice(data))
+	return t.policy.StreamError(common.StringToByteSlice(data), errorEvent)
 }
 
 // Restore only an echoed instructions field. Preserve the remaining upstream

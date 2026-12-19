@@ -16,5 +16,5 @@ func CapabilityResponseHasError(data []byte) bool {
 	// Borrow the immutable frame for this lookup only. GetBytes would copy
 	// the matched value, potentially the entire provider error payload.
 	frame := unsafe.String(unsafe.SliceData(data), len(data))
-	return gjson.Get(frame, "error").Type != gjson.Null
+	return gjson.Get(frame, "error").Type != gjson.Null || gjson.Get(frame, "type").Str == "error"
 }

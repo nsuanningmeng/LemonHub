@@ -87,10 +87,10 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 }
 
 func HandleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string) *types.NewAPIError {
-	return handleStreamResponseData(c, info, claudeInfo, data, nil)
+	return handleStreamResponseData(c, info, claudeInfo, data, nil, false)
 }
 
-func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, evidence *claudeCapabilityStream) *types.NewAPIError {
+func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claudeInfo *ClaudeResponseInfo, data string, evidence *claudeCapabilityStream, errorEvent bool) *types.NewAPIError {
 	var claudeResponse dto.ClaudeResponse
 	err := common.UnmarshalJsonStr(data, &claudeResponse)
 	if err != nil {
@@ -100,7 +100,7 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	if claudeError := claudeResponse.GetClaudeError(); claudeError != nil && (claudeError.Type != "" || claudeError.Message != "") {
 		return types.WithClaudeError(*claudeError, http.StatusInternalServerError)
 	}
-	if claudeResponse.Type == "error" {
+	if errorEvent || claudeResponse.Type == "error" {
 		return info.MarkResponseFailure("stream_error", nil)
 	}
 	if evidence != nil {
@@ -274,7 +274,7 @@ func ClaudeStreamHandler(c *gin.Context, resp *http.Response, info *relaycommon.
 	var err *types.NewAPIError
 	var evidence claudeCapabilityStream
 	compatErr := scanClaudeStream(c, resp, info, claudeInfo, func(data string, sr *helper.StreamResult) {
-		err = handleStreamResponseData(c, info, claudeInfo, data, &evidence)
+		err = handleStreamResponseData(c, info, claudeInfo, data, &evidence, sr.ErrorEvent)
 		if err != nil {
 			sr.Stop(err)
 		} else if evidence.stopped {

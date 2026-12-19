@@ -41,6 +41,7 @@ func (p *Policy) ResolveText(text string) ([]dto.ToolCallResponse, error) {
 		return nil, ErrResponseTooLarge
 	}
 	if calls := p.Parse(text); len(calls) > 0 {
+		p.RepairedText = p.Repair
 		p.ValidCall()
 		return calls, nil
 	}
@@ -76,13 +77,19 @@ func (p *Policy) CheckNative(name string, count int) error {
 }
 
 func (p *Policy) EmbeddedError(body []byte) bool {
+	return p.StreamError(body, false)
+}
+
+// An explicit SSE error event may carry a top-level message without
+// an error wrapper. Never treat ordinary bare JSON as such an event.
+func (p *Policy) StreamError(body []byte, errorEvent bool) bool {
 	switch ClassifyRejection(http.StatusBadRequest, body) {
 	case RejectFunctions:
 		p.failure("unsupported")
 	case RejectOptions:
 		p.failure("options_unsupported")
 	default:
-		if p.Required && len(body) <= MaxRejectionBytes && gjson.GetBytes(body, "error.message").Str == ErrRequiredCall.Error() {
+		if p.Required && RequiredCallError(body, errorEvent) {
 			p.failure("missing_required")
 		} else {
 			return false

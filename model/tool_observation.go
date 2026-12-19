@@ -9,12 +9,35 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// A single conclusive failure on a required turn is sufficient to try a
+// temporary fallback on another required turn. Ordinary and strict requests
+// continue using the persisted strategy. Recompute the deadline on cache hits.
+func (row ToolCompatibility) ForcedToolTrial(now int64) (string, int64) {
+	until := min(row.ExpiresAt, row.ObservedAt+15*60)
+	if row.Locked || row.Failures != 1 || row.ObservedAt > now || until <= now ||
+		row.Strategy != "native" && row.Strategy != "unknown" {
+		return "", 0
+	}
+	switch row.LastFailure {
+	case "text_call":
+		return "repair", until
+	case "missing_required":
+		return "prompt", until
+	default:
+		return "", 0
+	}
+}
+
 func ListChannelToolStrategies(ctx context.Context, channelID int) ([]ToolCompatibility, error) {
 	rows := make([]ToolCompatibility, 0)
 	// Locked routes stop receiving observations. Keep them accessible ahead
 	// of active routes, treating a pre-upgrade NULL as unlocked on every DB.
 	err := DB.WithContext(ctx).Where("channel_id = ?", channelID).
 		Order("CASE WHEN locked THEN 0 ELSE 1 END, observed_at DESC, cache_key").Limit(128).Find(&rows).Error
+	now := time.Now().Unix()
+	for i := range rows {
+		rows[i].ForcedTrialStrategy, rows[i].ForcedTrialUntil = rows[i].ForcedToolTrial(now)
+	}
 	return rows, err
 }
 
@@ -71,8 +94,8 @@ func BindToolTarget(ctx context.Context, target ToolCompatibility) error {
 		Updates(map[string]any{"channel_id": target.ChannelID, "key_fingerprint": target.KeyFingerprint, "upstream_model": target.UpstreamModel, "upstream_protocol": target.UpstreamProtocol, "stream": target.Stream, "context_floor": target.ContextFloor, "observed_at": time.Now().Unix()}).Error
 }
 
-// RecordToolObservation never waits for a probe. It fences inconclusive cold
-// probes on repeated real failures, and cannot override an administrator lock.
+// RecordToolObservation never waits for a probe and cannot override an
+// administrator lock.
 func RecordToolObservation(ctx context.Context, target ToolCompatibility, expected, reason string, now int64) error {
 	if DB == nil {
 		return gorm.ErrInvalidDB
@@ -96,11 +119,12 @@ func RecordToolObservation(ctx context.Context, target ToolCompatibility, expect
 		}
 		updates := map[string]any{"channel_id": target.ChannelID, "key_fingerprint": target.KeyFingerprint, "upstream_model": target.UpstreamModel, "upstream_protocol": target.UpstreamProtocol, "stream": target.Stream, "context_floor": target.ContextFloor, "observed_at": now}
 		if current.ExpiresAt <= now || current.Strategy == "unknown" || current.Strategy == "" {
-			// Keep an overlapping detector's claim until stronger evidence
-			// arrives. A timeout alone never becomes a native capability.
+			// A cold automatic challenge cannot verify mandatory calls. Fence
+			// its owner immediately on clear evidence to avoid spending another
+			// challenge and losing the trial to an inconclusive result.
 			if reason == "" {
 				updates["strategy"], updates["expires_at"], updates["probe_id"] = expected, now+7*86400, ""
-			} else if current.ProbeID == "" || current.ExpiresAt <= now {
+			} else if current.ProbeID == "" || current.ExpiresAt <= now || reason == "missing_required" || reason == "text_call" {
 				updates["strategy"], updates["expires_at"], updates["probe_id"] = "unknown", now+3600, ""
 			}
 		}

@@ -108,7 +108,7 @@ func chatField(object gjson.Result, field string) (gjson.Result, bool) {
 
 // Split the wire choices once, before decoding arrays into DTOs. Only the
 // individual choice being rewritten is rescanned, preserving provider fields.
-func (t *chatTools) frame(data string, field string) error {
+func (t *chatTools) frame(data string, field string, errorEvent bool) error {
 	if t == nil {
 		return nil
 	}
@@ -120,6 +120,11 @@ func (t *chatTools) frame(data string, field string) error {
 	raw, valid := chatField(root, "choices")
 	if !root.IsObject() || !valid {
 		return errToolResponseInvalid
+	}
+	// An error event is not a generation. Let the caller classify the
+	// bounded envelope and record a missing mandatory call before stopping.
+	if errorEvent || field == "delta" && root.Get("type").Str == "error" {
+		return nil
 	}
 	if !raw.Exists() && (root.Get("usage").IsObject() || root.Get("error").Exists()) {
 		return nil
@@ -208,14 +213,14 @@ func (t *chatTools) observe(chunk *dto.ChatCompletionsStreamResponse) error {
 	return nil
 }
 
-func (t *chatTools) embeddedError(status int, body []byte) bool {
+func (t *chatTools) embeddedError(status int, body []byte, errorEvent bool) bool {
 	// Untyped errors inside HTTP 200 are classified as Bad Gateway. Explicit
 	// authentication, rate-limit and overload statuses must not invalidate.
 	if status == http.StatusBadGateway {
 		status = http.StatusBadRequest
 	}
 	if t != nil && (status == http.StatusBadRequest || status == http.StatusUnprocessableEntity) {
-		return t.policy.EmbeddedError(body)
+		return t.policy.StreamError(body, errorEvent)
 	}
 	return false
 }

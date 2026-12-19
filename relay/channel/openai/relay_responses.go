@@ -36,7 +36,7 @@ func capabilityResponsesOutput(item *dto.ResponsesOutput) bool {
 	}
 	for i := range item.Content {
 		part := &item.Content[i]
-		if (part.Type == "output_text" || part.Type == "text") && part.Refusal == "" && strings.TrimSpace(part.Text) != "" {
+		if (part.Type == "output_text" || part.Type == "text") && part.Refusal == "" && relaycommon.HasAnswerText(part.Text) {
 			return true
 		}
 	}
@@ -74,9 +74,9 @@ func (e *responsesCapabilityEvidence) observe(event *dto.ResponsesStreamResponse
 	}
 	switch event.Type {
 	case "response.output_text.delta":
-		e.output = strings.TrimSpace(event.Delta) != ""
+		e.output = relaycommon.HasAnswerText(event.Delta)
 	case "response.output_text.done":
-		e.output = event.Text != nil && strings.TrimSpace(*event.Text) != ""
+		e.output = event.Text != nil && relaycommon.HasAnswerText(*event.Text)
 	case dto.ResponsesOutputTypeItemDone:
 		e.output = capabilityResponsesOutput(event.Item)
 	}
@@ -231,7 +231,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			sr.Stop(nil)
 			return
 		}
-		completed, otherTerminal, failed := responsesStreamTerminal(&streamResponse, data)
+		completed, otherTerminal, failed := responsesStreamTerminal(&streamResponse, data, sr.ErrorEvent)
 		if info.CapabilityProtocol != "" {
 			evidence.observe(&streamResponse, completed)
 		}
@@ -254,7 +254,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		frames := []responseToolEvent{{event: streamResponse, data: data}}
 		if tools != nil {
 			if failed {
-				tools.embeddedError(data)
+				tools.embeddedError(data, sr.ErrorEvent)
 			}
 			var err error
 			frames, err = tools.events(frames[0], completed, otherTerminal, failed)
@@ -511,7 +511,10 @@ func maskResponsesErrorEvent(data string, overrideText string) string {
 
 // Explicit status wins over an inconsistent event name. Missing status is
 // accepted for compatible providers, but transport DONE/EOF is not completion.
-func responsesStreamTerminal(event *dto.ResponsesStreamResponse, data string) (completed, otherTerminal, failed bool) {
+func responsesStreamTerminal(event *dto.ResponsesStreamResponse, data string, errorEvent bool) (completed, otherTerminal, failed bool) {
+	if errorEvent {
+		return false, false, true
+	}
 	var envelope struct {
 		Error any `json:"error"`
 	}

@@ -183,12 +183,14 @@ func resolveLeasedToolProbe(ctx context.Context, key string, detect func(context
 		writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		expiresAt := time.Now().Add(ttl).Unix()
 		err = model.FinishToolProbe(writeCtx, key, probeID, string(strategy), expiresAt)
-		cancel()
+		// A concurrent failure or lock may already have updated the row.
+		// Warm the complete entry through the coalesced read path so a
+		// later observation can fence even a read still in flight.
+		ForgetToolStrategy(key)
 		if err == nil && ttl > 0 {
-			rememberToolStrategy(key, strategy, expiresAt)
-		} else {
-			ForgetToolStrategy(key)
+			_, _ = readToolStrategy(writeCtx, key, 0, false)
 		}
+		cancel()
 		if ctx.Err() != nil {
 			return ToolUnknown, ctx.Err()
 		}

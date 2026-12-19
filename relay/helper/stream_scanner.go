@@ -47,6 +47,16 @@ func NewStreamScanner(reader io.Reader) *bufio.Scanner {
 	return scanner
 }
 
+// SSEErrorEvent reports an explicit failure from an SSE event field.
+// Keep only one bit of event state, never the upstream error text.
+func SSEErrorEvent(line string) bool {
+	switch strings.TrimSpace(strings.TrimPrefix(line, "event:")) {
+	case "error", "response.error", "response.failed":
+		return true
+	}
+	return false
+}
+
 func copyCodexSSEHeaders(c *gin.Context, resp *http.Response) {
 	if c == nil || c.Writer == nil || resp == nil {
 		return
@@ -234,8 +244,9 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 	}
 
 	type streamRecord struct {
-		data    string
-		comment bool
+		data       string
+		comment    bool
+		errorEvent bool
 	}
 	dataChan := make(chan streamRecord, 10)
 	sr := newStreamResult(info.StreamStatus)
@@ -252,6 +263,7 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 		}()
 		for record := range dataChan {
 			sr.reset()
+			sr.ErrorEvent = record.errorEvent
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()
@@ -308,6 +320,7 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 			wg.Done()
 		}()
 
+		var errorEvent bool
 		for scanner.Scan() {
 			// 检查是否需要停止
 			select {
@@ -320,6 +333,14 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 
 			ticker.Reset(streamingTimeout)
 			data := scanner.Text()
+			if data == "" {
+				errorEvent = false
+				continue
+			}
+			if strings.HasPrefix(data, "event:") {
+				errorEvent = SSEErrorEvent(data)
+				continue
+			}
 			if strings.HasPrefix(data, ":") {
 				select {
 				case dataChan <- streamRecord{comment: true}:
@@ -336,17 +357,17 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 			if !hasDataPrefix && data != "[DONE]" {
 				continue
 			}
-			if data == "" {
+			if data == "" && !errorEvent {
 				continue
 			}
-			if data != "[DONE]" {
+			if data != "[DONE]" || errorEvent {
 				if info.IsFirstResponsePending() && (hasOutput == nil || hasOutput(data)) {
 					info.SetFirstResponseTime()
 				}
 				info.ReceivedResponseCount++
 
 				select {
-				case dataChan <- streamRecord{data: data}:
+				case dataChan <- streamRecord{data: data, errorEvent: errorEvent}:
 				case <-ctx.Done():
 					return
 				case <-stopChan:
