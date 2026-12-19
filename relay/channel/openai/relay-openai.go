@@ -131,18 +131,22 @@ func validChatFinish(reason string) bool {
 	return reason == "stop" || reason == "tool_calls" || reason == "function_call"
 }
 
-func validCapabilityChatReply(reply *dto.OpenAITextResponse, tool bool) bool {
+func validCapabilityChatChoice(reply *dto.OpenAITextResponse) bool {
 	if reply.Error != nil || len(reply.Choices) != 1 {
 		return false
 	}
 	choice := &reply.Choices[0]
-	if choice.Role != "" && choice.Role != "assistant" || choice.FinishReason != "" && !validChatFinish(choice.FinishReason) {
+	return (choice.Role == "" || choice.Role == "assistant") && (choice.FinishReason == "" || validChatFinish(choice.FinishReason))
+}
+
+func validCapabilityChatReply(reply *dto.OpenAITextResponse, tool bool) bool {
+	if !validCapabilityChatChoice(reply) {
 		return false
 	}
 	if tool {
 		return true
 	}
-	switch content := choice.Content.(type) {
+	switch content := reply.Choices[0].Content.(type) {
 	case string:
 		return strings.TrimSpace(content) != ""
 	case []any:

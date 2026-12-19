@@ -171,7 +171,7 @@ func capabilityInstructions(fields map[string]gjson.Result) (string, bool, bool)
 		}
 		items.ForEach(func(_, item gjson.Result) bool {
 			count++
-			if count > 4096 {
+			if count > 4096 || key == "input" && item.Get("type").Str == "item_reference" {
 				valid = false
 				return false
 			}

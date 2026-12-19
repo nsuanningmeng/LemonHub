@@ -2,6 +2,7 @@ package openai
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
@@ -66,6 +67,8 @@ func TestCapabilityResponsesStreamEvidence(t *testing.T) {
 		{"chat complete", "chat", delta + end, "responses", "reply"},
 		{"chat partial", "chat", delta + incomplete, "", "reply"},
 		{"buffered complete", "buffered", delta + end, "responses", "reply"},
+		{"buffered error on completion", "buffered", delta + strings.Replace(end, "{", `{"error":{"message":"failed"},`, 1), "", "reply"},
+		{"buffered null error", "buffered", delta + strings.Replace(end, "{", `{"error":null,`, 1), "responses", "reply"},
 		{"buffered transport done only", "buffered", delta + "data: [DONE]\n\n", "", "reply"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

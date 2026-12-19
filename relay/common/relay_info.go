@@ -82,9 +82,10 @@ type ChannelMeta struct {
 	ToolCompatibility    *toolcompat.Policy        `json:"-"`
 	// Channel tests can use a verified probe reply as their health sample.
 	// Exclude bookkeeping and unsuccessful attempts from channel latency.
-	NextToolCheckAt   int64         `json:"-"`
-	ToolCheckOverhead time.Duration `json:"-"`
-	ToolCheckUsed     bool          `json:"-"`
+	NextToolCheckAt    int64         `json:"-"`
+	ToolCheckOverhead  time.Duration `json:"-"`
+	ToolCheckAttempted bool          `json:"-"`
+	ToolCheckUsed      bool          `json:"-"`
 }
 
 type TokenCountMeta struct {

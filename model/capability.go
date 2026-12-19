@@ -210,6 +210,9 @@ func persistCapabilityChanges(tx *gorm.DB, before, profile *ChannelCapability) e
 		before.ChannelID != profile.ChannelID || before.Model != profile.Model ||
 		before.Protocol != profile.Protocol || before.KeyFingerprint != profile.KeyFingerprint {
 		profile.ProtocolData = ""
+		// The old worker still owns its lease and must settle the cost.
+		// Its result must never become the first result on the new route.
+		profile.ProbeRouteChanged = profile.RunningProbeID != 0
 	}
 	omit := []string{"id", "identity_hash", "last_probe_at", "deleted_at"}
 	if before.BehaviorData == profile.BehaviorData {
@@ -247,6 +250,7 @@ func UpdateCapabilityContext(ctx context.Context, id int, edit func(*ChannelCapa
 			return err
 		}
 		profile.RunningUntil, profile.RunningProbeID = before.RunningUntil, before.RunningProbeID
+		profile.ProbeRouteChanged = before.ProbeRouteChanged
 		return persistCapabilityChanges(tx, &before, &profile)
 	})
 }
@@ -346,10 +350,12 @@ func (p *ChannelCapability) CanRetestBehavior(now int64) bool {
 }
 
 // A route rebind preserves spend and cooldown, but explicitly clears prior
-// measurements. An unsupported protocol also supplies no capacity evidence.
-// The scheduler checks for a new successful protocol before retrying.
+// measurements. An expired lease with no settlement still counts as an
+// attempt on its original route. For an unsupported protocol, the scheduler
+// checks for a new successful protocol before retrying.
 func (p *ChannelCapability) NeedsInitialProbe() bool {
-	return (p.LastResult == "" || p.LastResult == "protocol_unsupported") &&
+	return (p.RunningProbeID == 0 || p.ProbeRouteChanged) &&
+		(p.LastResult == "" || p.LastResult == "protocol_unsupported") &&
 		p.VerifiedTokens == 0 && p.InstructionTokens == 0 && p.FailedTokens == 0
 }
 
@@ -358,18 +364,26 @@ func ReserveCapabilityProbe(id int, reason string, tokens int, version int64, ta
 }
 
 func ReserveCapabilityProbeForKey(ctx context.Context, id int, reason string, tokens int, version int64, target int, behaviorKey string) (CapabilityProbe, error) {
-	return ReserveCapabilityProbeWithProtocol(ctx, id, reason, tokens, version, target, behaviorKey, "", "", "", false)
+	return ReserveCapabilityProbeWithProtocol(ctx, id, reason, tokens, version, target, behaviorKey, CapabilityProbeRoute{})
+}
+
+// CapabilityProbeRoute describes the selected synthetic request. The resolved
+// model and credential are hashed for admission, never returned to clients.
+type CapabilityProbeRoute struct {
+	Protocol, Ingress, Source     string
+	KeyFingerprint, UpstreamModel string
+	DiagnosticOnly                bool
 }
 
 // ReserveCapabilityProbeWithProtocol takes the singleton settings row lock before
 // aggregate reads, so all workers share one global and channel budget. Check
 // the current alert and consent again under the profile lock: other replicas
 // can update measurements without changing ConfigVersion during preflight.
-func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason string, tokens int, version int64, target int, behaviorKey, upstreamProtocol, probeIngress, protocolSource string, diagnosticOnly bool) (CapabilityProbe, error) {
+func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason string, tokens int, version int64, target int, behaviorKey string, route CapabilityProbeRoute) (CapabilityProbe, error) {
 	if target <= 0 || tokens < target {
 		return CapabilityProbe{}, ErrCapabilityBudget
 	}
-	if len(upstreamProtocol) > 16 || len(probeIngress) > 16 || len(protocolSource) > 16 {
+	if len(route.Protocol) > 16 || len(route.Ingress) > 16 || len(route.Source) > 16 {
 		return CapabilityProbe{}, ErrCapabilityChanged
 	}
 	var probe CapabilityProbe
@@ -406,6 +420,7 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 			if res.RowsAffected == 0 {
 				return ErrCapabilityDisabled
 			}
+			profile.GeminiChannel = true
 		}
 		if profile.GeminiDefault && reason == "health_check" {
 			// A new manual binding, including one restricted to a specific
@@ -426,6 +441,9 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 			}
 		}
 		now := GetDBTimestampTx(tx)
+		if profile.RunningUntil > now {
+			return ErrCapabilityRunning
+		}
 		switch reason {
 		case "manual":
 			// Explicit administrator action still honors lock, cooldown and budget.
@@ -453,9 +471,6 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 		if profile.ProbeTarget > 0 && target > profile.ProbeTarget {
 			return ErrCapabilityChanged
 		}
-		if profile.RunningUntil > now {
-			return ErrCapabilityRunning
-		}
 		last := profile.LastProbeAt
 		if last == 0 {
 			if err := tx.Model(&CapabilityProbe{}).Where("identity_hash = ?", profile.Identity).
@@ -465,6 +480,12 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 		}
 		if last > 0 && (now-last)/3600 < int64(settings.CooldownHours) {
 			return ErrCapabilityCooldown
+		}
+		if reason == "anomaly" || reason == "recovery" {
+			observed := profile.LastObservedAt > profile.LastProbeAt
+			if profile.AutomaticProbeReason(settings, now, observed) != reason || profile.CapabilityProbeTarget(reason) != target {
+				return ErrCapabilityChanged
+			}
 		}
 		total, channelTokens, err := capabilityProbeUsage(tx, now, profile.ChannelID)
 		if err != nil {
@@ -479,17 +500,27 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 		probe = CapabilityProbe{
 			ProfileID: id, ChannelID: profile.ChannelID, Identity: profile.Identity,
 			ConfigVersion: version, Reason: reason, Result: "running",
-			UpstreamProtocol: upstreamProtocol, ProbeIngress: probeIngress, ProtocolSource: protocolSource,
-			DiagnosticOnly: diagnosticOnly,
+			UpstreamProtocol: route.Protocol, ProbeIngress: route.Ingress, ProtocolSource: route.Source,
+			DiagnosticOnly: route.DiagnosticOnly,
 			Target:         target, ReservedTokens: tokens, StartedAt: now,
+		}
+		if err := profile.checkUpstreamProbe(tx, &probe, route, settings.CooldownHours); err != nil {
+			return err
 		}
 		if err := tx.Create(&probe).Error; err != nil {
 			return err
 		}
-		return tx.Model(&profile).Updates(map[string]any{
+		updates := map[string]any{
 			"running_probe_id": probe.ID, "running_until": now + capabilityProbeLeaseSeconds, "last_probe_at": now,
-			"behavior_target": 0, "behavior_pending_at": 0, "behavior_key": "",
-		}).Error
+			"probe_route_changed": false,
+			"behavior_target":     0, "behavior_pending_at": 0, "behavior_key": "",
+		}
+		// A timeout must not let an unrelated short request revive the
+		// same recovery signal. A new long success can raise it again.
+		if profile.State == "recovery" && profile.FailedTokens > 0 && target >= profile.FailedTokens {
+			updates["state"] = "degraded"
+		}
+		return tx.Model(&profile).Updates(updates).Error
 	})
 	if err != nil {
 		return CapabilityProbe{}, err
@@ -523,7 +554,7 @@ func FinishCapabilityProbeContext(ctx context.Context, probe CapabilityProbe, ed
 		}
 		if profile.RunningUntil <= probe.FinishedAt {
 			probe.Result = "expired"
-		} else if reserved.ConfigVersion != profile.ConfigVersion || profile.Locked {
+		} else if reserved.ConfigVersion != profile.ConfigVersion || profile.Locked || profile.ProbeRouteChanged {
 			probe.Result = "changed"
 		} else if edit != nil {
 			edit(&profile)
@@ -539,7 +570,10 @@ func FinishCapabilityProbeContext(ctx context.Context, probe CapabilityProbe, ed
 		}
 		profile.ProbeCount++
 		profile.ProbeTokens = common.SumTokenCountsForStatistics(profile.ProbeTokens, int64(charge))
-		profile.LastResult = probe.Result
+		if !profile.ProbeRouteChanged {
+			profile.LastResult = probe.Result
+		}
+		profile.ProbeRouteChanged = false
 		profile.RunningProbeID = 0
 		profile.RunningUntil = 0
 		return persistCapabilityChanges(tx, &before, &profile)

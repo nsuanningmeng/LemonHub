@@ -98,7 +98,7 @@ func TestCapabilityProtocolDiagnosticRetainsHistoryAndCooldown(t *testing.T) {
 		ProtocolData: `[{"ingress":"chat","upstream_protocol":"responses","source":"relay","at":1700000000000}]`,
 	}
 	require.NoError(t, CreateCapability(&profile))
-	probe, err := ReserveCapabilityProbeWithProtocol(t.Context(), profile.ID, "health_check", 9000, 2, 8192, "", "responses", "chat", "relay", true)
+	probe, err := ReserveCapabilityProbeWithProtocol(t.Context(), profile.ID, "health_check", 9000, 2, 8192, "", CapabilityProbeRoute{Protocol: "responses", Ingress: "chat", Source: "relay", DiagnosticOnly: true})
 	require.NoError(t, err)
 	history, err := RecentCapabilityProbes()
 	require.NoError(t, err)
@@ -140,7 +140,7 @@ func TestCapabilityProtocolDiagnosticRetainsHistoryAndCooldown(t *testing.T) {
 	require.ErrorIs(t, err, ErrCapabilityCooldown)
 	settings.CooldownHours = 0
 	require.NoError(t, SaveCapabilitySettings(settings))
-	retry, err := ReserveCapabilityProbeWithProtocol(t.Context(), profile.ID, "health_check", 9000, 2, 8192, "", "claude", "claude", "health_check", false)
+	retry, err := ReserveCapabilityProbeWithProtocol(t.Context(), profile.ID, "health_check", 9000, 2, 8192, "", CapabilityProbeRoute{Protocol: "claude", Ingress: "claude", Source: "health_check"})
 	require.NoError(t, err)
 	retry.Result = "ok"
 	require.NoError(t, FinishCapabilityProbe(retry, func(p *ChannelCapability) {

@@ -90,6 +90,7 @@ type capabilitySample struct {
 	ReservedTokens int
 	InputTokens    int
 	KeyFingerprint string
+	UpstreamModel  string
 	Protocol       string // actual wire protocol, after the ingress adapter
 	Run            func() capabilitySampleResult
 }
@@ -247,17 +248,32 @@ func capabilityProbePath(c *gin.Context, info *relaycommon.RelayInfo, prepared *
 		if route.Auth != nil {
 			keyCopies += strings.Count(route.Auth.Value, "{api_key}")
 		}
-		path = route.UpstreamPath
+		u, err := url.Parse(strings.TrimSpace(route.UpstreamPath))
+		if err != nil {
+			return ""
+		}
+		path = u.Path
 	} else {
+		// SiliconFlow.DoRequest delegates to the OpenAI adapter, whose
+		// Claude and Gemini routes differ from SiliconFlow.GetRequestURL.
+		adaptor := prepared.Adaptor
+		if info.ChannelType == constant.ChannelTypeSiliconFlow {
+			adaptor = relay.GetAdaptor(constant.APITypeOpenAI)
+		}
 		// Gemini strips thinking suffixes during URL construction.
 		modelName := info.UpstreamModelName
-		endpoint, err := prepared.Adaptor.GetRequestURL(info)
+		endpoint, err := adaptor.GetRequestURL(info)
 		info.UpstreamModelName = modelName
 		if err != nil {
 			return ""
 		}
 		u, err := url.Parse(endpoint)
 		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" || u.Fragment != "" {
+			return ""
+		}
+		// Even a query-free base URL can gain query parameters through
+		// Gemini's configurable API version.
+		if info.ChannelType == constant.ChannelTypeGemini && u.RawQuery != "" {
 			return ""
 		}
 		path = u.Path
@@ -270,6 +286,12 @@ func capabilityProbePath(c *gin.Context, info *relaycommon.RelayInfo, prepared *
 	// active sample must always have a bounded, non-streaming response.
 	if strings.HasSuffix(path, ":streamGenerateContent") {
 		return ""
+	}
+	// A custom route can hard-code a model different from the alias.
+	if modelPath, ok := strings.CutSuffix(path, ":generateContent"); ok {
+		if i := strings.LastIndex(modelPath, "/models/"); i >= 0 && !geminiCapabilityTextModel(modelPath[i+len("/models/"):]) {
+			return ""
+		}
 	}
 	return path
 }
@@ -361,6 +383,15 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 	// wire byte as a token, then allow another 25% for tokenizer differences.
 	// Never run the shared tokenizer over a large synthetic payload.
 	reserve := target + extra
+	// Gemini puts its final model in the URL. Thinking suffixes can be
+	// removed by the adapter, and a custom route can pin a different model.
+	upstreamModel := info.UpstreamModelName
+	if protocol == "gemini" {
+		path := strings.TrimSuffix(upstreamPath, ":generateContent")
+		if i := strings.LastIndex(path, "/models/"); i >= 0 {
+			upstreamModel = path[i+len("/models/"):]
+		}
+	}
 	// The original request is no longer needed for dispatch.
 	c.Request.Body = http.NoBody
 	info.Request = nil
@@ -369,6 +400,7 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 		ReservedTokens: reserve + (reserve+3)/4 + outputLimit,
 		KeyFingerprint: service.CapabilityKeyFingerprint(key),
 		Protocol:       protocol,
+		UpstreamModel:  upstreamModel,
 		Run: sync.OnceValue(func() capabilitySampleResult {
 			timeout, cancel := context.WithTimeout(ctx, 90*time.Second)
 			defer cancel()
@@ -382,12 +414,22 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 				return capabilityTransportFailure(timeout, err)
 			}
 			defer resp.Body.Close()
+			if err != nil || timeout.Err() != nil {
+				return capabilityTransportFailure(timeout, err)
+			}
+			// A 429 or 503 is conclusive even with a truncated body. Avoid
+			// holding the probe slot to wait for an unreliable error stream.
+			if status := capabilityProbeHTTPStatus(resp.StatusCode); status != "" {
+				cancel()
+				return capabilitySampleResult{Status: status}
+			}
 			const maxResponse = 128 << 10
 			contentType, _, _ := strings.Cut(resp.Header.Get("Content-Type"), ";")
-			var data []byte
-			if err == nil && resp.ContentLength <= maxResponse && !strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream") {
-				data, err = io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
+			if resp.ContentLength > maxResponse || strings.EqualFold(strings.TrimSpace(contentType), "text/event-stream") {
+				cancel()
+				return capabilitySampleResult{Status: "error"}
 			}
+			data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
 			if err != nil || timeout.Err() != nil {
 				failure := capabilityTransportFailure(timeout, err)
 				cancel()
@@ -395,9 +437,9 @@ func prepareCapabilitySample(ctx context.Context, channel *model.Channel, profil
 			}
 			if len(data) == 0 || len(data) > maxResponse {
 				cancel()
-				data = nil
+				return capabilitySampleResult{Status: "error"}
 			}
-			if resp.StatusCode != http.StatusOK || data == nil {
+			if resp.StatusCode != http.StatusOK {
 				return capabilitySampleResult{Status: capabilityProbeHTTPFailure(upstreamPath, resp.StatusCode, data)}
 			}
 			return markers.evaluate(protocol, data)

@@ -377,43 +377,5 @@ func flushCapabilityObservations() {
 }
 
 func automaticProbeReason(p model.ChannelCapability, settings model.CapabilitySettings, now int64, demand bool) string {
-	// Default Gemini probes are initial health-check jobs only. No real
-	// request can initiate a paid probe or a retest on one of these profiles.
-	if p.GeminiDefault || settings.GeminiOnly && !p.GeminiChannel {
-		return ""
-	}
-	if !settings.Enabled || !settings.ProbesEnabled || p.Locked || p.RunningUntil > now ||
-		now-p.LastProbeAt < int64(settings.CooldownHours)*3600 || settings.ChannelDailyTokens <= 0 || settings.DailyTokens <= 0 {
-		return ""
-	}
-	if p.AutoProbe && p.InitialProbeMode == "health_check" && p.NeedsInitialProbe() {
-		return ""
-	}
-	if p.CanRetestBehavior(now) {
-		return "behavior"
-	}
-	if !p.AutoProbe {
-		return ""
-	}
-	if p.State == "pending" && now-p.LastAnomalyAt <= 86400 {
-		return "anomaly"
-	}
-	if p.NeedsInitialProbe() {
-		return "initial"
-	}
-	// A previously failed size gets one lower validation when long requests
-	// recur. A demand-only upward check waits at least a week. A successful
-	// but slightly smaller token count alone never triggers more spending.
-	if p.FailedTokens > 0 && p.FailedTokens <= p.ProbeTarget {
-		if p.State == "recovery" {
-			return "recovery"
-		}
-		if (p.VerifiedTokens == 0 || p.VerifiedTokens >= p.FailedTokens) && p.FailedTokens > 1024 && (demand || p.LastObservedAt > p.LastProbeAt && p.Consecutive > 0) {
-			return "anomaly"
-		}
-		if demand && p.ContextLimit == 0 && p.VerifiedTokens > 0 && p.VerifiedTokens < p.FailedTokens && now-p.LastProbeAt >= 7*86400 {
-			return "recovery"
-		}
-	}
-	return ""
+	return p.AutomaticProbeReason(settings, now, demand)
 }

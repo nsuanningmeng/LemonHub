@@ -110,7 +110,7 @@ test('a paid probe requires explicit confirmation after showing the smaller rema
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       `${path}/4/probe`,
-      {},
+      { config_version: 3 },
       expect.anything()
     )
   )

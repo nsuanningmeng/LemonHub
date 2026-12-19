@@ -4577,7 +4577,17 @@ export function ChannelMutateDrawer({
                                       </FormLabel>
                                       <FormDescription>
                                         {t(
-                                          'Enabled by default on Gemini channels. Supports custom functions in OpenAI Chat Completions and Responses, Claude Messages, and Gemini generateContent. Excludes hosted tools and global or channel body passthrough. When needed, LemonHub checks tool support during at most one eligible test per channel per hour. The first tool request for an unverified model triggers a probe and may take longer. LemonHub remembers what works and adapts after failures. Probes and background rechecks near expiry may use extra upstream tokens.'
+                                          'Enabled by default on Gemini channels. Supports custom functions in OpenAI Chat Completions and Responses, Claude Messages, and Gemini generateContent. Excludes hosted tools and global or channel body passthrough. When needed, LemonHub checks tool support during at most one eligible test per channel per hour.'
+                                        )}{' '}
+                                        {currentType === 24
+                                          ? t(
+                                              'On Gemini channels, the first tool request for an unverified model waits up to 500 ms. If the probe is still running, LemonHub forwards the request natively while the probe finishes in the background. Under overload or when probe slots are full, LemonHub forwards natively without waiting.'
+                                            )
+                                          : t(
+                                              'The first tool request for an unverified model may take longer. The synchronous probe has an 8-second timeout.'
+                                            )}{' '}
+                                        {t(
+                                          'LemonHub remembers what works and adapts after failures. Probes and background rechecks near expiry may use extra upstream tokens.'
                                         )}
                                       </FormDescription>
                                     </FieldContent>

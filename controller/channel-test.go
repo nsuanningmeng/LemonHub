@@ -51,9 +51,10 @@ type testResult struct {
 	perfModel string
 	perfGroup string
 	// Only the probed model has measured throughput and first-response timing.
-	perfSample        perfmetrics.Sample
-	toolCheckOverhead time.Duration
-	toolCheckUsed     bool
+	perfSample         perfmetrics.Sample
+	toolCheckOverhead  time.Duration
+	toolCheckAttempted bool
+	toolCheckUsed      bool
 }
 
 func normalizeChannelTestEndpoint(channel *model.Channel, endpointType string) string {
@@ -104,6 +105,7 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 			if perfInfo.ChannelMeta != nil {
 				tr.toolCheckOverhead = perfInfo.ToolCheckOverhead
 				tr.toolCheckUsed = perfInfo.ToolCheckUsed
+				tr.toolCheckAttempted = perfInfo.ToolCheckAttempted
 			}
 		}
 	}()
@@ -465,7 +467,7 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 
 	// The channel snapshot already contains the next opportunity. Ordinary
 	// checks bypass body inspection, strategy lookups and probe admission.
-	if info.ChannelSetting.ToolCallCompatibilityEnabled && probeIdentity == nil &&
+	if info.ChannelSetting.ToolCallCompatibilityEnabled && probeIdentity == nil && ctx.Value(capabilityHealthPermission{}) != false &&
 		channel.Status == common.ChannelStatusEnabled && channel.NextToolCheckAt <= time.Now().Unix() &&
 		!model_setting.GetGlobalSettings().PassThroughRequestEnabled &&
 		!info.ChannelSetting.PassThroughBodyEnabled &&
@@ -955,6 +957,8 @@ func TestChannel(c *gin.Context) {
 	if c.Request != nil {
 		requestCtx = c.Request.Context()
 	}
+	allowed := authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite)
+	requestCtx = context.WithValue(requestCtx, capabilityHealthPermission{}, allowed)
 	result := testChannel(requestCtx, channel, testUserID, testModel, endpointType, isStream)
 	var eligibleForProbe bool
 	milliseconds := (time.Since(tik) - result.toolCheckOverhead).Milliseconds()
@@ -997,7 +1001,7 @@ func TestChannel(c *gin.Context) {
 		"message": "",
 		"time":    consumedTime,
 	})
-	if eligibleForProbe && authz.Can(c.GetInt("id"), c.GetInt("role"), authz.ChannelSensitiveWrite) {
+	if eligibleForProbe && allowed {
 		offerSuccessfulChannelCheck(requestCtx, channel, result)
 	}
 }

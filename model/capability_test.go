@@ -3,7 +3,6 @@ package model
 import (
 	"context"
 	"path/filepath"
-	"sync"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -211,37 +210,53 @@ func TestCapabilityBudgetResetsAtUTCMidnight(t *testing.T) {
 	assert.Equal(t, map[int]int64{2: 5200}, byChannel)
 }
 
-func TestCapabilityProbeConcurrentGlobalReservation(t *testing.T) {
-	setupCapabilityStore(t)
-	require.NoError(t, SaveCapabilitySettings(CapabilitySettings{
-		Enabled: true, ProbesEnabled: true, DailyTokens: 5000, ChannelDailyTokens: 5000,
-	}))
-	first := ChannelCapability{ChannelID: 1, Identity: "one"}
-	second := ChannelCapability{ChannelID: 2, Identity: "two"}
-	require.NoError(t, CreateCapability(&first))
-	require.NoError(t, CreateCapability(&second))
-	var wg sync.WaitGroup
-	errs := make(chan error, 2)
-	for _, id := range []int{first.ID, second.ID} {
-		wg.Go(func() {
-			_, err := ReserveCapabilityProbe(id, "manual", 3000, 0, 2100)
-			errs <- err
+func TestCapabilityProbeConcurrentReservations(t *testing.T) {
+	for _, tc := range []struct {
+		name            string
+		peer            ChannelCapability
+		global, channel int64
+		wantErr         error
+	}{
+		{"same profile", ChannelCapability{}, 10000, 10000, ErrCapabilityRunning},
+		{"same channel", ChannelCapability{ChannelID: 1, Identity: "two"}, 10000, 5000, ErrCapabilityBudget},
+		{"global", ChannelCapability{ChannelID: 2, Identity: "two"}, 5000, 5000, ErrCapabilityBudget},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			setupCapabilityStore(t)
+			require.NoError(t, SaveCapabilitySettings(CapabilitySettings{
+				Enabled: true, ProbesEnabled: true, DailyTokens: tc.global, ChannelDailyTokens: tc.channel,
+			}))
+			first := ChannelCapability{ChannelID: 1, Identity: "one"}
+			require.NoError(t, CreateCapability(&first))
+			peerID := first.ID
+			if tc.peer.ChannelID != 0 {
+				require.NoError(t, CreateCapability(&tc.peer))
+				peerID = tc.peer.ID
+			}
+			start := make(chan struct{})
+			errs := make(chan error, 2)
+			for _, id := range []int{first.ID, peerID} {
+				go func() {
+					<-start
+					_, err := ReserveCapabilityProbe(id, "manual", 3000, 0, 2100)
+					errs <- err
+				}()
+			}
+			close(start)
+			a, b := <-errs, <-errs
+			if a != nil {
+				a, b = b, a
+			}
+			require.NoError(t, a)
+			require.ErrorIs(t, b, tc.wantErr)
+			total, _, err := CapabilityUsageToday()
+			require.NoError(t, err)
+			assert.EqualValues(t, 3000, total)
+			history, err := RecentCapabilityProbes()
+			require.NoError(t, err)
+			require.Len(t, history, 1)
 		})
 	}
-	wg.Wait()
-	close(errs)
-	success := 0
-	for err := range errs {
-		if err == nil {
-			success++
-		} else {
-			require.ErrorIs(t, err, ErrCapabilityBudget)
-		}
-	}
-	assert.Equal(t, 1, success)
-	total, _, err := CapabilityUsageToday()
-	require.NoError(t, err)
-	assert.Equal(t, int64(3000), total)
 }
 
 func TestCapabilityConcurrentObservationsSurviveProfileEdit(t *testing.T) {

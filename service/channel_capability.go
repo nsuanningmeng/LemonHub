@@ -12,8 +12,10 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/model_setting"
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 )
 
 // A key index can change when an administrator reorders a multi-key channel.
@@ -48,17 +50,85 @@ func CapabilityRouteHash(ch *model.Channel, name string) string {
 	return hex.EncodeToString(digest[:])
 }
 
-// Only explicit upstream input-size errors are evidence. Failures such as
-// a cancelled stream, a rate limit or an invalid output cap aren't probes.
-func IsCapabilityOverflow(status int, message string) bool {
-	if status != 400 && status != 413 && status != 422 {
+// IsCapabilityRelayOverflow keeps the provider's structured fields together.
+// RelayErrorHandler can expose only the message in apiErr.Error(), losing
+// the distinction between an input window, an output limit and a rate quota.
+func IsCapabilityRelayOverflow(apiErr *types.NewAPIError) bool {
+	if apiErr == nil {
 		return false
 	}
-	// Avoid copying very large upstream error bodies or interpreting quoted
-	// user payloads near their tail as channel failures.
-	message = strings.ToLower(message[:min(len(message), 8192)])
-	if strings.Contains(message, "per minute") || strings.Contains(message, "rate limit") || strings.Contains(message, "tokens per day") {
+	code := string(apiErr.GetErrorCode())
+	switch detail := apiErr.RelayError.(type) {
+	case types.OpenAIError:
+		providerCode, _ := detail.Code.(string)
+		return capabilityInputOverflow(apiErr.StatusCode, detail.Message, detail.Param, detail.Type, code, providerCode)
+	case types.ClaudeError:
+		return capabilityInputOverflow(apiErr.StatusCode, detail.Message, "", detail.Type, code)
+	default:
+		return capabilityInputOverflow(apiErr.StatusCode, apiErr.Error(), "", code)
+	}
+}
+
+// IsCapabilityOverflow accepts raw provider errors or a single error message.
+// Never treat reflected request data inside an error as evidence of overflow.
+func IsCapabilityOverflow(status int, message string) bool {
+	if len(message) > 8192 {
 		return false
+	}
+	message = strings.TrimSpace(message)
+	if strings.HasPrefix(message, "{") {
+		if !withinCapabilityJSONBudget(message) || !gjson.Valid(message) {
+			return false
+		}
+		detail := gjson.Parse(message)
+		if nested := detail.Get("error"); nested.Exists() {
+			detail = nested
+		}
+		if detail.IsObject() {
+			return capabilityInputOverflow(status, detail.Get("message").Str, detail.Get("param").Str,
+				detail.Get("code").Str, detail.Get("type").Str, detail.Get("status").Str)
+		}
+		message = detail.Str
+	}
+	return capabilityInputOverflow(status, message, "")
+}
+
+func capabilityInputOverflow(status int, message, param string, codes ...string) bool {
+	if (status != 400 && status != 413 && status != 422) || len(message) > 8192 || len(param) > 128 {
+		return false
+	}
+	switch strings.ToLower(param) {
+	case "max_tokens", "max_output_tokens", "max_completion_tokens", "maxoutputtokens":
+		return false
+	}
+	var explicit bool
+	for _, code := range codes {
+		if len(code) > 128 {
+			return false
+		}
+		switch strings.ToLower(code) {
+		case "rate_limit_error", "rate_limit_exceeded", "too_many_requests", "resource_exhausted", "insufficient_quota",
+			"authentication_error", "permission_denied", "permission_error", "invalid_api_key", "unauthorized",
+			"model_not_found", "model_unavailable", "unsupported_endpoint", "unsupported_protocol":
+			return false
+		case "context_length_exceeded":
+			explicit = true
+		}
+	}
+	message = strings.ToLower(message)
+	for _, limit := range []string{"per minute", "rate limit", "rate_limit", "tokens per day", "quota"} {
+		if strings.Contains(message, limit) {
+			return false
+		}
+	}
+	for _, field := range []string{"max_tokens", "max_output_tokens", "max_completion_tokens", "maxoutputtokens"} {
+		if strings.Contains(message, field+" is too large") || strings.Contains(message, field+" must be") ||
+			strings.Contains(message, field+" cannot exceed") || strings.Contains(message, field+" exceeds") {
+			return false
+		}
+	}
+	if explicit {
+		return true
 	}
 	for _, match := range []string{"context_length_exceeded", "maximum context length", "exceeds the context window", "exceeds the maximum context", "prompt is too long", "input token count exceeds", "input tokens exceed", "input is too long", "too many input tokens", "输入长度超过", "超出上下文长度"} {
 		if strings.Contains(message, match) {

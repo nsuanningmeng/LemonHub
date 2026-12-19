@@ -27,6 +27,8 @@ func TestCapabilityChatJSONEvidence(t *testing.T) {
 		{"blocked", `{"message":{"role":"assistant","content":"blocked"},"finish_reason":"content_filter"}`, "", false},
 		{"converted", text, "chat", true},
 		{"converted whitespace", empty, "", true},
+		{"converted echoed user", strings.Replace(text, "assistant", "user", 1), "", true},
+		{"converted upstream error", strings.Replace(text, "stop", "error", 1), "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()

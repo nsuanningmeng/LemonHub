@@ -18,6 +18,7 @@ type CapabilityProtocolEvent struct {
 	KeyFingerprint   string `json:"key_fingerprint,omitempty"`
 	At               int64  `json:"at"` // Unix milliseconds
 	Unsupported      bool   `json:"unsupported,omitempty"`
+	Stream           bool   `json:"stream,omitempty"`
 }
 
 func validCapabilityProtocol(name string) bool {
@@ -31,6 +32,7 @@ func validCapabilityProtocol(name string) bool {
 func (e CapabilityProtocolEvent) valid(profileKey string) bool {
 	if e.At <= 0 || !validCapabilityProtocol(e.Ingress) || !validCapabilityProtocol(e.UpstreamProtocol) ||
 		(e.Source != "relay" && e.Source != "health_check" && e.Source != "probe") ||
+		(e.Stream && (e.Source == "probe" || e.Unsupported)) ||
 		(profileKey != "" && profileKey != e.KeyFingerprint) {
 		return false
 	}
@@ -62,23 +64,35 @@ func (e CapabilityProtocolEvent) supersedes(old CapabilityProtocolEvent) bool {
 
 func (e CapabilityProtocolEvent) preference() int {
 	if e.Unsupported {
-		return 2
+		return 3
 	}
 	if e.Source == "probe" {
+		return 2
+	}
+	if e.Stream {
 		return 1
 	}
 	return 0
 }
 
-// One row per credential and wire. A successful probe can extend the useful
-// lifetime of the route without displacing recent direct evidence. Keep the
-// last rejection time to invalidate older successes on other ingress profiles.
+// One row per credential and wire. Store streamed replies separately: a
+// provider accepting streams can still reject the non-streaming probe. The
+// embedded event is the newest non-streaming outcome, or a streamed success
+// when nothing else is known. Keep direct evidence even after a newer probe.
 type capabilityProtocolRecord struct {
 	CapabilityProtocolEvent
-	DirectAt      int64  `json:"direct_at,omitempty"`
-	DirectSource  string `json:"direct_source,omitempty"`
-	DirectIngress string `json:"direct_ingress,omitempty"`
-	RejectedAt    int64  `json:"rejected_at,omitempty"`
+	DirectAt      int64                    `json:"direct_at,omitempty"`
+	DirectSource  string                   `json:"direct_source,omitempty"`
+	DirectIngress string                   `json:"direct_ingress,omitempty"`
+	RejectedAt    int64                    `json:"rejected_at,omitempty"`
+	Streaming     *CapabilityProtocolEvent `json:"streaming,omitempty"`
+}
+
+func (r capabilityProtocolRecord) updatedAt() int64 {
+	if r.Streaming == nil {
+		return r.At
+	}
+	return max(r.At, r.Streaming.At)
 }
 
 const maxCapabilityProtocolRecords = 12
@@ -96,12 +110,69 @@ func readCapabilityProtocols(data string) []capabilityProtocolRecord {
 		if !row.valid("") || row.RejectedAt < 0 || row.RejectedAt > row.At {
 			return true
 		}
+		if s := row.Streaming; s != nil && (!s.Stream || !s.valid("") || row.Stream ||
+			s.KeyFingerprint != row.KeyFingerprint || s.UpstreamProtocol != row.UpstreamProtocol) {
+			return true
+		}
 		if row.DirectAt == 0 {
 			return row.DirectSource != "" || row.DirectIngress != ""
 		}
 		return row.DirectAt <= row.RejectedAt || row.DirectAt > row.At || !validCapabilityProtocol(row.DirectIngress) ||
 			(row.DirectSource != "relay" && row.DirectSource != "health_check")
 	})
+}
+
+func (e CapabilityProtocolEvent) repeats(old CapabilityProtocolEvent, rejectedAt int64) bool {
+	return !e.Unsupported && !old.Unsupported && e.Source == old.Source && e.Ingress == old.Ingress &&
+		old.At > rejectedAt && e.At-old.At < (5*time.Minute).Milliseconds()
+}
+
+func (r *capabilityProtocolRecord) record(e CapabilityProtocolEvent, rejectedAt int64) bool {
+	if e.Stream {
+		if r.Unsupported || e.At <= max(r.RejectedAt, r.DirectAt) {
+			return false
+		}
+		if r.At == 0 || r.Stream {
+			if e.At <= r.At || e.repeats(r.CapabilityProtocolEvent, rejectedAt) {
+				return false
+			}
+			r.CapabilityProtocolEvent = e
+			return true
+		}
+		if r.Streaming != nil && (e.At <= r.Streaming.At || e.repeats(*r.Streaming, rejectedAt)) {
+			return false
+		}
+		stream := e
+		r.Streaming = &stream
+		return true
+	}
+	if r.Stream {
+		previous := r.CapabilityProtocolEvent
+		r.Streaming = &previous
+	} else if !e.supersedes(r.CapabilityProtocolEvent) {
+		// A fast synthetic probe can settle before the worker flushes
+		// the health check that authorized it.
+		if !e.Unsupported && e.Source != "probe" && !r.Unsupported && r.Source == "probe" &&
+			e.At > max(r.RejectedAt, r.DirectAt) {
+			r.DirectAt, r.DirectIngress, r.DirectSource = e.At, e.Ingress, e.Source
+			return true
+		}
+		return false
+	} else if e.repeats(r.CapabilityProtocolEvent, rejectedAt) {
+		return false
+	}
+	r.CapabilityProtocolEvent = e
+	if e.Unsupported {
+		r.RejectedAt = e.At
+		r.DirectAt, r.DirectIngress, r.DirectSource = 0, "", ""
+		r.Streaming = nil
+	} else if e.Source != "probe" {
+		r.DirectAt, r.DirectIngress, r.DirectSource = e.At, e.Ingress, e.Source
+		if r.Streaming != nil && r.Streaming.At <= e.At {
+			r.Streaming = nil
+		}
+	}
+	return true
 }
 
 // RecordCapabilityProtocol updates a caller-owned profile. Delayed callbacks
@@ -119,22 +190,28 @@ func RecordCapabilityProtocols(p *model.ChannelCapability, events []CapabilityPr
 	}
 	rows := readCapabilityProtocols(p.ProtocolData)
 	changed := false
+	var rejectedAt int64
+	for _, r := range rows {
+		rejectedAt = max(rejectedAt, r.RejectedAt)
+	}
 	for _, e := range events[max(0, len(events)-1024):] {
 		if !e.valid(p.KeyFingerprint) {
 			continue
 		}
-		index, oldest := -1, 0
+		index, oldest := -1, -1
 		for i := range rows {
 			if rows[i].KeyFingerprint == e.KeyFingerprint && rows[i].UpstreamProtocol == e.UpstreamProtocol {
 				index = i
 				break
 			}
-			if rows[i].At <= rows[oldest].At {
+			// Do not let unrelated traffic revive a sibling profile's
+			// pre-refusal success by evicting a live rejection.
+			if !rows[i].Unsupported && (oldest < 0 || rows[i].updatedAt() <= rows[oldest].updatedAt()) {
 				oldest = i
 			}
 		}
 		if index < 0 && len(rows) == maxCapabilityProtocolRecords {
-			if e.At <= rows[oldest].At {
+			if oldest < 0 || !e.Unsupported && e.At <= rows[oldest].updatedAt() {
 				continue
 			}
 			index = oldest
@@ -144,34 +221,15 @@ func RecordCapabilityProtocols(p *model.ChannelCapability, events []CapabilityPr
 			index = len(rows)
 			rows = append(rows, capabilityProtocolRecord{})
 		}
-		r := &rows[index]
-		if !e.supersedes(r.CapabilityProtocolEvent) {
-			// A fast synthetic probe can settle before the worker flushes
-			// the health check that authorized it. Preserve that direct
-			// evidence without moving the latest event backwards.
-			if !e.Unsupported && e.Source != "probe" && !r.Unsupported && r.Source == "probe" &&
-				e.At > max(r.RejectedAt, r.DirectAt) {
-				r.DirectAt, r.DirectIngress, r.DirectSource = e.At, e.Ingress, e.Source
-				changed = true
-			}
-			continue
+		if rows[index].record(e, rejectedAt) {
+			changed = true
+			rejectedAt = max(rejectedAt, rows[index].RejectedAt)
 		}
-		if !e.Unsupported && !r.Unsupported && e.Source == r.Source && e.Ingress == r.Ingress && e.At-r.At < (5*time.Minute).Milliseconds() {
-			continue
-		}
-		r.CapabilityProtocolEvent = e
-		if e.Unsupported {
-			r.RejectedAt = e.At
-			r.DirectAt, r.DirectIngress, r.DirectSource = 0, "", ""
-		} else if e.Source != "probe" {
-			r.DirectAt, r.DirectIngress, r.DirectSource = e.At, e.Ingress, e.Source
-		}
-		changed = true
 	}
 	if !changed {
 		return false
 	}
-	slices.SortStableFunc(rows, func(a, b capabilityProtocolRecord) int { return cmp.Compare(b.At, a.At) })
+	slices.SortStableFunc(rows, func(a, b capabilityProtocolRecord) int { return cmp.Compare(b.updatedAt(), a.updatedAt()) })
 	data, err := common.Marshal(rows)
 	if err != nil {
 		return false
@@ -181,8 +239,8 @@ func RecordCapabilityProtocols(p *model.ChannelCapability, events []CapabilityPr
 }
 
 // CapabilityProtocolCandidates combines the actual wires of the exact route.
-// A rejection is durable until a later success on the same key and wire.
-// Direct observations and probes expire, in that order of preference.
+// A rejection is durable until a later non-streaming success on that key
+// and wire. Prefer non-streaming traffic, then streams, then probes.
 func CapabilityProtocolCandidates(p model.ChannelCapability, peers []model.ChannelCapability, now time.Time) []CapabilityProtocolEvent {
 	type scope struct{ key, wire string }
 	merged := make(map[scope]capabilityProtocolRecord)
@@ -209,8 +267,15 @@ func CapabilityProtocolCandidates(p model.ChannelCapability, peers []model.Chann
 			}
 			id := scope{row.KeyFingerprint, row.UpstreamProtocol}
 			best := merged[id]
-			if row.supersedes(best.CapabilityProtocolEvent) {
+			if !row.Stream && row.supersedes(best.CapabilityProtocolEvent) {
 				best.CapabilityProtocolEvent = row.CapabilityProtocolEvent
+			}
+			stream := row.Streaming
+			if row.Stream {
+				stream = &row.CapabilityProtocolEvent
+			}
+			if stream != nil && stream.At <= at && (best.Streaming == nil || stream.At > best.Streaming.At) {
+				best.Streaming = stream
 			}
 			best.RejectedAt = max(best.RejectedAt, row.RejectedAt)
 			if row.DirectAt > best.DirectAt {
@@ -223,11 +288,15 @@ func CapabilityProtocolCandidates(p model.ChannelCapability, peers []model.Chann
 	var candidates []CapabilityProtocolEvent
 	for _, r := range merged {
 		e := r.CapabilityProtocolEvent
-		if !e.Unsupported && e.At <= cutoff {
-			continue
-		}
-		if !e.Unsupported && r.DirectAt > cutoff && r.DirectAt > r.RejectedAt {
+		switch {
+		case e.Unsupported:
+			// A streaming success cannot establish non-stream support.
+		case r.DirectAt > cutoff && r.DirectAt > r.RejectedAt:
 			e.At, e.Ingress, e.Source = r.DirectAt, r.DirectIngress, r.DirectSource
+		case r.Streaming != nil && r.Streaming.At > max(cutoff, r.RejectedAt):
+			e = *r.Streaming
+		case e.At == 0 || e.At <= cutoff:
+			continue
 		}
 		candidates = append(candidates, e)
 	}

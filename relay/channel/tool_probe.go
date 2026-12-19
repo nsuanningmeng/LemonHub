@@ -46,6 +46,10 @@ type toolProbe struct {
 // backgroundDetector is called synchronously after refresh admission. Resolve
 // credentials here: adaptors may hold route state tied to the live request.
 func (p toolProbe) backgroundDetector() func(context.Context) service.ToolStrategy {
+	return p.detachedDetector(false)
+}
+
+func (p toolProbe) detachedDetector(promptOnly bool) func(context.Context) service.ToolStrategy {
 	if p.adaptor == nil || p.info == nil || p.info.ChannelMeta == nil {
 		return nil
 	}
@@ -75,6 +79,9 @@ func (p toolProbe) backgroundDetector() func(context.Context) service.ToolStrate
 				OpenRouterEnterprise: common.GetPointer(p.info.ChannelOtherSettings.IsOpenRouterEnterprise()),
 			},
 		}},
+	}
+	if promptOnly {
+		return detached.detectPrompt
 	}
 	return detached.detect
 }
@@ -182,6 +189,9 @@ func (p toolProbe) send(ctx context.Context, probe *dto.GeneralOpenAIRequest) (*
 		return nil, err
 	}
 	info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{ChannelSetting: p.info.ChannelSetting}, IsChannelTest: true}
+	if p.check != nil {
+		p.info.ToolCheckAttempted = true
+	}
 	return doRequest(&gin.Context{Request: req}, req, info)
 }
 

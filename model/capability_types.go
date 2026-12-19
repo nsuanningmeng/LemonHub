@@ -66,6 +66,7 @@ type ChannelCapability struct {
 	LastProbeAt       int64  `json:"last_probe_at"`
 	RunningUntil      int64  `json:"running_until"`
 	RunningProbeID    int    `json:"-"`
+	ProbeRouteChanged bool   `json:"-"`
 	ProbeCount        int64  `json:"probe_count"`
 	ProbeTokens       int64  `json:"probe_tokens"`
 	LastResult        string `json:"last_result" gorm:"size:32"`
@@ -79,6 +80,7 @@ type CapabilityProbe struct {
 	ID               int    `json:"id" gorm:"primaryKey"`
 	ProfileID        int    `json:"profile_id" gorm:"index"`
 	Identity         string `json:"-" gorm:"column:identity_hash;size:64;index"`
+	UpstreamHash     string `json:"-" gorm:"size:64;index"`
 	ChannelID        int    `json:"channel_id"`
 	ConfigVersion    int64  `json:"-"`
 	Reason           string `json:"reason" gorm:"size:24"`

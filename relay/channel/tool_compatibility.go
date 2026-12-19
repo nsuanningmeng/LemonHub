@@ -49,6 +49,11 @@ func (p toolProbe) resolve(c *gin.Context, ctx context.Context, key string, weig
 		ctx, cancel = context.WithTimeout(ctx, time.Until(deadline)/3)
 		defer cancel()
 	}
+	if p.info.ChannelType == constant.ChannelTypeGemini {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 500*time.Millisecond)
+		defer cancel()
+	}
 	detect := p.detect
 	if promptOnly {
 		detect = p.detectPrompt
@@ -63,6 +68,11 @@ func (p toolProbe) resolve(c *gin.Context, ctx context.Context, key string, weig
 	}
 	defer toolWaiting.Release(weight)
 	defer riskgate.ExcludeToolProbeWait(c, time.Now())
+	if p.info.ChannelType == constant.ChannelTypeGemini {
+		return service.ResolveBackgroundToolStrategy(ctx, key, func() func(context.Context) service.ToolStrategy {
+			return p.detachedDetector(promptOnly)
+		})
+	}
 	return service.ResolveToolStrategy(ctx, key, detect)
 }
 
@@ -277,7 +287,7 @@ func doToolRequest(a Adaptor, c *gin.Context, info *relaycommon.RelayInfo, req *
 			return nil, ctx.Err()
 		}
 		if errors.Is(err, service.ErrToolProbeBusy) {
-			if len(policy.Allowed) == 0 {
+			if len(policy.Allowed) == 0 || info.ChannelType == constant.ChannelTypeGemini {
 				return doRequest(c, req, info)
 			}
 			return nil, toolCapacityError()
@@ -428,6 +438,7 @@ func doPromptToolRequest(c *gin.Context, info *relaycommon.RelayInfo, req *http.
 	ApplyUpstreamBodyMetadata(forward, outbound)
 	// The tool prompt replaced the observed request and its token estimate.
 	// Neither can serve as evidence for an automatic context recheck.
+	info.CapabilityTracking = false
 	info.CapabilityInput = nil
 	if info.CapabilityWire != nil {
 		info.CapabilityWire(nil)

@@ -67,9 +67,7 @@ func (channelTestHandler) Run(ctx context.Context, task *model.SystemTask, runne
 	}
 	// Empty payloads are scheduled checks. Manual batches carry the initiator's
 	// explicit authorization and older manual jobs default to no paid work.
-	if payload.Mode == "" && !payload.Notify || payload.AllowCapabilityProbe {
-		ctx = context.WithValue(ctx, capabilityHealthPermission{}, true)
-	}
+	ctx = context.WithValue(ctx, capabilityHealthPermission{}, payload.Mode == "" && !payload.Notify || payload.AllowCapabilityProbe)
 	summary, err := runChannelTestTask(ctx, payload.Mode, payload.Notify, service.NewSystemTaskProgressReporter(task, runnerID))
 	if err != nil {
 		finishSystemTaskHandler(task, runnerID, model.SystemTaskStatusFailed, nil, err)

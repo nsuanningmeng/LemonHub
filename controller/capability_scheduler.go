@@ -13,23 +13,7 @@ import (
 // Administrator-initiated probes use the selected input size. A retest only
 // samples the disputed region, never sweeping every power of two.
 func capabilityProbeTarget(p model.ChannelCapability, reason string) int {
-	target := p.ProbeTarget
-	switch reason {
-	case "behavior":
-		target = p.BehaviorTarget
-	case "anomaly":
-		if p.FailedTokens > 1024 && (p.VerifiedTokens == 0 || p.VerifiedTokens >= p.FailedTokens) {
-			// Find a usable lower point following a confirmed failure.
-			target = min(target, max(1024, p.FailedTokens*3/4))
-		} else if p.SuspectTokens > 0 {
-			target = min(target, max(1024, p.SuspectTokens))
-		}
-	case "recovery":
-		if p.FailedTokens > 0 {
-			target = min(target, p.FailedTokens)
-		}
-	}
-	return target
+	return p.CapabilityProbeTarget(reason)
 }
 
 func capabilityOverloaded() bool {
@@ -104,7 +88,7 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 	if p.LastProbeAt != 0 && now-p.LastProbeAt < int64(settings.CooldownHours)*3600 {
 		return result, model.ErrCapabilityCooldown
 	}
-	if reason != "manual" && p.ConfigVersion != job.version {
+	if (reason != "manual" || job.version != 0) && p.ConfigVersion != job.version {
 		return result, model.ErrCapabilityChanged
 	}
 	channels, err := model.CapabilityPolicyChannels(preflight, []int{p.ChannelID})
@@ -173,14 +157,18 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 		protocolKey = baseline.KeyFingerprint
 	}
 	sample, err := prepareCapabilitySample(ctx, ch, p, target)
-	if err != nil || ctx.Err() != nil || sample.Protocol != baseline.Protocol || sample.KeyFingerprint != baseline.KeyFingerprint {
+	if err != nil || ctx.Err() != nil || sample.Protocol != baseline.Protocol ||
+		sample.UpstreamModel != baseline.UpstreamModel || sample.KeyFingerprint != baseline.KeyFingerprint {
 		return result, errCapabilityUnsafe
 	}
 	if capabilityOverloaded() {
 		return result, errCapabilityBusy
 	}
 	result, err = model.ReserveCapabilityProbeWithProtocol(preflight, id, reason, baseline.ReservedTokens+sample.ReservedTokens, p.ConfigVersion, target, p.BehaviorKey,
-		baseline.Protocol, plan.ingress, plan.source, plan.diagnosticOnly)
+		model.CapabilityProbeRoute{
+			Protocol: baseline.Protocol, Ingress: plan.ingress, Source: plan.source,
+			DiagnosticOnly: plan.diagnosticOnly, KeyFingerprint: baseline.KeyFingerprint, UpstreamModel: baseline.UpstreamModel,
+		})
 	if err != nil {
 		return result, err
 	}
@@ -240,7 +228,7 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 	first := baseline.Run()
 	probe.Tokens = first.Tokens
 	if probe.Tokens < baseline.InputTokens/2 {
-		probe.Tokens = baseline.ReservedTokens
+		probe.Tokens = max(baseline.ReservedTokens, first.InputTokens)
 	}
 	if first.Status != "ok" {
 		// Even an explicit overflow at baseline says nothing about the
@@ -296,7 +284,7 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 	r := sample.Run()
 	if r.Tokens < sample.InputTokens/2 {
 		// Missing or implausibly small usage cannot replenish a paid budget.
-		r.Tokens = sample.ReservedTokens
+		r.Tokens = max(sample.ReservedTokens, r.InputTokens)
 	}
 	probe.Tokens += r.Tokens
 	probe.Instruction, probe.Head, probe.Middle, probe.Tail = r.Instruction, r.Head, r.Middle, r.Tail

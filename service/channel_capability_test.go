@@ -1,7 +1,10 @@
 package service
 
 import (
+	"io"
+	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -69,6 +72,45 @@ func TestCapabilityUsageRequiresUpstreamCounts(t *testing.T) {
 	assert.False(t, IsCapabilityOverflow(400, "too many input tokens per minute"))
 	assert.False(t, IsCapabilityOverflow(413, "request body too large"))
 	assert.False(t, IsCapabilityOverflow(400, "max_tokens is not supported"))
+}
+
+func TestCapabilityRelayOverflowPreservesProviderErrorFields(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		overflow   bool
+	}{
+		{"input code", `{"error":{"code":"context_length_exceeded","message":"Reduce your prompt"}}`, true},
+		{"input error", `{"error":{"type":"invalid_request_error","message":"prompt is too long: 250000 tokens > 200000 maximum"}}`, true},
+		{"quota", `{"error":{"code":"rate_limit_exceeded","message":"Input tokens exceed the current quota"}}`, false},
+		{"output parameter", `{"error":{"param":"max_output_tokens","message":"max_output_tokens exceeds the maximum context length"}}`, false},
+		{"permission", `{"error":{"type":"permission_denied","message":"Input tokens exceed your account's limit"}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resp := &http.Response{StatusCode: http.StatusBadRequest, Body: io.NopCloser(strings.NewReader(tc.body))}
+			apiErr := RelayErrorHandler(t.Context(), resp, false)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, tc.overflow, IsCapabilityRelayOverflow(apiErr))
+		})
+	}
+}
+
+func TestCapabilityOverflowExcludesUnrelatedProviderErrors(t *testing.T) {
+	for _, tc := range []struct {
+		name, message string
+		overflow      bool
+	}{
+		{"explicit input code", `{"error":{"code":"context_length_exceeded","message":"Check your input."}}`, true},
+		{"combined input", "This model's maximum context length is 8192 tokens, however you requested 20000 tokens.", true},
+		{"claude", `{"error":{"type":"invalid_request_error","message":"prompt is too long: 210000 tokens > 200000 maximum"}}`, true},
+		{"output field only", `{"error":{"type":"invalid_request_error","param":"max_tokens","message":"max_tokens is too large: 100000. This model's maximum context length is 8192 tokens."}}`, false},
+		{"invalid output cap", "max_output_tokens must be less than the maximum context length", false},
+		{"rate limited", `{"error":{"code":"rate_limit_exceeded","message":"Too many input tokens, please retry later."}}`, false},
+		{"reflected user text", `{"error":{"type":"invalid_request_error","message":"Required field missing","input":{"text":"prompt is too long"}}}`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.overflow, IsCapabilityOverflow(400, tc.message))
+		})
+	}
 }
 
 func TestCapabilityRouteIdentity(t *testing.T) {

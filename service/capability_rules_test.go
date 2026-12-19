@@ -102,6 +102,7 @@ func TestCapabilityRulesSkipExternalContext(t *testing.T) {
 		{"claude container", `{"system":"Return JSON.","container":"c123"}`},
 		{"claude beta container", `{"system":"Return JSON.","container":{"id":"c123"}}`},
 		{"responses history", `{"instructions":"Return JSON.","previous_response_id":"previous"}`},
+		{"responses item reference", `{"instructions":"Return JSON.","input":[{"type":"item_reference","id":"msg_stored"},{"role":"user","content":"continue"}]}`},
 		{"responses conversation", `{"instructions":"Return JSON.","conversation":{"id":"conv_1"}}`},
 		{"responses template", `{"instructions":"Return JSON.","prompt":{"id":"pmpt_1"}}`},
 	} {

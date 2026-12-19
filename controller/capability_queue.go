@@ -121,6 +121,11 @@ func offerCapabilityHealthCheck(ctx context.Context, channelID int, check *capab
 		return
 	}
 	queueProtocolObservation(owner, event)
+	// A failed tool challenge may have fallen back to a successful greeting.
+	// Keep its evidence, but do not dispatch another paid test this cycle.
+	if check.skipProbe {
+		return
+	}
 	targets := policies.health[channelID]
 	if targets == nil {
 		return

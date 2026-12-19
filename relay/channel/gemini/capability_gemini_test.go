@@ -36,6 +36,9 @@ func TestCapabilityGeminiRequiresCompletedOutput(t *testing.T) {
 		stream         bool
 	}{
 		{"native error in HTTP 200", types.RelayFormatGemini, embedded, "", false},
+		{"native output with error", types.RelayFormatGemini, strings.Replace(text, "{", `{"error":{"code":400},`, 1), "", false},
+		{"native null error", types.RelayFormatGemini, strings.Replace(text, "{", `{"error":null,`, 1), "gemini", false},
+		{"nested tool error is data", types.RelayFormatGemini, strings.Replace(tool, `"args":{}`, `"args":{"error":true}`, 1), "gemini", false},
 		{"native empty", types.RelayFormatGemini, `{}`, "", false},
 		{"native truncated", types.RelayFormatGemini, strings.Replace(text, "STOP", "MAX_TOKENS", 1), "", false},
 		{"native named tool", types.RelayFormatGemini, tool, "gemini", false},
@@ -45,6 +48,7 @@ func TestCapabilityGeminiRequiresCompletedOutput(t *testing.T) {
 		{"native stream with late usage", types.RelayFormatGemini, delta + end + metadata, "gemini", true},
 		{"native stream mismatched candidate", types.RelayFormatGemini, delta + strings.Replace(end, `"index":0`, `"index":1`, 1), "", true},
 		{"native stream trailing error", types.RelayFormatGemini, delta + end + "data: " + embedded + "\n\n", "", true},
+		{"native stream error with late usage", types.RelayFormatGemini, delta + end + strings.Replace(metadata, "{", `{"error":{"message":"failed"},`, 1), "", true},
 		{"chat stream premature EOF", types.RelayFormatOpenAI, delta + metadata, "", true},
 		{"responses stream premature EOF", types.RelayFormatOpenAIResponses, delta + metadata, "", true},
 	} {

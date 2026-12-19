@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { ConfirmDialog } from '@/components/confirm-dialog'
@@ -33,6 +34,7 @@ export function ProbeDialog(props: {
 }) {
   const { t } = useTranslation()
   const profile = props.profile
+  const [reviewedVersion] = useState(profile.config_version)
   const { settings, channel_usage, used_today } = props.data
   const now = Date.now() / 1000
   const next = profile.last_probe_at + settings.cooldown_hours * 3600
@@ -48,6 +50,8 @@ export function ProbeDialog(props: {
     profile.probe_output_limit
   )
   const run = useCapabilityAction(runProbe, t('Probe queued'), props.close)
+  // Consecutive activation events can arrive before React Query publishes isPending.
+  const submitted = useRef(false)
   let blocked = ''
   if (outsideProbeScope(settings.gemini_only, profile)) {
     blocked = t('This channel is outside the paid probe scope')
@@ -62,6 +66,10 @@ export function ProbeDialog(props: {
     blocked = t('Unlock this profile to run a probe.')
   } else if (profile.state === 'stale') {
     blocked = t('Review and save the changed configuration first.')
+  } else if (profile.config_version !== reviewedVersion) {
+    blocked = t(
+      'This profile changed. Reopen the dialog to review the updated probe cost.'
+    )
   } else if (profile.protocol_selection?.status === 'unsupported') {
     blocked = t(
       'A successful response on a compatible protocol is required before probing can resume.'
@@ -129,7 +137,16 @@ export function ProbeDialog(props: {
       isLoading={run.isPending}
       confirmText={t('Run probe')}
       handleConfirm={() => {
-        if (!blocked) run.mutate(profile.id)
+        if (blocked || submitted.current) return
+        submitted.current = true
+        run.mutate(
+          { id: profile.id, config_version: reviewedVersion },
+          {
+            onError: () => {
+              submitted.current = false
+            },
+          }
+        )
       }}
     />
   )

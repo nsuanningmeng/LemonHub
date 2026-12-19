@@ -155,7 +155,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 		}
 		if info.CapabilityProtocol != "" {
 			if streamResp.Type == "error" || streamResp.Type == "response.canceled" || streamResp.Type == "response.cancelled" ||
-				(streamResp.Response != nil && streamResp.Response.Error != nil) {
+				(streamResp.Response != nil && streamResp.Response.Error != nil) || relaycommon.CapabilityResponseHasError(common.StringToByteSlice(data)) {
 				info.CapabilityProtocol = ""
 			} else {
 				evidence.observe(&streamResp, streamResp.Type == "response.completed" || streamResp.Type == "response.done")

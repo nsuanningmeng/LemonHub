@@ -436,6 +436,9 @@ func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.Rela
 		if err == nil && !info.IsChannelTest {
 			protocol = successfulCapabilityProtocol(c, info, ingress, "relay")
 		}
+		if info.ChannelMeta != nil && info.ToolCompatibility != nil && !info.ToolCompatibility.NativeOnly {
+			capture = nil
+		}
 		if profile != nil && info.CapabilityInput != nil {
 			observeCapabilityAttempt(c, info, profile, err, capture, protocol)
 		} else if protocol != nil && owner.ID != 0 {

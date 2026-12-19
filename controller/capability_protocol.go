@@ -69,7 +69,7 @@ func successfulCapabilityProtocol(c *gin.Context, info *relaycommon.RelayInfo, i
 		return nil
 	}
 	return &service.CapabilityProtocolEvent{Ingress: ingress, UpstreamProtocol: info.CapabilityProtocol,
-		Source: source, KeyFingerprint: key, At: time.Now().UnixMilli()}
+		Source: source, Stream: info.IsStream, KeyFingerprint: key, At: time.Now().UnixMilli()}
 }
 
 func queueProtocolObservation(p *model.ChannelCapability, event *service.CapabilityProtocolEvent) {
@@ -78,12 +78,13 @@ func queueProtocolObservation(p *model.ChannelCapability, event *service.Capabil
 }
 
 type capabilityHealthEvidence struct {
+	skipProbe        bool
 	model, routeHash string
 	event            service.CapabilityProtocolEvent
 }
 
 func offerSuccessfulChannelCheck(ctx context.Context, ch *model.Channel, result testResult) {
-	if ctx.Err() != nil || result.protocol == nil || result.perfModel == "" || len(result.perfModel) > 255 ||
+	if ctx.Err() != nil || result.toolCheckUsed || result.protocol == nil || result.perfModel == "" || len(result.perfModel) > 255 ||
 		result.newAPIError != nil || result.localErr != nil || ch.Status != common.ChannelStatusEnabled {
 		return
 	}
@@ -91,7 +92,7 @@ func offerSuccessfulChannelCheck(ctx context.Context, ch *model.Channel, result 
 	if s == nil && ch.Type != constant.ChannelTypeGemini {
 		return
 	}
-	check := &capabilityHealthEvidence{model: result.perfModel, routeHash: service.CapabilityRouteHash(ch, result.perfModel), event: *result.protocol}
+	check := &capabilityHealthEvidence{skipProbe: result.toolCheckAttempted, model: result.perfModel, routeHash: service.CapabilityRouteHash(ch, result.perfModel), event: *result.protocol}
 	if ch.Type == constant.ChannelTypeGemini {
 		var owner *model.ChannelCapability
 		if s != nil {
@@ -142,6 +143,23 @@ func selectCapabilityBaseline(ctx context.Context, ch *model.Channel, p model.Ch
 		}
 		return &capabilityProbePlan{baseline: baseline, ingress: p.Protocol, source: "manual"}, nil
 	}
+	if ch.ChannelInfo.IsMultiKey && p.KeyFingerprint == "" {
+		// Do not let a recently disabled credential hide viable evidence for
+		// another credential. Never substitute a key for a pinned check.
+		enabled := make(map[string]bool)
+		for i, key := range ch.GetKeys() {
+			status, set := ch.ChannelInfo.MultiKeyStatusList[i]
+			if key != "" && (!set || status == common.ChannelStatusEnabled) {
+				enabled[service.CapabilityKeyFingerprint(key)] = true
+			}
+		}
+		for len(candidates) > 0 && !enabled[candidates[0].KeyFingerprint] {
+			candidates = candidates[1:]
+		}
+		if len(candidates) == 0 {
+			return nil, errCapabilityNoProtocol
+		}
+	}
 	best := candidates[0]
 	if best.Unsupported && job.reason != "manual" {
 		return nil, errCapabilityNoProtocol
@@ -163,6 +181,15 @@ func selectCapabilityBaseline(ctx context.Context, ch *model.Channel, p model.Ch
 	}
 	if !diagnostic || best.Ingress == p.Protocol || ctx.Err() != nil {
 		return nil, errCapabilityUnsafe
+	}
+	if job.reason != "manual" {
+		for _, peer := range peers {
+			if peer.ID != p.ID && peer.Protocol == best.Ingress && (peer.KeyFingerprint == "" || peer.KeyFingerprint == best.KeyFingerprint) {
+				// The proven ingress has its own profile. A diagnostic replay
+				// here cannot establish capacity for a different ingress.
+				return nil, errCapabilityNoProtocol
+			}
+		}
 	}
 	p.Protocol = best.Ingress
 	alternate, err := prepareCapabilitySample(ctx, ch, p, 512)

@@ -207,6 +207,7 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 			// dispatch. Unchanged traffic retains its original observation.
 			discarded := false
 			info.CapabilityInput = new(int)
+			info.CapabilityTracking = tc.disabled
 			info.CapabilityWire = func(data []byte) { discarded = data == nil }
 			var calls atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -229,13 +230,14 @@ func TestToolCompatibilityRespectsChannelOverrides(t *testing.T) {
 				_, _ = io.WriteString(w, "ok")
 			}))
 			defer server.Close()
-			resp, err := DoApiRequest(contextHTTPAdaptor{target: server.URL}, c, info, bytes.NewReader(wire))
+			resp, err := DoApiRequest(contextHTTPAdaptor{target: server.URL + "/v1/chat/completions"}, c, info, bytes.NewReader(wire))
 			require.NoError(t, err)
 			require.NoError(t, resp.Body.Close())
 			assert.EqualValues(t, 1, calls.Load())
 			assert.Equal(t, tc.disabled, discarded)
 			assert.Equal(t, tc.disabled, info.CapabilityInput == nil)
 			if tc.disabled {
+				assert.Empty(t, info.CapabilityProtocol)
 				require.NotNil(t, info.ToolCompatibility)
 				assert.NotNil(t, info.ToolCompatibility.Allowed)
 				assert.Empty(t, info.ToolCompatibility.Allowed)

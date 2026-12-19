@@ -219,8 +219,9 @@ type geminiProtocolEvidence struct {
 	output, finished, invalid bool
 }
 
-func (e *geminiProtocolEvidence) observe(reply *dto.GeminiChatResponse) {
-	if e.invalid {
+func (e *geminiProtocolEvidence) observe(reply *dto.GeminiChatResponse, data []byte) {
+	if e.invalid || relaycommon.CapabilityResponseHasError(data) {
+		e.invalid = true
 		return
 	}
 	if feedback := reply.PromptFeedback; feedback != nil && feedback.BlockReason != nil {
@@ -274,12 +275,12 @@ func (e geminiProtocolEvidence) complete() bool {
 	return e.output && e.finished && !e.invalid
 }
 
-func confirmGeminiProtocol(info *relaycommon.RelayInfo, reply *dto.GeminiChatResponse) {
+func confirmGeminiProtocol(info *relaycommon.RelayInfo, reply *dto.GeminiChatResponse, body []byte) {
 	if info.CapabilityProtocol != "gemini" {
 		return
 	}
 	var evidence geminiProtocolEvidence
-	evidence.observe(reply)
+	evidence.observe(reply, body)
 	if !evidence.complete() {
 		info.CapabilityProtocol = ""
 	}
@@ -304,7 +305,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			return
 		}
 		if info.CapabilityProtocol == "gemini" {
-			evidence.observe(&geminiResponse)
+			evidence.observe(&geminiResponse, common.StringToByteSlice(data))
 		}
 
 		if len(geminiResponse.Candidates) == 0 && geminiResponse.PromptFeedback != nil && geminiResponse.PromptFeedback.BlockReason != nil {

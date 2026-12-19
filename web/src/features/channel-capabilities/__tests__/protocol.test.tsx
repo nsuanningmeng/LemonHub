@@ -125,7 +125,7 @@ test('unknown compatibility allows one explicit manual probe on the configured r
   await waitFor(() =>
     expect(api.post).toHaveBeenCalledWith(
       `${path}/4/probe`,
-      {},
+      { config_version: 3 },
       expect.anything()
     )
   )

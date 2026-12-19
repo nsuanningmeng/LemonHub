@@ -38,6 +38,7 @@ func TestCapabilitySampleWireAndSingleDispatch(t *testing.T) {
 		{"chat", constant.ChannelTypeOpenAI, "gpt-4o", "/v1/responses", "max_output_tokens", "instructions", `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"%s"}]}],"usage":{"input_tokens":497,"total_tokens":510}}`, true},
 		{"responses", constant.ChannelTypeOpenAI, "gpt-4o", "/v1/responses", "max_output_tokens", "instructions", `{"status":"completed","output":[{"type":"message","content":[{"type":"output_text","text":"%s"}]}],"usage":{"input_tokens":497,"total_tokens":510}}`, false},
 		{"claude", constant.ChannelTypeAnthropic, "claude-test", "/v1/messages", "max_tokens", "system", `{"stop_reason":"end_turn","content":[{"type":"text","text":"%s"}],"usage":{"input_tokens":97,"cache_creation_input_tokens":100,"cache_read_input_tokens":300,"output_tokens":13}}`, false},
+		{"claude", constant.ChannelTypeSiliconFlow, "claude-test", "/v1/chat/completions", "max_tokens", "messages.0.content", `{"choices":[{"message":{"content":"%s"},"finish_reason":"stop"}],"usage":{"prompt_tokens":497,"completion_tokens":13}}`, false},
 		{"gemini", constant.ChannelTypeGemini, "gemini-test", ":generateContent", "generationConfig.maxOutputTokens", "systemInstruction.parts.0.text", `{"candidates":[{"content":{"parts":[{"text":"%s"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":497,"candidatesTokenCount":13,"totalTokenCount":510}}`, false},
 	} {
 		t.Run(tt.protocol+tt.path, func(t *testing.T) {
@@ -80,6 +81,8 @@ func TestCapabilitySampleWireAndSingleDispatch(t *testing.T) {
 			wantProtocol := tt.protocol
 			if tt.upgrade {
 				wantProtocol = "responses"
+			} else if tt.channelType == constant.ChannelTypeSiliconFlow {
+				wantProtocol = "chat"
 			}
 			assert.Equal(t, wantProtocol, sample.Protocol)
 			assert.Equal(t, p.KeyFingerprint, sample.KeyFingerprint)
@@ -177,6 +180,7 @@ func TestCapabilityGeminiProbeLimitsAndUsage(t *testing.T) {
 				sample, err := prepareCapabilitySample(t.Context(), ch, p, target)
 				require.NoError(t, err)
 				assert.EqualValues(t, i, requests.Load())
+				assert.Equal(t, tt.endpoint, sample.UpstreamModel)
 				assert.Equal(t, target+target/4+tt.limit, sample.ReservedTokens)
 				assert.Equal(t, capabilitySampleResult{Status: "ok", InputTokens: target, Tokens: target + 36 + tt.thoughts, Instruction: true, Head: true, Middle: true, Tail: true}, sample.Run())
 			}
@@ -233,6 +237,29 @@ func TestCapabilitySampleBypassCannotEnableUnsafeDispatch(t *testing.T) {
 	p.Model, p.Protocol = "gemini-embedding-001", "gemini"
 	_, err := prepareCapabilitySample(t.Context(), ch, p, 512)
 	assert.Error(t, err, "a text-shaped request must never dispatch to embedContent")
+	ch.Type = constant.ChannelTypeSiliconFlow
+	ch.Setting = common.GetPointer(`{"pass_through_body_enabled":true}`)
+	p.Model = "text-model"
+	_, err = prepareCapabilitySample(t.Context(), ch, p, 512)
+	assert.Error(t, err, "a Gemini generationConfig cannot bound a Chat Completions dispatch")
+}
+
+func TestCapabilitySampleRejectsGeminiEndpointOverrides(t *testing.T) {
+	settings := model_setting.GetGeminiSettings()
+	versions := settings.VersionSettings
+	t.Cleanup(func() { settings.VersionSettings = versions })
+	settings.VersionSettings = map[string]string{"default": "v1beta/models/text:generateContent?maxOutputTokens=9999&path="}
+	ch := &model.Channel{Id: 1, Type: constant.ChannelTypeGemini, Status: common.ChannelStatusEnabled, Key: "test", BaseURL: common.GetPointer("http://127.0.0.1:1")}
+	p := model.ChannelCapability{ChannelID: 1, Protocol: "gemini", Model: "text-model"}
+	_, err := prepareCapabilitySample(t.Context(), ch, p, 512)
+	assert.Error(t, err, "a version setting cannot override the synthetic cap in the final URL")
+
+	settings.VersionSettings = map[string]string{"default": "v1beta"}
+	ch.Type = constant.ChannelTypeAdvancedCustom
+	ch.Setting = common.GetPointer(`{"pass_through_body_enabled":true}`)
+	ch.OtherSettings = `{"advanced_custom":{"advanced_routes":[{"incoming_path":"/v1beta/models/{model}:generateContent","upstream_path":"/v1beta/models/gemini-2.5-flash-image:generateContent"}]}}`
+	_, err = prepareCapabilitySample(t.Context(), ch, p, 512)
+	assert.Error(t, err, "a custom route to an image endpoint cannot be treated as a text model")
 }
 
 func TestCapabilitySampleReservesPromptAdditionsAndRejectsOversize(t *testing.T) {
@@ -356,6 +383,39 @@ func TestCapabilitySamplePassThroughAndContextError(t *testing.T) {
 	}
 }
 
+func TestCapabilitySampleIgnoresContradictoryTotals(t *testing.T) {
+	markers := capabilityMarkers{prefix: "SECRET", head: "HEAD", middle: "MIDDLE", tail: "TAIL"}
+	result := markers.evaluate("chat", []byte(`{"choices":[{"message":{"content":"SECRET HEAD MIDDLE TAIL"},"finish_reason":"stop"}],"usage":{"prompt_tokens":512,"total_tokens":300}}`))
+	assert.Equal(t, 512, result.InputTokens)
+	assert.Zero(t, result.Tokens, "a total below the input cannot release the unused probe reservation")
+}
+
+func TestCapabilitySampleRejectsImpossibleUsage(t *testing.T) {
+	markers := capabilityMarkers{prefix: "SECRET", head: "HEAD", middle: "MIDDLE", tail: "TAIL"}
+	for _, usage := range []string{
+		`{"input_tokens":512,"total_tokens":99000000}`,
+		`{"input_tokens":1500000,"cache_read_input_tokens":1500000,"output_tokens":24}`,
+		`{"input_tokens":18446744073709551615,"output_tokens":24}`,
+	} {
+		data := fmt.Sprintf(`{"content":[{"type":"text","text":"SECRET HEAD MIDDLE TAIL"}],"stop_reason":"end_turn","usage":%s}`, usage)
+		assert.Equal(t, capabilitySampleResult{Status: "error"}, markers.evaluate("claude", []byte(data)))
+	}
+}
+
+func TestCapabilitySamplePreservesThrottleWithBrokenResponseBody(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "100")
+		w.WriteHeader(http.StatusTooManyRequests)
+		_, _ = io.WriteString(w, "request throttled")
+	}))
+	defer server.Close()
+	ch := &model.Channel{Id: 1, Type: constant.ChannelTypeOpenAI, Status: common.ChannelStatusEnabled, Key: "test", BaseURL: &server.URL}
+	p := model.ChannelCapability{ChannelID: 1, Model: "gpt-4o", Protocol: "chat"}
+	sample, err := prepareCapabilitySample(t.Context(), ch, p, 512)
+	require.NoError(t, err)
+	assert.Equal(t, "rate_limited", sample.Run().Status)
+}
+
 func TestCapabilitySampleClassifiesProviderFailures(t *testing.T) {
 	for _, tt := range []struct {
 		name       string
@@ -381,6 +441,11 @@ func TestCapabilitySampleClassifiesProviderFailures(t *testing.T) {
 		{"timeout", 408, "Request Timeout", "timeout"},
 		{"gateway timeout", 504, "Gateway Timeout", "timeout"},
 		{"upstream", 503, `{"error":{"code":"unsupported_endpoint","message":"Unsupported endpoint"}}`, "upstream_error"},
+		{"throttle above context", 400, `{"error":{"code":"rate_limit_exceeded","message":"Input tokens exceed the current quota"}}`, "rate_limited"},
+		{"model access above context", 400, `{"error":{"code":"permission_denied","message":"Insufficient permission for maximum context length"}}`, "auth_error"},
+		{"unrelated metadata", 400, `{"error":{"message":"invalid parameter","details":{"example":"context_length_exceeded"}}}`, "error"},
+		{"structured overflow code", 400, `{"error":{"code":"context_length_exceeded","message":"Too long"}}`, "overflow"},
+		{"request parameter cap", 400, `{"error":{"type":"invalid_request_error","param":"max_output_tokens","message":"max_output_tokens exceeds the maximum context length"}}`, "error"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			var requests atomic.Int32

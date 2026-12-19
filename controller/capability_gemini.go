@@ -284,7 +284,7 @@ func (s *capabilityPolicies) registerGeminiObservations(ctx context.Context, pen
 	for _, obs := range pending {
 		p := obs.PendingGemini
 		registered := candidates[capabilityRoute{channel: p.ChannelID, model: p.Model, protocol: p.Protocol}]
-		if registered.ID != 0 {
+		if registered.ID != 0 && registered.RouteHash == p.RouteHash && obs.Version == registered.ConfigVersion {
 			obs.ProfileID, obs.PendingGemini = registered.ID, nil
 			batches[registered.ID] = append(batches[registered.ID], obs)
 		}

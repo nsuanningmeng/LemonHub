@@ -254,3 +254,36 @@ func TestToolCompatibilityLargeHistoryLookupCannotBlockCachedStrategies(t *testi
 		assert.NoError(t, err)
 	})
 }
+
+func TestColdToolProbeOutlivesForegroundWaitWithoutDuplicate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		key := toolCompatibilityKey(t)
+		ready := make(chan struct{})
+		var prepared atomic.Int32
+		prepare := func() func(context.Context) ToolStrategy {
+			prepared.Add(1)
+			return func(ctx context.Context) ToolStrategy {
+				select {
+				case <-ready:
+					return ToolNative
+				case <-ctx.Done():
+					return ToolUnknown
+				}
+			}
+		}
+		for range 2 {
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			strategy, err := ResolveBackgroundToolStrategy(ctx, key, prepare)
+			cancel()
+			require.NoError(t, err)
+			assert.Equal(t, ToolUnknown, strategy)
+		}
+		close(ready)
+		synctest.Wait()
+		assert.EqualValues(t, 1, prepared.Load())
+		got, hit, err := CachedToolStrategy(t.Context(), key, 1024, nil)
+		require.NoError(t, err)
+		require.True(t, hit)
+		assert.Equal(t, ToolNative, got)
+	})
+}

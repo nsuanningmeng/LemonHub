@@ -138,7 +138,8 @@ export function ChannelCapabilities() {
     gcTime: 0,
     retry: false,
   })
-  const data = query.data
+  // A refetch can fail after access is revoked. React Query retains the old data.
+  const data = query.isSuccess ? query.data : undefined
   const current =
     panel && 'id' in panel
       ? data?.profiles.find((p) => p.id === panel.id)

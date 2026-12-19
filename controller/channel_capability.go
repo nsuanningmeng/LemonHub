@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"io"
 	"net/http"
 	"slices"
 	"strconv"
@@ -428,7 +429,25 @@ func ProbeChannelCapability(c *gin.Context) {
 		capabilityError(c, errCapabilityInvalid)
 		return
 	}
-	probe, err := capabilityRuntime.probes.Load().schedule(capabilityProbeJob{id: id, reason: "manual"})
+	var options struct {
+		ConfigVersion *int64 `json:"config_version"`
+	}
+	if c.Request.Body != nil && c.Request.Body != http.NoBody {
+		err = common.DecodeJson(http.MaxBytesReader(c.Writer, c.Request.Body, 4096), &options)
+		if err != nil && !errors.Is(err, io.EOF) {
+			capabilityError(c, errCapabilityInvalid)
+			return
+		}
+	}
+	job := capabilityProbeJob{id: id, reason: "manual"}
+	if options.ConfigVersion != nil {
+		if *options.ConfigVersion <= 0 {
+			capabilityError(c, errCapabilityInvalid)
+			return
+		}
+		job.version = *options.ConfigVersion
+	}
+	probe, err := capabilityRuntime.probes.Load().schedule(job)
 	if err != nil {
 		capabilityError(c, err)
 		return

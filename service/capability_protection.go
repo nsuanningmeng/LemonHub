@@ -100,19 +100,28 @@ func ProtectCapabilityRequest(request dto.Request, profile model.ChannelCapabili
 		upstream = profile.Model
 	}
 	limit := CapabilityInputLimit(request, profile)
-	// Avoid counting or copying a request already known to exceed the limit.
+	// Responses may depend on item references in the input array. Check them
+	// before authorizing a move, even when the request is known to overflow.
+	_, responses := request.(*dto.OpenAIResponsesRequest)
 	if enforce && (limit == 0 || estimatedTokens > limit) {
 		if profile.Strategy == "reroute" {
-			return request, "reroute"
-		}
-		if limit == 0 || profile.Strategy != "trim" || settings.PassThroughBodyEnabled {
+			if !responses {
+				return request, "reroute"
+			}
+		} else if limit == 0 || profile.Strategy != "trim" || settings.PassThroughBodyEnabled {
 			return request, "reject"
 		}
 	}
-	tokens, channelPrompt, inspected := capabilityPromptTokens(request, estimatedTokens, upstream, settings)
+	if !reinforce {
+		reminder = ""
+	}
+	tokens, canReinforce, inspected := capabilityPromptTokens(request, estimatedTokens, upstream, settings, reminder)
 	action := ""
-	if enforce && tokens > limit {
+	if enforce && (tokens > limit || limit == 0) {
 		if profile.Strategy == "reroute" {
+			if responses && !inspected {
+				return request, "reject"
+			}
 			return request, "reroute"
 		}
 		if profile.Strategy != "trim" || settings.PassThroughBodyEnabled || !inspected {
@@ -122,7 +131,7 @@ func ProtectCapabilityRequest(request dto.Request, profile model.ChannelCapabili
 		if trimmed == nil {
 			return request, "reject"
 		}
-		tokens, channelPrompt, inspected = capabilityPromptTokens(trimmed, 0, upstream, settings)
+		tokens, canReinforce, inspected = capabilityPromptTokens(trimmed, 0, upstream, settings, reminder)
 		if !inspected || tokens > limit {
 			return request, "reject"
 		}
@@ -131,7 +140,7 @@ func ProtectCapabilityRequest(request dto.Request, profile model.ChannelCapabili
 	}
 
 	// Never trim additional turns or reject a request just to fit a reminder.
-	if !reinforce || !inspected || tokens < profile.ReinforceAt || len(channelPrompt) > maxCapabilitySystemBytes || strings.Contains(channelPrompt, reminder) ||
+	if !canReinforce || !inspected || tokens < profile.ReinforceAt ||
 		(bounded && limit-tokens < max(EstimateTokenByModel(upstream, reminder), (len(reminder)+5)/6)+6) {
 		return request, action
 	}
@@ -236,21 +245,22 @@ func (m *capabilityMeter) structured(v any, depth int) int {
 // EstimateCapabilityInput recomputes input from the protected request after a
 // history trim. This text-only estimate deliberately does not load remote media.
 func EstimateCapabilityInput(request dto.Request, upstream string, settings dto.ChannelSettings) int {
-	tokens, _, _ := capabilityPromptTokens(request, 0, upstream, settings)
+	tokens, _, _ := capabilityPromptTokens(request, 0, upstream, settings, "")
 	return tokens
 }
 
 // Reuse the existing media-aware estimate. Supplement it only with fields
 // missing in the provider's token metadata. When the scan is incomplete skip
 // optional edits, while still enforcing known limits on the initial estimate.
-func capabilityPromptTokens(request dto.Request, estimated int, upstream string, settings dto.ChannelSettings) (int, string, bool) {
+func capabilityPromptTokens(request dto.Request, estimated int, upstream string, settings dto.ChannelSettings, reminder string) (tokens int, canReinforce, inspected bool) {
 	m := capabilityMeter{model: upstream}
+	canReinforce = reminder != ""
 	alreadyHasSystem := false
 	base, extra, plainBytes := 0, 0, 0
 	switch r := request.(type) {
 	case *dto.GeneralOpenAIRequest:
 		if r == nil || len(r.Messages) > maxCapabilityMessages || len(r.Tools) > maxCapabilityMessages {
-			return estimated, "", false
+			return estimated, false, false
 		}
 		role := (&dto.GeneralOpenAIRequest{Model: upstream}).GetSystemRoleName()
 		for idx, msg := range r.Messages {
@@ -283,7 +293,7 @@ func capabilityPromptTokens(request dto.Request, estimated int, upstream string,
 		}
 	case *dto.ClaudeRequest:
 		if r == nil || len(r.Messages) > maxCapabilityMessages {
-			return estimated, "", false
+			return estimated, false, false
 		}
 		alreadyHasSystem = r.System != nil
 		plainBytes += len(r.GetStringSystem())
@@ -301,11 +311,11 @@ func capabilityPromptTokens(request dto.Request, estimated int, upstream string,
 		extra += m.raw(r.OutputFormat) + m.raw(r.OutputConfig)
 	case *dto.GeminiChatRequest:
 		if r == nil || len(r.Contents) > maxCapabilityMessages || len(r.Requests) > 0 {
-			return estimated, "", false
+			return estimated, false, false
 		}
 		if r.SystemInstructions != nil {
 			if len(r.SystemInstructions.Parts) > maxCapabilityMessages {
-				return estimated, "", false
+				return estimated, false, false
 			}
 			alreadyHasSystem = len(r.SystemInstructions.Parts) > 0
 			for _, part := range r.SystemInstructions.Parts {
@@ -316,7 +326,7 @@ func capabilityPromptTokens(request dto.Request, estimated int, upstream string,
 		for _, content := range r.Contents {
 			m.nodes += len(content.Parts)
 			if m.nodes > maxCapabilityMessages {
-				return estimated, "", false
+				return estimated, false, false
 			}
 			for _, part := range content.Parts {
 				plainBytes += len(part.Text)
@@ -333,27 +343,34 @@ func capabilityPromptTokens(request dto.Request, estimated int, upstream string,
 		}
 	case *dto.OpenAIResponsesRequest:
 		if r == nil || len(r.Input) > maxCapabilityInputBytes || len(r.Instructions) > maxCapabilitySystemBytes {
-			return estimated, "", false
+			return estimated, false, false
 		}
 		alreadyHasSystem = len(r.Instructions) > 0
 		if estimated <= 0 {
 			base += m.raw(r.Instructions) + m.raw(r.Tools) + m.raw(r.Text) + m.raw(r.ToolChoice) + m.raw(r.Prompt) + m.raw(r.Metadata)
 		}
+		var privileged strings.Builder
 		gjson.ParseBytes(r.Input).ForEach(func(_, item gjson.Result) bool {
 			m.nodes++
-			if m.nodes > maxCapabilityMessages {
+			kind := item.Get("type").Str
+			if m.nodes > maxCapabilityMessages || kind == "item_reference" {
 				m.incomplete = true
 				return false
 			}
-			if item.Get("type").String() == "function_call" {
+			if kind == "function_call" {
 				extra += m.text(item.Raw)
 				return true
 			}
 			content := item
 			if item.IsObject() {
 				content = item.Get("content")
-				if item.Get("type").String() == "function_call_output" {
+				if kind == "function_call_output" {
 					content = item.Get("output")
+				}
+				if canReinforce {
+					if role := item.Get("role").Str; role == "system" || role == "developer" {
+						canReinforce = appendCapabilityInstruction(&privileged, content)
+					}
 				}
 			}
 			if content.Type == gjson.String {
@@ -374,19 +391,23 @@ func capabilityPromptTokens(request dto.Request, estimated int, upstream string,
 			}
 			return !m.incomplete
 		})
+		if canReinforce && privileged.Len() > 0 {
+			text := privileged.String()
+			canReinforce = !strings.Contains(text, reminder) && !strings.Contains(strings.ReplaceAll(text, "\n", ""), reminder)
+		}
 	default:
-		return estimated, "", false
+		return estimated, false, false
 	}
-	tokens := max(base, estimated, (plainBytes+5)/6)
-	channelPrompt := ""
+	tokens = max(base, estimated, (plainBytes+5)/6)
 	if settings.SystemPrompt != "" && !settings.PassThroughBodyEnabled && (!alreadyHasSystem || settings.SystemPromptOverride) {
-		channelPrompt = settings.SystemPrompt
+		channelPrompt := settings.SystemPrompt
 		extra += m.text(channelPrompt) + 4
+		canReinforce = canReinforce && len(channelPrompt) <= maxCapabilitySystemBytes && !strings.Contains(channelPrompt, reminder)
 	}
 	if extra > math.MaxInt-tokens {
-		return math.MaxInt, "", false
+		return math.MaxInt, false, false
 	}
-	return tokens + extra, channelPrompt, !m.incomplete
+	return tokens + extra, canReinforce, !m.incomplete
 }
 
 func (m *capabilityMeter) content(value any) int {

@@ -101,7 +101,9 @@ func OaiChatToResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	}
 
 	tools.countEmulatedCalls(info)
-	if protocol != "" && chatResp.Error == nil && validCapabilityResponsesReply(responsesResp, false) {
+	// Conversion normalizes the role and unknown finish reasons. Verify the
+	// original choice as well as the delivered answer.
+	if protocol != "" && validCapabilityChatChoice(&chatResp) && validCapabilityResponsesReply(responsesResp, false) {
 		info.CapabilityProtocol = protocol
 	}
 	service.IOCopyBytesGracefully(c, resp, responseBody)

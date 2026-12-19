@@ -273,11 +273,27 @@ func TestCapabilityProtectionDeduplicatesSplitInstructions(t *testing.T) {
 		&dto.GeneralOpenAIRequest{Messages: []dto.Message{{Role: "system", Content: blocks}, {Role: "user", Content: "question"}}},
 		&dto.ClaudeRequest{System: blocks},
 		&dto.GeminiChatRequest{SystemInstructions: &dto.GeminiChatContent{Parts: []dto.GeminiPart{{Text: "keep-"}, {Text: "private"}}}},
+		&dto.OpenAIResponsesRequest{Input: []byte(`[{"role":"developer","content":[{"type":"input_text","text":"keep-"},{"type":"input_text","text":"private"}]},{"role":"user","content":"continue"}]`)},
+		&dto.OpenAIResponsesRequest{Input: []byte(`[{"role":"system","content":"keep-private"},{"role":"user","content":"continue"}]`)},
 	} {
 		got, action := ProtectCapabilityRequest(request, profile, 100, dto.ChannelSettings{})
 		assert.Empty(t, action)
 		assert.Same(t, request, got)
 	}
+}
+
+func TestCapabilityProtectionResponsesItemReference(t *testing.T) {
+	req := &dto.OpenAIResponsesRequest{Input: []byte(`[{"type":"item_reference","id":"msg_stored"},{"role":"user","content":"continue"}]`)}
+	profile := model.ChannelCapability{Strategy: "reroute", ContextLimit: 512, ReinforceAt: 32, Reminder: "guard"}
+	got, action := ProtectCapabilityRequest(req, profile, 100, dto.ChannelSettings{})
+	assert.Empty(t, action, "unseen server-side instructions cannot be reinforced safely")
+	assert.Same(t, req, got)
+	got, action = ProtectCapabilityRequest(req, profile, 600, dto.ChannelSettings{})
+	assert.Equal(t, "reject", action, "an external item cannot be moved to another backend")
+	assert.Same(t, req, got)
+	req.Input = []byte(`[{"role":"user","content":"Tell me about item_reference and guard."}]`)
+	_, action = ProtectCapabilityRequest(req, profile, 100, dto.ChannelSettings{})
+	assert.Equal(t, "reinforce", action, "user content cannot impersonate a system reminder or an external item")
 }
 
 func TestCapabilityProtectionTrimPreservesResponsesMessageBody(t *testing.T) {

@@ -186,7 +186,7 @@ func observeCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, p *mo
 		obs.PendingGemini = p
 	}
 	if apiErr != nil {
-		if !service.IsCapabilityOverflow(apiErr.StatusCode, string(apiErr.GetErrorCode())) && !service.IsCapabilityOverflow(apiErr.StatusCode, apiErr.Error()) {
+		if !service.IsCapabilityRelayOverflow(apiErr) {
 			return
 		}
 		obs.Overflow = true

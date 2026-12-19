@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -418,6 +419,11 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	applyHeaderOverrideToRequest(req, headerOverride)
 	if adaptTools {
 		resp, err := doToolRequest(a, c, info, req)
+		// A synthetic challenge or a tool call reconstructed from plain text
+		// cannot establish native support, even when the client sees success.
+		if info.CapabilityProtocol != "" && (info.ToolCheckUsed || info.ToolCompatibility != nil && !info.ToolCompatibility.NativeOnly) {
+			info.CapabilityProtocol = ""
+		}
 		if err == nil && info.NativeToolFormat != "" && info.ToolCompatibility != nil && resp.StatusCode == http.StatusOK {
 			toolcompat.LimitResponse(resp, info.IsStream || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream"))
 		}
@@ -559,7 +565,57 @@ func keepUpstreamRedirectResponse(_ *http.Request, _ []*http.Request) error {
 	return http.ErrUseLastResponse
 }
 
+// A later capability probe uses the static channel configuration. Never
+// attribute a client-specific credential, deployment or context extension to it.
+func dynamicCapabilityRoute(c *gin.Context, req *http.Request, info *common.RelayInfo) bool {
+	for name, value := range info.HeadersOverride {
+		template, _ := value.(string)
+		if isHeaderPassthroughRuleKey(name) || strings.HasPrefix(strings.TrimSpace(template), clientHeaderPlaceholderPrefix) {
+			return true
+		}
+	}
+	if info.UseRuntimeHeadersOverride {
+		static := common.GetEffectiveHeaderOverride(&common.RelayInfo{ChannelMeta: info.ChannelMeta})
+		if !maps.Equal(static, common.GetEffectiveHeaderOverride(info)) {
+			return true
+		}
+	}
+	if c == nil || c.Request == nil {
+		return false
+	}
+	if req.Header.Get("Anthropic-Beta") != "" && c.Request.Header.Get("Anthropic-Beta") != "" {
+		return true
+	}
+	if v := req.Header.Get("Anthropic-Version"); v != "" && v != "2023-06-01" && v == c.Request.Header.Get("Anthropic-Version") {
+		return true
+	}
+	// Gemini's normal SSE endpoint adds alt=sse and drops client query keys.
+	if c.Request.URL == nil || c.Request.URL.RawQuery == "" || req.URL == nil || req.URL.RawQuery == "" || req.URL.RawQuery == "alt=sse" {
+		return false
+	}
+	if len(c.Request.URL.RawQuery) > 8<<10 || len(req.URL.RawQuery) > 8<<10 {
+		return true
+	}
+	client := c.Request.URL.Query()
+	for name := range req.URL.Query() {
+		if client.Has(name) {
+			switch strings.ToLower(name) {
+			case "api-version", "api_key", "api-key", "apikey", "key", "access_token", "token", "authorization":
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http.Response, error) {
+	if info.CapabilityTracking && !info.IsChannelTest && dynamicCapabilityRoute(c, req, info) {
+		info.CapabilityTracking = false
+		info.CapabilityInput = nil
+		if info.CapabilityWire != nil {
+			info.CapabilityWire(nil)
+		}
+	}
 	if err := req.Context().Err(); err != nil {
 		if req.Body != nil {
 			_ = req.Body.Close()

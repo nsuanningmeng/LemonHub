@@ -213,10 +213,8 @@ func capabilityTextOnly(value any) bool {
 	return true
 }
 
-// A protocol rejection can authorize a future, separately funded probe. Only
-// a structured provider error about this endpoint is strong enough. In
-// particular, 404s are also used for unknown models and inaccessible accounts.
-func capabilityProbeHTTPFailure(path string, status int, data []byte) string {
+// Only successful replies and ambiguous client errors require their body.
+func capabilityProbeHTTPStatus(status int) string {
 	switch status {
 	case http.StatusUnauthorized, http.StatusForbidden:
 		return "auth_error"
@@ -224,26 +222,26 @@ func capabilityProbeHTTPFailure(path string, status int, data []byte) string {
 		return "rate_limited"
 	case http.StatusRequestTimeout, http.StatusGatewayTimeout:
 		return "timeout"
-	case http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
-		// Check the provider's error below.
+	case http.StatusOK, http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusUnprocessableEntity, http.StatusRequestEntityTooLarge:
+		return ""
 	default:
 		if status >= 500 && status < 600 {
 			return "upstream_error"
 		}
 		return "error"
 	}
-	if service.IsCapabilityOverflow(status, string(data)) {
-		return "overflow"
-	}
-	if status == http.StatusRequestEntityTooLarge || len(data) > 8192 || !gjson.ValidBytes(data) {
-		return "error"
-	}
-	detail := gjson.ParseBytes(data)
-	if nested := detail.Get("error"); nested.Exists() {
-		detail = nested
-	}
-	if !detail.IsObject() {
-		return "error"
+}
+
+// A protocol rejection can authorize a future, separately funded probe. Only
+// a structured provider error about this endpoint is strong enough. In
+// particular, 404s are also used for unknown models and inaccessible accounts.
+func capabilityProbeHTTPFailure(path string, status int, data []byte) string {
+	var detail gjson.Result
+	if len(data) <= 8192 && gjson.ValidBytes(data) {
+		detail = gjson.ParseBytes(data)
+		if nested := detail.Get("error"); nested.Exists() {
+			detail = nested
+		}
 	}
 	explicit, invalidRequest, other := false, false, false
 	for _, field := range []string{"code", "type", "status"} {
@@ -269,7 +267,12 @@ func capabilityProbeHTTPFailure(path string, status int, data []byte) string {
 	if status == http.StatusNotFound && strings.HasPrefix(message, "models/") && strings.Contains(message, " is not found for api version ") {
 		return "model_unavailable"
 	}
-	if other || !explicit && !invalidRequest || detail.Get("param").String() != "" || path == "" {
+	// Structured quota and permission failures take priority over any
+	// incidental mention of a context limit in the provider's description.
+	if !explicit && service.IsCapabilityOverflow(status, string(data)) {
+		return "overflow"
+	}
+	if status == http.StatusRequestEntityTooLarge || other || !explicit && !invalidRequest || detail.Get("param").String() != "" || path == "" {
 		return "error"
 	}
 	path = strings.ToLower(path)
@@ -308,7 +311,11 @@ func (m capabilityMarkers) evaluate(protocol string, data []byte) capabilitySamp
 	if !ok || len(decoded.Tools) != 0 {
 		return result
 	}
-	result.InputTokens, result.Tokens = capabilityReportedUsage(gjson.ParseBytes(data))
+	input, total, valid := capabilityReportedUsage(gjson.ParseBytes(data))
+	if !valid {
+		return result
+	}
+	result.InputTokens, result.Tokens = input, total
 	answer := strings.TrimSpace(decoded.Text)
 	result.Status = "ok"
 	result.Instruction = strings.HasPrefix(answer, m.prefix)
@@ -320,17 +327,24 @@ func (m capabilityMarkers) evaluate(protocol string, data []byte) capabilitySamp
 
 // A missing usage is unknown. The scheduler keeps the full reservation in
 // that case. OpenAI counts cached input inclusively, native Claude does not.
-func capabilityReportedUsage(response gjson.Result) (int, int) {
+func capabilityReportedUsage(response gjson.Result) (int, int, bool) {
 	usage := response.Get("usage")
 	if metadata := response.Get("usageMetadata"); metadata.Exists() {
 		usage = metadata
 	}
-	// Cap malformed provider counters before adding them. A probe has a
-	// bounded input and output, so such counts cannot be actual usage.
+	// The entire synthetic request fits in 2 MiB with room for the short
+	// reply. An impossible counter must neither exhaust the daily budget
+	// nor authorize a second request. Bound individual and combined counts.
+	const maxUsage = 2 << 20
+	valid := true
 	count := func(path string) int {
 		v := usage.Get(path)
+		if v.Type != gjson.Number {
+			return 0
+		}
 		n, err := strconv.Atoi(v.Raw)
-		if err != nil || n < 0 || n > 100_000_000 {
+		if err != nil || n < 0 || n > maxUsage {
+			valid = false
 			return 0
 		}
 		return n
@@ -344,6 +358,10 @@ func capabilityReportedUsage(response gjson.Result) (int, int) {
 	output := max(count("completion_tokens"), count("output_tokens"), count("candidatesTokenCount")+count("thoughtsTokenCount"))
 	if input > 0 && output > 0 {
 		total = max(total, input+output)
+	} else if total <= max(input, output) {
+		// A completed marker reply contains both an input and an output.
+		// A conflicting total cannot be used to refund the reservation.
+		total = 0
 	}
-	return input, total
+	return input, total, valid && input <= maxUsage && output <= maxUsage && total <= maxUsage
 }

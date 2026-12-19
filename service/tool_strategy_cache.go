@@ -332,3 +332,82 @@ func refreshToolStrategy(entry model.ToolCompatibility, prepare func() func(cont
 		}
 	}()
 }
+
+// ResolveBackgroundToolStrategy shares the normal per-key lease and concurrency
+// limits. Only the caller's wait is canceled on timeout. The detector must be
+// detached synchronously, before the relay can reuse its request or adaptor.
+func ResolveBackgroundToolStrategy(ctx context.Context, key string, prepare func() func(context.Context) ToolStrategy) (ToolStrategy, error) {
+	if ctx.Err() != nil {
+		return ToolUnknown, nil
+	}
+	g := &toolProbes
+	g.mu.Lock()
+	call := g.pending[key]
+	if call == nil {
+		if len(g.pending) >= g.maxPending {
+			g.mu.Unlock()
+			return ToolUnknown, ErrToolProbeBusy
+		}
+		release := tryToolRefreshSlots(time.Now())
+		if release == nil {
+			g.mu.Unlock()
+			return ToolUnknown, ErrToolProbeBusy
+		}
+		call = &toolProbeCall{done: make(chan struct{}), strategy: ToolUnknown}
+		g.pending[key] = call
+		g.mu.Unlock()
+		startDetachedToolProbe(key, call, prepare, release)
+	} else {
+		perKey := min(g.maxPerKey, max(16, g.maxWaiters/len(g.pending)))
+		if call.waiters >= perKey || g.waiters >= g.maxWaiters {
+			g.mu.Unlock()
+			return ToolUnknown, ErrToolProbeBusy
+		}
+		call.waiters++
+		g.waiters++
+		g.mu.Unlock()
+		defer func() {
+			g.mu.Lock()
+			call.waiters--
+			g.waiters--
+			g.mu.Unlock()
+		}()
+	}
+	select {
+	case <-ctx.Done():
+		return ToolUnknown, nil
+	case <-call.done:
+		return call.strategy, call.err
+	}
+}
+
+func startDetachedToolProbe(key string, call *toolProbeCall, prepare func() func(context.Context) ToolStrategy, release func()) {
+	finish := func() {
+		toolProbes.mu.Lock()
+		delete(toolProbes.pending, key)
+		close(call.done)
+		toolProbes.mu.Unlock()
+		release()
+	}
+	defer func() {
+		if recover() != nil {
+			finish()
+		}
+	}()
+	detect := prepare()
+	if detect == nil {
+		finish()
+		return
+	}
+	go func() {
+		defer finish()
+		defer func() {
+			if recover() != nil {
+				common.SysError("background tool probe failed")
+			}
+		}()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		call.strategy, call.err = resolveLeasedToolProbe(ctx, key, detect)
+	}()
+}

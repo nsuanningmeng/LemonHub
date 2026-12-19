@@ -24,7 +24,7 @@ import { toast } from 'sonner'
 import type { Channel } from '@/features/channels/types'
 import { api } from '@/lib/api'
 
-import type { Capabilities, ProfileForm, Settings } from './types'
+import type { Capabilities, Profile, ProfileForm, Settings } from './types'
 
 const path = '/api/channel/capabilities'
 export const capabilityKey = ['channel-capabilities'] as const
@@ -120,8 +120,11 @@ export async function deleteProfile(id: number) {
   unwrap((await api.delete<Envelope>(`${path}/${id}`, config)).data)
 }
 
-export async function runProbe(id: number) {
-  unwrap((await api.post<Envelope>(`${path}/${id}/probe`, {}, config)).data)
+export async function runProbe(probe: Pick<Profile, 'id' | 'config_version'>) {
+  const body = { config_version: probe.config_version }
+  unwrap(
+    (await api.post<Envelope>(`${path}/${probe.id}/probe`, body, config)).data
+  )
 }
 
 export function useCapabilityAction<T>(
