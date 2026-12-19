@@ -38,8 +38,11 @@ declare global {
   }
 }
 
+export type GeetestProduct = 'float' | 'popup'
+
 interface GeetestProps extends CaptchaChannelProps {
   captchaId: string
+  product?: GeetestProduct
 }
 
 // GeeTest v4 widget languages use ISO 639-2 style codes.
@@ -55,6 +58,7 @@ function geetestLanguage(): string {
 
 export function Geetest({
   captchaId,
+  product = 'float',
   onVerify,
   onExpire,
   className,
@@ -75,7 +79,7 @@ export function Geetest({
       window.initGeetest4(
         {
           captchaId,
-          product: 'float',
+          product,
           language: geetestLanguage(),
         },
         (captcha) => {
@@ -98,17 +102,15 @@ export function Geetest({
       render()
     } else {
       const scriptId = 'geetest-gt4'
-      const existing = document.querySelector(
-        `#${scriptId}`
-      ) as HTMLScriptElement | null
+      const existing = document.querySelector<HTMLScriptElement>(`#${scriptId}`)
       if (existing) {
-        existing.addEventListener('load', render)
+        existing.addEventListener('load', render, { once: true })
       } else {
         const s = document.createElement('script')
         s.id = scriptId
         s.src = 'https://static.geetest.com/v4/gt4.js'
         s.async = true
-        s.onload = () => render()
+        s.addEventListener('load', render, { once: true })
         document.head.appendChild(s)
       }
     }
@@ -116,7 +118,7 @@ export function Geetest({
       cancelled = true
       instance?.destroy?.()
     }
-  }, [captchaId, domId])
+  }, [captchaId, domId, product])
 
   return <div id={domId} className={className} />
 }

@@ -24,9 +24,9 @@ import {
   RouterProvider,
   type RouteComponent,
 } from '@tanstack/react-router'
-import { cleanup, render, screen } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, expect, test } from 'vitest'
+import { afterEach, beforeEach, expect, test, vi } from 'vitest'
 
 import { DEFAULT_DOCS_URL } from '@/lib/constants'
 import { useSystemConfigStore } from '@/stores/system-config-store'
@@ -87,6 +87,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  vi.unstubAllGlobals()
   queryClient.clear()
   useSystemConfigStore.setState(originalConfig, true)
   localStorage.clear()
@@ -224,6 +225,60 @@ test('when password and external sign in coexist, consent gates external provide
   await user.tab()
   expect(screen.getByRole('link', { name: 'User Agreement' })).toHaveFocus()
 })
+
+const captchaForms = [
+  ['sign-in', PasswordFormFixture],
+  ['sign-up', SignUp],
+  ['password recovery', ForgotPasswordFixture],
+] as const
+
+test.each(captchaForms)(
+  'GeeTest on %s opens in a popup without a scrolling trigger row',
+  async (_, Form) => {
+    const initGeetest4 = vi.fn()
+    vi.stubGlobal('initGeetest4', initGeetest4)
+    queryClient.setQueryData(['status'], {
+      turnstile_check: true,
+      captcha_provider: 'geetest',
+      geetest_captcha_id: 'auth-captcha',
+    })
+
+    const { container } = renderAuthLayout(Form)
+
+    await waitFor(() =>
+      expect(initGeetest4).toHaveBeenCalledWith(
+        expect.objectContaining({ product: 'popup' }),
+        expect.any(Function)
+      )
+    )
+    const trigger = container.querySelector('[id^="geetest-"]')
+    expect(trigger).toBeInTheDocument()
+    expect(trigger?.closest('.overflow-x-auto')).toBeNull()
+  }
+)
+
+test.each(captchaForms)(
+  'Turnstile on %s remains horizontally scrollable on narrow screens',
+  async (_, Form) => {
+    vi.stubGlobal('turnstile', {
+      render: (container: HTMLElement) => {
+        const frame = document.createElement('iframe')
+        frame.title = 'Turnstile'
+        container.append(frame)
+      },
+    })
+    queryClient.setQueryData(['status'], {
+      turnstile_check: true,
+      captcha_provider: 'turnstile',
+      turnstile_site_key: 'auth-site-key',
+    })
+
+    renderAuthLayout(Form)
+
+    const frame = await screen.findByTitle('Turnstile')
+    expect(frame.closest('.overflow-x-auto')).toHaveClass('min-w-0')
+  }
+)
 
 test('password recovery links can wrap beneath translated password labels without overlap', async () => {
   renderAuthLayout(PasswordFormFixture)

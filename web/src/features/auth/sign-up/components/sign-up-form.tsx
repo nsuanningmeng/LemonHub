@@ -78,8 +78,13 @@ export function SignUpForm({
   const legalConsentErrorMessage = t('Please agree to the legal terms first')
 
   const { status } = useStatus()
-  const { isCaptchaEnabled, captchaToken, setCaptchaToken, validateCaptcha } =
-    useCaptcha()
+  const {
+    isCaptchaEnabled,
+    captchaProvider,
+    captchaToken,
+    setCaptchaToken,
+    validateCaptcha,
+  } = useCaptcha()
   const { redirectToLogin, handleLoginSuccess } = useAuthRedirect()
   // Captcha tokens are single-use: the backend verifies one per guarded
   // request, so any consumed token must force a fresh challenge.
@@ -409,9 +414,15 @@ export function SignUpForm({
 
             {/* Human verification */}
             {isCaptchaEnabled && (
-              <div className='min-w-0 overflow-x-auto'>
+              <div
+                className={cn(
+                  'min-w-0',
+                  captchaProvider !== 'geetest' && 'overflow-x-auto'
+                )}
+              >
                 <CaptchaWidget
                   key={turnstileWidgetKey}
+                  geetestProduct='popup'
                   onVerify={setCaptchaToken}
                   onExpire={() => setCaptchaToken('')}
                 />
