@@ -100,6 +100,7 @@ function ToolRecords(props: { channelId: number }) {
     timeout: t('Probe timed out'),
   }
   const rows = strategies ?? []
+  const now = Date.now() / 1000
   const current = rows.find((row) => row.cache_key === target?.cache_key)
   const changed =
     target &&
@@ -118,7 +119,13 @@ function ToolRecords(props: { channelId: number }) {
       {rows.length === 0 && <p>{t('No tool strategies recorded')}</p>}
       <ul className='max-h-72 divide-y overflow-y-auto overscroll-contain'>
         {rows.map((row) => {
-          const expired = !row.locked && row.expires_at <= Date.now() / 1000
+          const expired = !row.locked && row.expires_at <= now
+          const active = enabled && !passthrough && !expired
+          const trial =
+            active &&
+            !row.locked &&
+            (row.forced_trial_until ?? 0) > now &&
+            row.forced_trial_strategy
           const label =
             row.strategy && row.strategy !== 'unknown'
               ? actions[row.strategy]
@@ -132,10 +139,21 @@ function ToolRecords(props: { channelId: number }) {
                 {row.locked ? t('Locked') : t('Auto')}
                 {expired && <> · {t('Expired')}</>}
                 {' · '}
-                {enabled && !passthrough && label && !expired
+                {active && (label || trial)
                   ? t('Eligible on matching requests')
                   : t('Inactive')}
               </p>
+              {trial && (
+                <p>
+                  {t(
+                    'Required calls without strict mode use {{strategy}} until {{time}}.',
+                    {
+                      strategy: actions[trial],
+                      time: formatTimestampToDate(row.forced_trial_until),
+                    }
+                  )}
+                </p>
+              )}
               {!!row.degraded_at && (
                 <p>
                   {t('Degraded')} · {formatTimestampToDate(row.degraded_at)} /{' '}

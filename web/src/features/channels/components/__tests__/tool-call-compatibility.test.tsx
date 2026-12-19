@@ -80,7 +80,7 @@ test('new channels follow the provider default until the user changes adaptive t
   await user.click(screen.getByRole('option', { name: /Gemini$/ }))
   expect(toggle).toBeChecked()
   expect(toggle).toHaveAccessibleDescription(
-    /500 ms.*text repair.*prompt simulation/i
+    /500 ms.*temporary text repair.*prompt simulation.*without strict mode/i
   )
   expect(toggle).not.toHaveAccessibleDescription(/8-second timeout/)
   await user.click(toggle)

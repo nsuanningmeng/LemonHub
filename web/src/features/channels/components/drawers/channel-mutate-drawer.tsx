@@ -4581,7 +4581,7 @@ export function ChannelMutateDrawer({
                                           'Enabled by default on Gemini channels. Supports custom functions in OpenAI Chat Completions and Responses, Claude Messages, and Gemini generateContent. Excludes hosted tools and global or channel body passthrough. When needed, LemonHub checks tool support during at most one eligible test per channel per hour.'
                                         )}{' '}
                                         {t(
-                                          'Tool requests wait up to 500 ms for initial validation. Repeated failures can trigger text repair or prompt simulation. Checks may incur upstream charges.'
+                                          'Tool requests wait up to 500 ms for initial validation. A failed required call can trigger temporary text repair or prompt simulation for later required calls without strict mode. Checks may incur upstream charges.'
                                         )}
                                       </FormDescription>
                                     </FieldContent>

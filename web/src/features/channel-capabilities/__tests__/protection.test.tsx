@@ -20,6 +20,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatTimestampToDate } from '@/lib/format'
 
 import {
   data,
@@ -30,6 +31,55 @@ import {
 } from './management-fixture'
 
 setupCapabilityPage()
+
+test('temporary protection identifies affected users separately from the verified window and expires', async () => {
+  const until = 4000000000
+  Object.assign(data.profiles[0], {
+    strategy: 'auto',
+    effective_tokens: 0,
+    recall_guard_tokens: 8192,
+    recall_guard_until: until,
+    protection_action: 'reject',
+    protection_reason: 'prefix_loss',
+    behavior: {
+      state: 'insufficient',
+      samples: 3,
+      failures: 2,
+      skipped: 0,
+      duplicates: 0,
+      last_observed_at: 1770000000,
+      baseline_samples: 0,
+      long_samples: 0,
+      reasons: { prefix_loss: 2 },
+      bands: [{ min_tokens: 8192, samples: 3, failures: 2 }],
+    },
+  })
+  data.profiles.push(
+    { ...data.profiles[0], id: 5, model: 'expired', recall_guard_until: 1 },
+    { ...profile, id: 6, model: 'legacy' }
+  )
+  const user = await openPage()
+  await user.selectOptions(
+    screen.getByRole('combobox', { name: 'Status' }),
+    screen.getByRole('option', { name: 'Temporary protection by user' })
+  )
+  expect(screen.queryByText('expired')).not.toBeInTheDocument()
+  expect(screen.queryByText('legacy')).not.toBeInTheDocument()
+  expect(screen.getByText(profile.model)).toBeVisible()
+  await user.click(screen.getByRole('button', { name: 'Details' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(dialog.getByText(/Lowest threshold/)).toHaveTextContent('8,192')
+  expect(dialog.getByText(/Next expiry/)).toHaveTextContent(
+    formatTimestampToDate(until)
+  )
+  expect(dialog.getByText(/same user/)).toHaveTextContent(/streaming mode/)
+  expect(
+    dialog.getByText(/Reason · Missing system and opening markers/)
+  ).toBeVisible()
+  expect(dialog.getByLabelText('Failed checks')).toHaveTextContent(
+    /Missing system and opening markers\s*2/
+  )
+})
 
 test('the active window and head loss remain visible when usage looks normal', async () => {
   Object.assign(data.profiles[0], {
@@ -130,6 +180,7 @@ test('automatic protection requires explicit review and only submits editable po
     'auto'
   )
   expect(dialog.getByText(/same group.*trim/i)).toBeVisible()
+  expect(dialog.getByText(/distinct markers/)).toHaveTextContent(/24 hours/)
   await user.click(dialog.getByRole('button', { name: 'Save' }))
   const confirm = within(await screen.findByRole('alertdialog'))
   expect(api.put).not.toHaveBeenCalled()

@@ -593,6 +593,8 @@ test('a long model name leaves the tool strategy confirmation and cancel button 
               probe_tokens: 0,
               reserve_tokens: 0,
               quality: { reasoning_only: 2 },
+              recall_guard_tokens: 8192,
+              recall_guard_until: 4000000000,
             },
           ],
         },
@@ -622,6 +624,21 @@ test('a long model name leaves the tool strategy confirmation and cancel button 
               last_failure: 'missing_required',
               locked: true,
             },
+            {
+              cache_key: 'b'.repeat(64),
+              channel_id: 5,
+              upstream_model: model,
+              upstream_protocol: 'gemini',
+              context_floor: 0,
+              stream: false,
+              strategy: 'native',
+              failures: 1,
+              last_failure: 'missing_required',
+              locked: false,
+              expires_at: 4000000000,
+              forced_trial_strategy: 'prompt',
+              forced_trial_until: 3000000000,
+            },
           ],
         },
       },
@@ -630,8 +647,16 @@ test('a long model name leaves the tool strategy confirmation and cancel button 
   await page.goto('/channels/capabilities')
   await page.getByRole('button', { name: 'Details' }).click()
   const dialog = page.getByRole('dialog')
+  await expect(dialog.getByText(/Lowest threshold/)).toBeVisible()
   await dialog.getByRole('button', { name: 'Channel tool strategies' }).click()
-  await dialog.getByRole('button', { name: /Manage strategy/ }).click()
+  await expect(
+    dialog.getByText(/Required calls without strict mode/)
+  ).toBeVisible()
+  expect(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true
+  )
+  const manage = dialog.getByRole('button', { name: /Manage strategy.*aaaa/ })
+  await manage.click()
   const confirm = page.getByRole('alertdialog')
   await expect(
     confirm.getByRole('combobox', { name: 'Tool strategy' })
@@ -641,8 +666,6 @@ test('a long model name leaves the tool strategy confirmation and cancel button 
     true
   )
   await confirm.getByRole('button', { name: 'Cancel' }).click()
-  await expect(
-    dialog.getByRole('button', { name: /Manage strategy/ })
-  ).toBeVisible()
+  await expect(manage).toBeVisible()
   expect(changes).toEqual([])
 })

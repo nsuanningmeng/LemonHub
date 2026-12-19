@@ -202,6 +202,8 @@ export interface Profile extends ProfileForm {
   verified_tokens: number
   reliable_tokens?: number
   effective_tokens?: number
+  recall_guard_tokens?: number
+  recall_guard_until?: number
   protection_action?: string
   protection_reason?: string
   protection_at?: number
@@ -280,6 +282,8 @@ export interface ToolTarget {
   stream: boolean
   context_floor: number
   strategy: ToolStrategy | 'unknown' | ''
+  forced_trial_strategy?: 'prompt' | 'repair'
+  forced_trial_until?: number
   failures: number
   last_failure: string
   observed_at: number

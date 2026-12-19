@@ -124,6 +124,7 @@ export function BehaviorHistory(props: {
     ['forbidden', t('Forbidden text present')],
     ['language', t('Wrong language')],
     ['tool', t('Required tool missing')],
+    ['prefix_loss', t('Missing system and opening markers')],
   ].filter(([key]) => summary.reasons[key] > 0)
   const counts = [
     [t('Scored replies'), summary.samples],

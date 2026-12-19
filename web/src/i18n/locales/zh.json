@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Temporary protection by user": "按用户临时保护",
+    "Missing system and opening markers": "系统指令和输入开头的标记丢失",
+    "Lowest threshold · {{tokens}} input tokens": "最低触发阈值 · {{tokens}} 个输入 Token",
+    "Next expiry · {{time}}": "最早到期时间 · {{time}}",
+    "Protection applies only to the same user, API, channel key and streaming mode. The verified window stays unchanged.": "仅在用户、入口协议、渠道密钥和流式模式均相同时生效。已验证的窗口保持不变。",
+    "Repeated failures to recall distinct markers can reroute or block that user’s long requests for up to 24 hours.": "同一用户的多个独立标记回读失败后，系统可在最长 24 小时内将该用户的长请求改道或拒绝。",
+    "Required calls without strict mode use {{strategy}} until {{time}}.": "未开启严格模式的强制调用暂时使用「{{strategy}}」，有效期至 {{time}}。",
     "Timeout · {{seconds}} s": "超时上限 · {{seconds}} 秒",
     "Recent tool probes": "近期工具探测",
     "Reserved {{reserved}} · Used {{used}} tokens": "预留 {{reserved}} · 已用 {{used}} Token",
@@ -52,7 +59,7 @@
     "Token usage anomaly": "Token 用量异常",
     "Tool call returned as text": "以文本返回工具调用",
     "Tool choice violated": "未遵守工具选择限制",
-    "Tool requests wait up to 500 ms for initial validation. Repeated failures can trigger text repair or prompt simulation. Checks may incur upstream charges.": "工具请求最多等待 500 毫秒完成首次验证。连续失败可触发文本修复或提示词模拟。上游可能收取验证费用。",
+    "Tool requests wait up to 500 ms for initial validation. A failed required call can trigger temporary text repair or prompt simulation for later required calls without strict mode. Checks may incur upstream charges.": "工具请求最多等待 500 毫秒完成首次验证。强制调用失败后，后续未启用严格模式的强制调用可临时使用文本修复或提示词模拟。上游可能收取验证费用。",
     "Tool strategy": "工具调用策略",
     "Unknown context window": "上下文窗口未知",
     "Unsupported": "不支持",

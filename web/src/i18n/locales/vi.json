@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Temporary protection by user": "Bảo vệ tạm thời theo người dùng",
+    "Missing system and opening markers": "Thiếu dấu mốc trong chỉ dẫn hệ thống và ở đầu nội dung",
+    "Lowest threshold · {{tokens}} input tokens": "Ngưỡng thấp nhất · {{tokens}} token đầu vào",
+    "Next expiry · {{time}}": "Lần hết hạn gần nhất · {{time}}",
+    "Protection applies only to the same user, API, channel key and streaming mode. The verified window stays unchanged.": "Chỉ áp dụng cho cùng người dùng, API, khóa kênh và chế độ truyền phát. Cửa sổ đã xác minh vẫn giữ nguyên.",
+    "Repeated failures to recall distinct markers can reroute or block that user’s long requests for up to 24 hours.": "Khi nhiều lần không đọc lại được các dấu mốc riêng biệt, hệ thống có thể chuyển hướng hoặc chặn yêu cầu dài của người dùng đó trong tối đa 24 giờ.",
+    "Required calls without strict mode use {{strategy}} until {{time}}.": "Lệnh gọi bắt buộc không dùng chế độ nghiêm ngặt sẽ áp dụng «{{strategy}}» đến {{time}}.",
     "Timeout · {{seconds}} s": "Thời gian chờ · {{seconds}} giây",
     "Recent tool probes": "Các lần kiểm tra công cụ gần đây",
     "Reserved {{reserved}} · Used {{used}} tokens": "Đã đặt trước {{reserved}} · Đã dùng {{used}} token",
@@ -52,7 +59,7 @@
     "Token usage anomaly": "Mức sử dụng token bất thường",
     "Tool call returned as text": "Lệnh gọi công cụ được trả về dưới dạng văn bản",
     "Tool choice violated": "Vi phạm lựa chọn công cụ",
-    "Tool requests wait up to 500 ms for initial validation. Repeated failures can trigger text repair or prompt simulation. Checks may incur upstream charges.": "Yêu cầu công cụ chờ tối đa 500 ms để xác minh lần đầu. Lỗi liên tiếp có thể kích hoạt sửa văn bản hoặc mô phỏng bằng lời nhắc. Nhà cung cấp có thể tính phí kiểm tra.",
+    "Tool requests wait up to 500 ms for initial validation. A failed required call can trigger temporary text repair or prompt simulation for later required calls without strict mode. Checks may incur upstream charges.": "Yêu cầu công cụ chờ tối đa 500 ms để xác minh lần đầu. Khi lệnh gọi bắt buộc thất bại, các lệnh gọi bắt buộc tiếp theo không dùng chế độ nghiêm ngặt có thể tạm thời sử dụng tính năng sửa văn bản hoặc mô phỏng bằng lời nhắc. Nhà cung cấp có thể tính phí xác minh.",
     "Tool strategy": "Chiến lược gọi công cụ",
     "Unknown context window": "Chưa rõ cửa sổ ngữ cảnh",
     "Unsupported": "Không hỗ trợ",

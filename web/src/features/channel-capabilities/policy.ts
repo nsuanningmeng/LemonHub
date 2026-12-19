@@ -18,6 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { Profile, ProfileForm } from './types'
 
+// The server omits guards when the policy is inactive. A snapshot can
+// outlive the earliest expiry while the next measurement is pending.
+export function activeRecallGuard(profile: Profile) {
+  const tokens = profile.recall_guard_tokens ?? 0
+  const until = profile.recall_guard_until ?? 0
+  if (tokens > 0 && until > Date.now() / 1000) return { tokens, until }
+}
+
 // A refresh reads every profile. Slow down while monitoring large installations
 // and return to the idle interval as soon as the last active lease expires.
 export function capabilityRefreshInterval(

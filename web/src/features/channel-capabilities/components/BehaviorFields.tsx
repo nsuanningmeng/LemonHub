@@ -38,6 +38,8 @@ export function BehaviorFields() {
   const form = useFormContext<ProfileForm>()
   const mode = form.watch('behavior_mode')
   const automatic = form.watch('strategy') === 'auto'
+  const guardEnabled =
+    automatic && form.watch('context_limit') === 0 && !form.watch('locked')
 
   return (
     <fieldset className='space-y-4 rounded-xl border p-4'>
@@ -75,6 +77,14 @@ export function BehaviorFields() {
                   : t(
                       'Only set rules that apply to every reply. Use public markers and tool names. Never enter secrets or user content.'
                     )}
+                {guardEnabled && mode === 'auto' && (
+                  <>
+                    {' '}
+                    {t(
+                      'Repeated failures to recall distinct markers can reroute or block that user’s long requests for up to 24 hours.'
+                    )}
+                  </>
+                )}
               </FormDescription>
             )}
             <FormMessage />

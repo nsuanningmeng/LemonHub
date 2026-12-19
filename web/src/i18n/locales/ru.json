@@ -1,5 +1,12 @@
 {
   "translation": {
+    "Temporary protection by user": "Временная защита по пользователям",
+    "Missing system and opening markers": "Потеря меток из системной инструкции и начала ввода",
+    "Lowest threshold · {{tokens}} input tokens": "Минимальный порог · {{tokens}} входных токенов",
+    "Next expiry · {{time}}": "Ближайший срок истечения · {{time}}",
+    "Protection applies only to the same user, API, channel key and streaming mode. The verified window stays unchanged.": "Защита действует только при совпадении пользователя, API, ключа канала и режима потоковой передачи. Проверенный размер окна не меняется.",
+    "Repeated failures to recall distinct markers can reroute or block that user’s long requests for up to 24 hours.": "Если модель несколько раз не воспроизводит разные метки, система может перенаправлять или блокировать длинные запросы этого пользователя до 24 часов.",
+    "Required calls without strict mode use {{strategy}} until {{time}}.": "Обязательные вызовы без строгого режима используют «{{strategy}}» до {{time}}.",
     "Timeout · {{seconds}} s": "Тайм-аут · {{seconds}} с",
     "Recent tool probes": "Последние проверки инструментов",
     "Reserved {{reserved}} · Used {{used}} tokens": "Зарезервировано {{reserved}} · Использовано {{used}} токенов",
@@ -52,7 +59,7 @@
     "Token usage anomaly": "Аномальный расход токенов",
     "Tool call returned as text": "Вызов инструмента возвращён текстом",
     "Tool choice violated": "Нарушение правил выбора инструмента",
-    "Tool requests wait up to 500 ms for initial validation. Repeated failures can trigger text repair or prompt simulation. Checks may incur upstream charges.": "Первичная проверка задерживает запросы инструментов до 500 мс. Повторные сбои могут включить исправление текста или имитацию через промпт. Провайдер может взимать плату за проверки.",
+    "Tool requests wait up to 500 ms for initial validation. A failed required call can trigger temporary text repair or prompt simulation for later required calls without strict mode. Checks may incur upstream charges.": "Запросы инструментов ждут первичную проверку до 500 мс. После сбоя обязательного вызова для следующих обязательных вызовов без строгого режима может временно включиться исправление текста или имитация с помощью промпта. Провайдер может взимать плату за проверки.",
     "Tool strategy": "Стратегия вызова инструментов",
     "Unknown context window": "Размер контекста неизвестен",
     "Unsupported": "Не поддерживается",

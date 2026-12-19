@@ -25,6 +25,7 @@ import { formatTimestampToDate } from '@/lib/format'
 
 import { resetProfile, useCapabilityAction } from '../api'
 import { strategyLabels } from '../labels'
+import { activeRecallGuard } from '../policy'
 import type { Profile } from '../types'
 
 export function ProtectionStatus(props: {
@@ -34,6 +35,7 @@ export function ProtectionStatus(props: {
 }) {
   const { t } = useTranslation()
   const p = props.profile
+  const guard = props.enabled && activeRecallGuard(p)
   const heading = useId()
   const [reviewedVersion, setReviewedVersion] = useState<number>()
   const reset = useCapabilityAction(
@@ -52,6 +54,7 @@ export function ProtectionStatus(props: {
   }
   const reasons: Record<string, string> = {
     confirmed_loss: t('Confirmed context loss'),
+    prefix_loss: t('Missing system and opening markers'),
     instruction_decline: t('Lower compliance'),
     usage_anomaly: t('Token usage anomaly'),
     manual: t('Manual'),
@@ -91,6 +94,25 @@ export function ProtectionStatus(props: {
             {t('Reset learning')}
           </Button>
         </header>
+        {guard && (
+          <>
+            <p className='font-medium'>{t('Temporary protection by user')}</p>
+            <p className='text-xs tabular-nums'>
+              {t('Lowest threshold · {{tokens}} input tokens', {
+                tokens: guard.tokens.toLocaleString(),
+              })}
+              {' / '}
+              {t('Next expiry · {{time}}', {
+                time: formatTimestampToDate(guard.until),
+              })}
+            </p>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Protection applies only to the same user, API, channel key and streaming mode. The verified window stays unchanged.'
+              )}
+            </p>
+          </>
+        )}
         {p.protection_action && (
           <p>
             {t('Last decision')} ·{' '}

@@ -33,7 +33,7 @@ import {
   strategyLabels,
   upstreamLabel,
 } from '../labels'
-import { outsideProbeScope } from '../policy'
+import { activeRecallGuard, outsideProbeScope } from '../policy'
 import { protocolNames, type Profile } from '../types'
 
 export type ProfileAction = 'details' | 'edit' | 'delete' | 'probe'
@@ -56,6 +56,7 @@ export function ProfileList(props: {
   const matches = useMemo(() => {
     if (!state && !keyword) return props.profiles
     return props.profiles.filter((p) => {
+      const guarded = state === 'guard' && activeRecallGuard(p)
       const behaviorMatch =
         p.behavior_mode !== 'off' && state === `behavior:${p.behavior?.state}`
       const qualityMatch =
@@ -63,7 +64,13 @@ export function ProfileList(props: {
         Object.entries(p.quality ?? {}).some(
           ([key, value]) => state === `quality:${key}` && value > 0
         )
-      if (state && p.state !== state && !behaviorMatch && !qualityMatch) {
+      if (
+        state &&
+        !guarded &&
+        p.state !== state &&
+        !behaviorMatch &&
+        !qualityMatch
+      ) {
         return false
       }
       if (!keyword) return true
@@ -124,6 +131,7 @@ export function ProfileList(props: {
             </option>
           ))}
           <optgroup label={t('Instruction following')}>
+            <option value='guard'>{t('Temporary protection by user')}</option>
             <option value='behavior:suspect'>{t('Possible decline')}</option>
             <option value='behavior:degraded'>{t('Lower compliance')}</option>
           </optgroup>
@@ -231,6 +239,11 @@ export function ProfileList(props: {
                       </>
                     )}
                     {p.reinforce_at > 0 && <> · {t('Reminder')}</>}
+                    {activeRecallGuard(p) && (
+                      <p className='text-muted-foreground text-xs'>
+                        {t('Temporary protection by user')}
+                      </p>
+                    )}
                   </dd>
                 </div>
               </dl>

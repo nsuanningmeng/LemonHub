@@ -20,6 +20,7 @@ import { screen, waitFor, within } from '@testing-library/react'
 import { expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
+import { formatTimestampToDate } from '@/lib/format'
 
 import { data, openPage, path, setupCapabilityPage } from './management-fixture'
 
@@ -68,6 +69,49 @@ test('paid tool checks remain visible without an associated context profile', as
   expect(row).toHaveTextContent('Gemini')
   expect(row).toHaveTextContent('Reported output exceeds the limit')
   expect(row).toHaveTextContent('Reserved 1,024 · Used 1,090 tokens')
+})
+
+test('only active trials for required calls explain temporary compatibility without changing the saved strategy', async () => {
+  const trial = {
+    ...tool,
+    strategy: 'unknown',
+    failures: 1,
+    forced_trial_strategy: 'prompt',
+    forced_trial_until: 3000000000,
+  }
+  const user = await openPage()
+  await user.click(screen.getByRole('button', { name: 'Details' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  vi.mocked(api.get).mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: {
+        enabled: true,
+        passthrough: false,
+        strategies: [
+          trial,
+          { ...trial, cache_key: 'b'.repeat(64), forced_trial_until: 1 },
+          {
+            ...trial,
+            cache_key: 'c'.repeat(64),
+            strategy: 'native',
+            locked: true,
+          },
+        ],
+      },
+    },
+  })
+  await user.click(
+    dialog.getByRole('button', { name: 'Channel tool strategies' })
+  )
+  const notice = await dialog.findByText(/Required calls without strict mode/)
+  expect(notice).toHaveTextContent('Prompt simulation')
+  expect(notice).toHaveTextContent(
+    formatTimestampToDate(trial.forced_trial_until)
+  )
+  expect(dialog.getByText(/Unknown · Auto · Eligible/)).toBeVisible()
+  expect(dialog.getByText(/Unknown · Auto · Inactive/)).toBeVisible()
+  expect(api.post).not.toHaveBeenCalled()
 })
 
 test('only the selected tool target is locked after explicit confirmation', async () => {
