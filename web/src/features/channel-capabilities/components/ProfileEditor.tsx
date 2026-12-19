@@ -91,8 +91,9 @@ export function ProfileEditor(props: {
     'reserve_tokens',
     'probe_target',
   ])
-  const noInputRoom =
-    limit === 0 && reserve >= (profile?.verified_tokens || target)
+  const learnedWindow =
+    strategy === 'auto' ? profile?.reliable_tokens : profile?.verified_tokens
+  const noInputRoom = limit === 0 && reserve >= (learnedWindow || target)
   const stale = profile?.state === 'stale'
   const description = profile
     ? `#${profile.channel_id} · ${profile.channel_name} / ${profile.model} / ${protocolNames[profile.protocol]}`
@@ -183,6 +184,13 @@ export function ProfileEditor(props: {
                 </FormItem>
               )}
             />
+            {strategy === 'auto' && (
+              <p className='text-muted-foreground text-xs'>
+                {t(
+                  'After repeated context loss or above a manual limit, try another channel in the same group, then trim older plain-text turns if safe. Otherwise reject the request.'
+                )}
+              </p>
+            )}
             {strategy === 'reroute' && (
               <p className='text-muted-foreground text-xs'>
                 {t(
@@ -203,7 +211,13 @@ export function ProfileEditor(props: {
                 name='context_limit'
                 max={2000000}
                 label={t('Context limit (tokens)')}
-                description={t('Zero uses the verified length when available.')}
+                description={
+                  strategy === 'auto'
+                    ? t(
+                        'Zero uses the reliable length only after repeated failures at longer inputs.'
+                      )
+                    : t('Zero uses the verified length when available.')
+                }
               />
               <NumberField
                 control={form.control}
@@ -227,9 +241,15 @@ export function ProfileEditor(props: {
               name='reinforce_at'
               max={2000000}
               label={t('Reminder threshold (tokens)')}
-              description={t(
-                'Zero disables reminders. This setting also applies when monitoring only.'
-              )}
+              description={
+                strategy === 'auto'
+                  ? t(
+                      'Zero disables manual reminders. With passive checks on, automatic protection may still repeat a simple JSON or language instruction.'
+                    )
+                  : t(
+                      'Zero disables reminders. This setting also applies when monitoring only.'
+                    )
+              }
             />
             {(reinforce || !!profile?.reminder) && (
               <FormField

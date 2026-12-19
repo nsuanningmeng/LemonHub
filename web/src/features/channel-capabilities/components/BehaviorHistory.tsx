@@ -151,9 +151,13 @@ export function BehaviorHistory(props: {
             </p>
           )}
           <p>
-            {t(
-              'Lower compliance on long inputs can have other causes. This signal alone never changes limits or requests.'
-            )}
+            {props.profile.strategy === 'auto'
+              ? t(
+                  'After a confirmed decline, automatic protection can reinforce explicit constraints.'
+                )
+              : t(
+                  'Lower compliance on long inputs can have other causes. This signal alone never changes limits or requests.'
+                )}
           </p>
         </div>
       )}

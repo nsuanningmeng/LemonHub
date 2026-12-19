@@ -58,7 +58,14 @@ export function ProfileList(props: {
     return props.profiles.filter((p) => {
       const behaviorMatch =
         p.behavior_mode !== 'off' && state === `behavior:${p.behavior?.state}`
-      if (state && p.state !== state && !behaviorMatch) return false
+      const qualityMatch =
+        state.startsWith('quality:') &&
+        Object.entries(p.quality ?? {}).some(
+          ([key, value]) => state === `quality:${key}` && value > 0
+        )
+      if (state && p.state !== state && !behaviorMatch && !qualityMatch) {
+        return false
+      }
       if (!keyword) return true
       return [
         p.channel_name,
@@ -119,6 +126,20 @@ export function ProfileList(props: {
           <optgroup label={t('Instruction following')}>
             <option value='behavior:suspect'>{t('Possible decline')}</option>
             <option value='behavior:degraded'>{t('Lower compliance')}</option>
+          </optgroup>
+          <optgroup label={t('Response quality')}>
+            <option value='quality:empty'>{t('Empty replies')}</option>
+            <option value='quality:reasoning_only'>
+              {t('Reasoning only')}
+            </option>
+            <option value='quality:interrupted'>{t('Abnormal endings')}</option>
+            <option value='quality:stream_error'>{t('Stream errors')}</option>
+            <option value='quality:invalid_tool'>
+              {t('Invalid tool calls')}
+            </option>
+            <option value='quality:output_overrun'>
+              {t('Reported output exceeds the limit')}
+            </option>
           </optgroup>
         </NativeSelect>
       </div>
@@ -203,6 +224,12 @@ export function ProfileList(props: {
                   </dt>
                   <dd>
                     {strategies[p.strategy]}
+                    {!!p.effective_tokens && p.strategy !== 'monitor' && (
+                      <>
+                        {' '}
+                        · {p.effective_tokens.toLocaleString()} {t('tokens')}
+                      </>
+                    )}
                     {p.reinforce_at > 0 && <> · {t('Reminder')}</>}
                   </dd>
                 </div>

@@ -46,6 +46,7 @@ import { ProfileDetails } from './components/ProfileDetails'
 import { ProfileEditor } from './components/ProfileEditor'
 import { ProfileList, type ProfileAction } from './components/ProfileList'
 import { SettingsDialog } from './components/SettingsDialog'
+import { ToolProbeHistory } from './components/ToolProbeHistory'
 import { geminiDefaultsNotice, probeScopeLabel } from './labels'
 import { capabilityRefreshInterval } from './policy'
 import type { Capabilities } from './types'
@@ -210,6 +211,7 @@ export function ChannelCapabilities() {
           {data && (
             <>
               <Overview data={data} />
+              <ToolProbeHistory history={data.history} />
               {data.profiles.length === 0 ? (
                 <div className='flex flex-col items-center gap-3 rounded-xl border border-dashed px-5 py-12 text-center'>
                   <ShieldCheck

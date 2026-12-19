@@ -129,7 +129,7 @@ test('an explicit zero budget survives disabling Gemini auto-creation and leaves
     name: 'Automatically create Gemini profiles',
   })
   expect(create).toBeChecked()
-  expect(dialog.getByText(/8,192-token/)).toHaveTextContent(
+  expect(dialog.getByText(/11,264 tokens/)).toHaveTextContent(
     /stops new profiles only/
   )
   await user.click(create)

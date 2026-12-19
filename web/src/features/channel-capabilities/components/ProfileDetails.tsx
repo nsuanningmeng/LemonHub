@@ -24,7 +24,9 @@ import { formatTimestampToDate } from '@/lib/format'
 import { protocolSourceLabel, reasonLabels, resultLabels } from '../labels'
 import { protocolNames, type Capabilities, type Profile } from '../types'
 import { BehaviorHistory } from './BehaviorHistory'
+import { ProtectionStatus } from './ProtectionStatus'
 import { ProtocolReadout } from './ProtocolReadout'
+import { ToolStrategies } from './ToolStrategies'
 
 export function ProfileDetails(props: {
   profile: Profile
@@ -38,7 +40,19 @@ export function ProfileDetails(props: {
   const reasons = reasonLabels(t)
   let description = `#${p.channel_id} · ${p.channel_name} / ${p.model} → ${p.upstream_model}`
   if (!p.protocol_selection) description += ` / ${protocolNames[p.protocol]}`
+  const remaining = Math.max(
+    0,
+    Math.min(
+      props.data.settings.daily_tokens - props.data.used_today,
+      props.data.settings.channel_daily_tokens -
+        (props.data.channel_usage[p.channel_id] ?? 0)
+    )
+  )
+  const limit = p.effective_tokens ?? (p.context_limit || p.verified_tokens)
   const stats = [
+    [t('Reliable input'), p.reliable_tokens || '—'],
+    [t('Context limit (tokens)'), limit || '—'],
+    [t('Output reserve (tokens)'), p.reserve_tokens],
     [t('Verified input'), p.verified_tokens || '—'],
     [t('Failed length'), p.failed_tokens || '—'],
     [t('Instructions followed up to'), p.instruction_tokens || '—'],
@@ -60,7 +74,7 @@ export function ProfileDetails(props: {
         .map((value) => value.toLocaleString())
         .join(' / '),
     ],
-    [t('Context limit (tokens)'), p.context_limit || p.verified_tokens || '—'],
+    [t('Available tokens today'), remaining],
     [t('Reminder threshold (tokens)'), p.reinforce_at || t('Disabled')],
   ] as const
   return (
@@ -80,6 +94,11 @@ export function ProfileDetails(props: {
             : t('Gemini channel')}
         </p>
       )}
+      <ProtectionStatus
+        profile={p}
+        enabled={props.data.settings.enabled}
+        close={props.close}
+      />
       <ProtocolReadout profile={p} />
       <dl className='grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-3'>
         {stats.map(([name, value]) => (
@@ -91,6 +110,7 @@ export function ProfileDetails(props: {
           </div>
         ))}
       </dl>
+      <ToolStrategies channelId={p.channel_id} />
       <BehaviorHistory
         profile={p}
         threshold={props.data.settings.anomaly_threshold}
@@ -101,6 +121,50 @@ export function ProfileDetails(props: {
           'Only the latest 50 probes across all profiles are available. A successful test does not guarantee full recall.'
         )}
       </p>
+      {p.probe_failures !== undefined && (
+        <section className='mb-3 space-y-1 text-xs tabular-nums'>
+          <p>
+            {p.probe_failures < 3 && (
+              <>
+                {t('Failures')} · {p.probe_failures}
+                {' / '}
+              </>
+            )}
+            {t('Recall or instruction failures')} · {p.probe_misses ?? 0}
+            {' / '}
+            {t('Recovery checks passed')} · {p.probe_recoveries ?? 0}
+          </p>
+          {!!p.probe_boundary && (
+            <p>
+              {t('Affected range starts at {{tokens}} tokens', {
+                tokens: p.probe_boundary.toLocaleString(),
+              })}
+            </p>
+          )}
+          {!!p.probe_step && (
+            <p>
+              {t('Next probe target')} · {p.probe_step.toLocaleString()}{' '}
+              {t('tokens')}
+            </p>
+          )}
+          {p.probe_failures >= 3 && (
+            <p className='text-destructive'>
+              {t(
+                'Automatic probes paused. Run a manual probe or reset learning.'
+              )}
+            </p>
+          )}
+          {p.probe_failures < 3 &&
+            !!p.probe_retry_at &&
+            p.probe_retry_at > Date.now() / 1000 && (
+              <p>
+                {t('Automatic probes paused until {{time}}', {
+                  time: formatTimestampToDate(p.probe_retry_at),
+                })}
+              </p>
+            )}
+        </section>
+      )}
       {!probes.length && (
         <p className='text-muted-foreground rounded-lg border border-dashed p-4 text-center'>
           {t('No recent probes')}
@@ -151,7 +215,23 @@ export function ProfileDetails(props: {
                 }
               )}
             </p>
-            {['ok', 'instruction', 'recall'].includes(probe.result) && (
+            {probe.finished_at > probe.started_at && (
+              <p className='text-muted-foreground text-xs'>
+                {t('Probe duration · {{seconds}} s', {
+                  seconds: probe.finished_at - probe.started_at,
+                })}
+              </p>
+            )}
+            {!!probe.timeout_seconds && (
+              <p className='text-muted-foreground text-xs'>
+                {t('Timeout per attempt · {{seconds}} s', {
+                  seconds: probe.timeout_seconds,
+                })}
+              </p>
+            )}
+            {['ok', 'instruction', 'recall', 'head_loss', 'truncated'].includes(
+              probe.result
+            ) && (
               <div className='flex flex-wrap gap-2'>
                 {(
                   [

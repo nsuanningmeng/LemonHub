@@ -112,6 +112,7 @@ import {
   SecureVerificationDialog,
   useSecureVerification,
 } from '@/features/auth/secure-verification'
+import { ToolStrategies } from '@/features/channel-capabilities/components/ToolStrategies'
 import { canEditChannelReview } from '@/features/channels/lib/content-risk'
 import { ChannelRiskFields } from '@/features/content-risk/policy/ChannelRisk'
 import { useCopyToClipboard } from '@/hooks/use-copy-to-clipboard'
@@ -4579,15 +4580,8 @@ export function ChannelMutateDrawer({
                                         {t(
                                           'Enabled by default on Gemini channels. Supports custom functions in OpenAI Chat Completions and Responses, Claude Messages, and Gemini generateContent. Excludes hosted tools and global or channel body passthrough. When needed, LemonHub checks tool support during at most one eligible test per channel per hour.'
                                         )}{' '}
-                                        {currentType === 24
-                                          ? t(
-                                              'On Gemini channels, the first tool request for an unverified model waits up to 500 ms. If the probe is still running, LemonHub forwards the request natively while the probe finishes in the background. Under overload or when probe slots are full, LemonHub forwards natively without waiting.'
-                                            )
-                                          : t(
-                                              'The first tool request for an unverified model may take longer. The synchronous probe has an 8-second timeout.'
-                                            )}{' '}
                                         {t(
-                                          'LemonHub remembers what works and adapts after failures. Probes and background rechecks near expiry may use extra upstream tokens.'
+                                          'Tool requests wait up to 500 ms for initial validation. Repeated failures can trigger text repair or prompt simulation. Checks may incur upstream charges.'
                                         )}
                                       </FormDescription>
                                     </FieldContent>
@@ -4604,6 +4598,19 @@ export function ChannelMutateDrawer({
                                   </FormItem>
                                 )}
                               />
+
+                              {open &&
+                                channelId &&
+                                currentUser &&
+                                currentUser.role >= ROLE.ADMIN &&
+                                canEditSensitive && (
+                                  <section className='px-4'>
+                                    <ToolStrategies
+                                      key={currentUser.id}
+                                      channelId={channelId}
+                                    />
+                                  </section>
+                                )}
 
                               <FormField
                                 control={form.control}

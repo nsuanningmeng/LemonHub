@@ -75,12 +75,12 @@ test('new channels follow the provider default until the user changes adaptive t
   const toggle = screen.getByRole('switch', { name: 'Adaptive tool calling' })
   const type = screen.getByPlaceholderText('Search channel type...')
   expect(toggle).not.toBeChecked()
-  expect(toggle).toHaveAccessibleDescription(/8-second timeout/)
+  expect(toggle).toHaveAccessibleDescription(/500 ms.*initial validation/i)
   fireEvent.change(type, { target: { value: 'Gemini' } })
   await user.click(screen.getByRole('option', { name: /Gemini$/ }))
   expect(toggle).toBeChecked()
   expect(toggle).toHaveAccessibleDescription(
-    /500 ms.*forwards the request natively.*in the background.*probe slots are full/i
+    /500 ms.*text repair.*prompt simulation/i
   )
   expect(toggle).not.toHaveAccessibleDescription(/8-second timeout/)
   await user.click(toggle)

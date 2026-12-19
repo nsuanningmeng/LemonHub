@@ -37,6 +37,7 @@ export function BehaviorFields() {
   const { t } = useTranslation()
   const form = useFormContext<ProfileForm>()
   const mode = form.watch('behavior_mode')
+  const automatic = form.watch('strategy') === 'auto'
 
   return (
     <fieldset className='space-y-4 rounded-xl border p-4'>
@@ -60,9 +61,13 @@ export function BehaviorFields() {
             </FormControl>
             {mode !== 'off' && (
               <FormDescription className='text-xs'>
-                {t(
-                  'Check replies locally at no extra token cost. Results alone never change or block requests.'
-                )}{' '}
+                {automatic
+                  ? t(
+                      'After a confirmed decline, automatic protection can reinforce explicit constraints.'
+                    )
+                  : t(
+                      'Check replies locally at no extra token cost. Results alone never change or block requests.'
+                    )}{' '}
                 {mode === 'auto'
                   ? t(
                       'Detect unconditional system instructions in English or Chinese for JSON, exact text, language and tool use.'

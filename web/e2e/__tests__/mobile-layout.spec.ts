@@ -555,3 +555,94 @@ test('a phone shows the first credential immediately and keeps its status readab
   }))
   expect(statusWidth.available).toBeGreaterThanOrEqual(statusWidth.needed)
 })
+
+test('a long model name leaves the tool strategy confirmation and cancel button reachable on a phone', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  const model = `text-model-${'a'.repeat(180)}`
+  const changes: string[] = []
+  await page.route('**/api/channel/capabilities', async (route) => {
+    await route.fulfill({
+      json: {
+        success: true,
+        data: {
+          settings: {
+            enabled: true,
+            probes_enabled: false,
+            daily_tokens: 0,
+            channel_daily_tokens: 0,
+          },
+          used_today: 0,
+          profiles: [
+            {
+              id: 1,
+              channel_id: 5,
+              channel_name: 'Mobile',
+              model,
+              upstream_model: model,
+              config_version: 1,
+              protocol: 'chat',
+              strategy: 'auto',
+              state: 'unknown',
+              samples: 0,
+              anomalies: 0,
+              unknown_samples: 0,
+              consecutive: 0,
+              probe_count: 0,
+              probe_tokens: 0,
+              reserve_tokens: 0,
+              quality: { reasoning_only: 2 },
+            },
+          ],
+        },
+      },
+    })
+  })
+  await page.route('**/api/channel/capabilities/tools/5', async (route) => {
+    if (route.request().method() !== 'GET') {
+      changes.push(route.request().method())
+    }
+    await route.fulfill({
+      json: {
+        success: true,
+        data: {
+          enabled: true,
+          passthrough: false,
+          strategies: [
+            {
+              cache_key: 'a'.repeat(64),
+              channel_id: 5,
+              upstream_model: model,
+              upstream_protocol: 'gemini',
+              context_floor: 8192,
+              stream: true,
+              strategy: 'repair',
+              failures: 2,
+              last_failure: 'missing_required',
+              locked: true,
+            },
+          ],
+        },
+      },
+    })
+  })
+  await page.goto('/channels/capabilities')
+  await page.getByRole('button', { name: 'Details' }).click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Channel tool strategies' }).click()
+  await dialog.getByRole('button', { name: /Manage strategy/ }).click()
+  const confirm = page.getByRole('alertdialog')
+  await expect(
+    confirm.getByRole('combobox', { name: 'Tool strategy' })
+  ).toBeInViewport()
+  await expect(confirm.getByRole('button', { name: 'Cancel' })).toBeInViewport()
+  expect(await confirm.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true
+  )
+  await confirm.getByRole('button', { name: 'Cancel' }).click()
+  await expect(
+    dialog.getByRole('button', { name: /Manage strategy/ })
+  ).toBeVisible()
+  expect(changes).toEqual([])
+})

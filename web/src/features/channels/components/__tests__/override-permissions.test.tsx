@@ -188,11 +188,9 @@ describe('restricted channel override editing', { timeout: 20000 }, () => {
     expect(toggle).toHaveAccessibleDescription(
       /at most one eligible test per channel per hour/i
     )
+    expect(toggle).toHaveAccessibleDescription(/500 ms.*initial validation/i)
     expect(toggle).toHaveAccessibleDescription(
-      /first tool request.*unverified model.*may take longer/i
-    )
-    expect(toggle).toHaveAccessibleDescription(
-      /background rechecks near expiry.*extra upstream tokens/i
+      /checks may incur upstream charges/i
     )
     toggle.focus()
     await user.keyboard(' ')
@@ -205,6 +203,30 @@ describe('restricted channel override editing', { timeout: 20000 }, () => {
     expect(settings).not.toHaveProperty('proxy')
     expect(payload).not.toHaveProperty('param_override')
     expect(payload).not.toHaveProperty('header_override')
+  })
+
+  test('saved tool strategies load on demand without submitting channel edits', async () => {
+    const put = vi.spyOn(api, 'put')
+    const user = userEvent.setup()
+    render(<EditingHarness />)
+    await openOverrides()
+    const button = screen.getByRole('button', {
+      name: 'Channel tool strategies',
+    })
+    expect(button).toHaveAttribute('aria-expanded', 'false')
+    vi.mocked(api.get).mockResolvedValueOnce({
+      data: {
+        success: true,
+        data: { enabled: false, passthrough: false, strategies: [] },
+      },
+    })
+    await user.click(button)
+    expect(api.get).toHaveBeenCalledWith(
+      '/api/channel/capabilities/tools/42',
+      expect.anything()
+    )
+    await screen.findByText('No tool strategies recorded')
+    expect(put).not.toHaveBeenCalled()
   })
 
   test('body passthrough locks the saved tool setting until passthrough is disabled', async () => {
@@ -507,6 +529,9 @@ test.each([true, false])(
     expect(
       screen.getByRole('switch', { name: 'Adaptive tool calling' })
     ).toHaveAttribute('aria-disabled', 'true')
+    expect(
+      screen.queryByRole('button', { name: 'Channel tool strategies' })
+    ).not.toBeInTheDocument()
     expect(input).toHaveValue(secretView ? channel.header_override : '')
     expect(
       screen.getByRole('textbox', { name: 'Parameter Override' })

@@ -60,7 +60,7 @@ export const profileSchema = z
     model: z.string().trim().min(1, 'Select a model').max(255),
     protocol: z.enum(['chat', 'responses', 'claude', 'gemini']),
     key_index: z.int().nonnegative().optional(),
-    strategy: z.enum(['monitor', 'reject', 'reroute', 'trim']),
+    strategy: z.enum(['monitor', 'auto', 'reject', 'reroute', 'trim']),
     context_limit: tokenLimit,
     reserve_tokens: tokenLimit,
     reinforce_at: tokenLimit,
@@ -200,6 +200,22 @@ export interface Profile extends ProfileForm {
   config_version: number
   state: string
   verified_tokens: number
+  reliable_tokens?: number
+  effective_tokens?: number
+  protection_action?: string
+  protection_reason?: string
+  protection_at?: number
+  quality?: Partial<
+    Record<
+      | 'empty'
+      | 'reasoning_only'
+      | 'interrupted'
+      | 'stream_error'
+      | 'invalid_tool'
+      | 'output_overrun',
+      number
+    >
+  >
   failed_tokens: number
   instruction_tokens: number
   observed_tokens: number
@@ -211,6 +227,12 @@ export interface Profile extends ProfileForm {
   last_probe_at: number
   running_until: number
   probe_count: number
+  probe_boundary?: number
+  probe_failures?: number
+  probe_retry_at?: number
+  probe_step?: number
+  probe_misses?: number
+  probe_recoveries?: number
   probe_tokens: number
   last_result: string
   behavior?: BehaviorSummary
@@ -231,6 +253,7 @@ export interface Probe {
   tokens: number
   started_at: number
   finished_at: number
+  timeout_seconds?: number
   instruction: boolean
   head: boolean
   middle: boolean
@@ -243,4 +266,31 @@ export interface Capabilities {
   history: Probe[]
   used_today: number
   channel_usage: Record<string, number>
+}
+
+export type ToolStrategy = 'native' | 'repair' | 'prompt'
+export type ToolAction = ToolStrategy | 'auto' | 'reset'
+
+export interface ToolTarget {
+  channel_id: number
+  cache_key: string
+  key_fingerprint?: string
+  upstream_model: string
+  upstream_protocol: ProfileForm['protocol']
+  stream: boolean
+  context_floor: number
+  strategy: ToolStrategy | 'unknown' | ''
+  failures: number
+  last_failure: string
+  observed_at: number
+  degraded_at?: number
+  recoveries?: number
+  expires_at: number
+  locked: boolean
+}
+
+export interface ChannelTools {
+  enabled: boolean
+  passthrough: boolean
+  strategies: ToolTarget[] | null
 }

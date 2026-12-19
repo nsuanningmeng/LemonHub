@@ -24,7 +24,15 @@ import { toast } from 'sonner'
 import type { Channel } from '@/features/channels/types'
 import { api } from '@/lib/api'
 
-import type { Capabilities, Profile, ProfileForm, Settings } from './types'
+import type {
+  Capabilities,
+  ChannelTools,
+  Profile,
+  ProfileForm,
+  Settings,
+  ToolAction,
+  ToolTarget,
+} from './types'
 
 const path = '/api/channel/capabilities'
 export const capabilityKey = ['channel-capabilities'] as const
@@ -120,6 +128,44 @@ export async function deleteProfile(id: number) {
   unwrap((await api.delete<Envelope>(`${path}/${id}`, config)).data)
 }
 
+export async function resetProfile(
+  profile: Pick<Profile, 'id' | 'config_version'>
+) {
+  unwrap(
+    (
+      await api.post<Envelope>(
+        `${path}/${profile.id}/reset`,
+        { config_version: profile.config_version },
+        config
+      )
+    ).data
+  )
+}
+
+export async function loadChannelTools(channelId: number, signal: AbortSignal) {
+  return unwrap(
+    (
+      await api.get<Envelope<ChannelTools>>(`${path}/tools/${channelId}`, {
+        ...readConfig,
+        signal,
+      })
+    ).data
+  )
+}
+
+export async function saveToolStrategy(change: {
+  channelId: number
+  cache_key: string
+  strategy: ToolAction
+  expected_strategy: ToolTarget['strategy']
+  expected_locked: boolean
+}) {
+  const { channelId, ...body } = change
+  unwrap(
+    (await api.post<Envelope>(`${path}/tools/${channelId}`, body, config)).data
+  )
+}
+
 export async function runProbe(probe: Pick<Profile, 'id' | 'config_version'>) {
   const body = { config_version: probe.config_version }
   unwrap(
@@ -130,7 +176,8 @@ export async function runProbe(probe: Pick<Profile, 'id' | 'config_version'>) {
 export function useCapabilityAction<T>(
   mutationFn: (data: T) => Promise<void>,
   success: string,
-  close: () => void
+  close: () => void,
+  queryKey: readonly unknown[] = capabilityKey
 ) {
   const { t } = useTranslation()
   const client = useQueryClient()
@@ -147,6 +194,6 @@ export function useCapabilityAction<T>(
         : error.message
       toast.error(reason || t('Request failed'))
     },
-    onSettled: () => client.invalidateQueries({ queryKey: capabilityKey }),
+    onSettled: () => client.invalidateQueries({ queryKey }),
   })
 }

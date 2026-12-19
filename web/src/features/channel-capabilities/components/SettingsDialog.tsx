@@ -102,7 +102,7 @@ export function SettingsDialog(props: {
             name='enabled'
             label={t('Monitoring and protection')}
             description={t(
-              'Turn off to pause monitoring, probes and request protection.'
+              'Turning this off pauses context monitoring, protection and all paid probes. Adaptive tool calling still learns from live traffic on enabled channels.'
             )}
           />
           {props.settings.gemini_defaults !== undefined && (
@@ -111,7 +111,7 @@ export function SettingsDialog(props: {
               name='gemini_defaults'
               label={t('Automatically create Gemini profiles')}
               description={t(
-                'After a successful channel check, a native Gemini profile can queue an 8,192-token input probe in the background. Other protocols start with passive monitoring on demand. Turning this off stops new profiles only.'
+                'New Gemini profiles use automatic protection. Successful channel checks can trigger staged probes up to 11,264 tokens. Turning this off stops new profiles only.'
               )}
             />
           )}
@@ -154,6 +154,11 @@ export function SettingsDialog(props: {
               )}
               {t(
                 'Both budgets reset at midnight UTC. Set either budget to zero to block probes.'
+              )}
+            </p>
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Context and tool probes share both token budgets and up to 64 jobs per UTC day, including up to 8 per channel. Each job can send two upstream requests.'
               )}
             </p>
           </div>

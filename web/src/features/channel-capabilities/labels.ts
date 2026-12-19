@@ -75,6 +75,7 @@ export function strategyLabels(
 ): Record<ProfileForm['strategy'], string> {
   return {
     monitor: t('Monitor only'),
+    auto: t('Automatic protection'),
     reject: t('Reject oversized requests'),
     reroute: t('Try another channel'),
     trim: t('Trim older messages'),
@@ -89,6 +90,12 @@ export function resultLabels(t: TFunction): Record<string, string> {
     overflow: t('Context overflow'),
     instruction: t('Instruction missed'),
     recall: t('Recall incomplete'),
+    head_loss: t('Start of input lost'),
+    truncated: t('Probable input truncation'),
+    output_overrun: t('Reported output exceeds the limit'),
+    native: t('Native calls'),
+    repair: t('Text repair'),
+    prompt: t('Prompt simulation'),
     baseline: t('Baseline failed'),
     protocol_unsupported: t('Unsupported protocol'),
     rate_limited: t('Rate Limited'),

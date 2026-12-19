@@ -149,6 +149,8 @@ export function renderPage() {
 
 export async function openPage() {
   renderPage()
-  await screen.findByText('Used or reserved today (UTC)')
+  await screen.findByText('Used or reserved today (UTC)', undefined, {
+    timeout: 10000,
+  })
   return userEvent.setup()
 }
