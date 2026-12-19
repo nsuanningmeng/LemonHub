@@ -21,6 +21,7 @@ type CapabilityRules struct {
 	language    string
 	tool        string
 	allowed     []string
+	recall      *recallCheck
 }
 
 // Infer only complete, imperative clauses. A reference to a format or a
@@ -75,7 +76,8 @@ func DetectCapabilityRules(data []byte, p *model.ChannelCapability) *CapabilityR
 		}
 	}
 
-	system, afterTool, ok := capabilityInstructions(fields)
+	var user string
+	system, afterTool, ok := capabilityInstructions(fields, &user)
 	if !ok {
 		return nil
 	}
@@ -124,8 +126,20 @@ func DetectCapabilityRules(data []byte, p *model.ChannelCapability) *CapabilityR
 		} else if !slices.Contains(available, rules.tool) {
 			return nil
 		}
-	} else if choice != "" || (!rules.json && rules.required == "" && rules.forbidden == "" && rules.language == "") {
+	} else if choice != "" {
 		return nil
+	} else if !rules.json && rules.required == "" && rules.forbidden == "" && rules.language == "" {
+		if p.BehaviorMode == "custom" || afterTool || len(available) > 0 {
+			return nil
+		}
+		rules.recall = detectRecallCheck(system, user)
+		if rules.recall == nil {
+			return nil
+		}
+		// The nonce changes on every independent observation. Retain just
+		// the output schema as the rule identity; deduplicate by nonce.
+		rules.Fingerprint = common.GenerateHMAC("capability/recall-schema/" + strings.Join(rules.recall.names, "/"))[:32]
+		return &rules
 	}
 	if (rules.forbidden != "" && strings.Contains(rules.required, rules.forbidden)) || (rules.json && ruleNotJSON.MatchString(system)) {
 		return nil
@@ -140,7 +154,7 @@ func DetectCapabilityRules(data []byte, p *model.ChannelCapability) *CapabilityR
 // Include every privileged block in order; never interpret nested roles inside
 // user input or include the conversation in the fingerprint. Only the last
 // user turn is inspected for a conflicting format or override request.
-func capabilityInstructions(fields map[string]gjson.Result) (string, bool, bool) {
+func capabilityInstructions(fields map[string]gjson.Result, userText *string) (string, bool, bool) {
 	var system strings.Builder
 	var user gjson.Result
 	var afterTool bool
@@ -203,6 +217,9 @@ func capabilityInstructions(fields map[string]gjson.Result) (string, bool, bool)
 			text = part.Get("text").String()
 			afterTool = afterTool || part.Get("type").String() == "tool_result" || part.Get("functionResponse").Exists() || part.Get("function_response").Exists()
 		}
+		if part.Type == gjson.String || part.Get("text").Type == gjson.String {
+			*userText = text
+		}
 		// Scan the boundaries of a long turn without running regexes over
 		// documents or base64 media. The middle is not used to infer rules.
 		if len(text) > 4096 {
@@ -211,6 +228,9 @@ func capabilityInstructions(fields map[string]gjson.Result) (string, bool, bool)
 		valid = parts <= 64 && !ruleOverride.MatchString(text)
 		return valid
 	})
+	if parts != 1 {
+		*userText = ""
+	}
 	return strings.TrimSpace(system.String()), afterTool, valid
 }
 
@@ -416,6 +436,9 @@ func (r *CapabilityRules) Evaluate(answer CapabilityAnswer) (bool, string) {
 	}
 	if r.tool != "" {
 		return false, "tool"
+	}
+	if r.recall != nil {
+		return r.recall.evaluate(text)
 	}
 	// A structured reply can itself be encoded inside the wire's text field.
 	// An analysis limit is never a format violation.

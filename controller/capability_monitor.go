@@ -34,6 +34,7 @@ type capabilityPolicies struct {
 	alternatives   map[capabilityRoute][]*model.ChannelCapability
 	health         map[int]*capabilityHealthTargets
 	gemini         map[int]bool
+	recall         sync.Map // profile ID -> active account-scoped guards, bounded by registered profiles
 	geminiPassive  sync.Map // capabilityRoute -> newly registered protocol, or nil if suppressed
 }
 
@@ -170,7 +171,10 @@ func refreshCapabilityPolicies() {
 			}
 		}
 		// Only the worker and the admin API decode protocol history.
-		p.ProtocolData = ""
+		if guards := service.ActiveRecallGuards(p, refreshed); len(guards) > 0 {
+			snapshot.recall.Store(p.ID, guards)
+		}
+		p.ProtocolData, p.RecallData = "", ""
 		snapshot.profiles[capabilityRoute{p.ChannelID, p.Model, p.Protocol, p.KeyFingerprint}] = p
 		snapshot.protocolOwners[capabilityRoute{channel: p.ChannelID, model: p.Model, key: p.KeyFingerprint}] = p
 		if p.KeyFingerprint != "" {
@@ -332,7 +336,8 @@ func flushCapabilityObservations() {
 		remaining--
 		var reason string
 		var version int64
-		var learned bool
+		var learned, recallChanged bool
+		var guards []service.RecallGuard
 		err := model.UpdateCapabilityContext(ctx, id, func(p *model.ChannelCapability) error {
 			version = p.ConfigVersion
 			p.GeminiChannel = snapshot.gemini[p.ChannelID]
@@ -364,7 +369,12 @@ func flushCapabilityObservations() {
 				return model.ErrCapabilityChanged
 			}
 			if len(samples) > 0 {
+				before := p.RecallData
 				target := service.LearnCapabilityBehavior(p, samples, snapshot.settings.AnomalyThreshold, now)
+				if p.RecallData != before || learned && p.RecallData != "" {
+					guards = service.ActiveRecallGuards(p, time.Now())
+					recallChanged = true
+				}
 				if target > 0 && target <= p.ProbeTarget && p.BehaviorRetest && !p.Locked &&
 					snapshot.settings.ProbesEnabled && (!snapshot.settings.GeminiOnly || p.GeminiChannel) && min(snapshot.settings.DailyTokens, snapshot.settings.ChannelDailyTokens) > 0 {
 					p.BehaviorTarget, p.BehaviorPendingAt = target, now
@@ -388,6 +398,15 @@ func flushCapabilityObservations() {
 				return // Avoid a burst of failed writes when storage is unavailable.
 			}
 			continue
+		}
+		// Publish only after commit. Other instances pick up the same bounded
+		// data on their normal policy refresh, without blocking relay workers.
+		if recallChanged {
+			if len(guards) > 0 {
+				snapshot.recall.Store(id, guards)
+			} else {
+				snapshot.recall.Delete(id)
+			}
 		}
 		if reason != "" {
 			capabilityRuntime.probes.Load().submit(capabilityProbeJob{id: id, version: version, reason: reason, learned: learned})

@@ -31,6 +31,11 @@ import (
 // conversion pipeline, including provider usage and downstream stream handling.
 func (f capabilityFixture) relayGeminiProtocol(t *testing.T, format types.RelayFormat, path string, payload gin.H) *httptest.ResponseRecorder {
 	t.Helper()
+	return f.relayGeminiStatus(t, format, path, payload, http.StatusOK)
+}
+
+func (f capabilityFixture) relayGeminiStatus(t *testing.T, format types.RelayFormat, path string, payload gin.H, status int) *httptest.ResponseRecorder {
+	t.Helper()
 	body, err := common.Marshal(payload)
 	require.NoError(t, err)
 	rec := httptest.NewRecorder()
@@ -47,7 +52,7 @@ func (f capabilityFixture) relayGeminiProtocol(t *testing.T, format types.RelayF
 	common.SetContextKey(c, constant.ContextKeyUserSetting, dto.UserSetting{BillingPreference: "wallet_only"})
 	require.Nil(t, middleware.SetupContextForSelectedChannel(c, &f.channel, f.channel.Models))
 	Relay(c, format)
-	require.Equal(t, http.StatusOK, rec.Code, "%s: %s", path, rec.Body.String())
+	require.Equal(t, status, rec.Code, "%s: %s", path, rec.Body.String())
 	return rec
 }
 

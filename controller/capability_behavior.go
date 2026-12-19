@@ -277,6 +277,10 @@ func (job behaviorWork) analyze() {
 			job.check.skip.Store(true)
 			return
 		}
+		if challenge := job.check.rules.RecallIdentity(); challenge != "" {
+			job.check.duplicate = challenge
+			return
+		}
 		// Preserve the existing replay identifier without concatenating and
 		// converting multi-megabyte bodies into another large allocation.
 		mac := hmac.New(sha256.New, []byte(common.CryptoSecret))
@@ -314,6 +318,9 @@ func (job behaviorWork) analyze() {
 		return
 	}
 	sample.Fingerprint = common.GenerateHMAC("capability/group/" + string(id))[:32]
+	if obs.Protocol != nil && job.upstream == job.profile.UpstreamModel && obs.UserID > 0 && obs.Protocol.Stream == job.stream {
+		sample.Wire = obs.Protocol.UpstreamProtocol
+	}
 	sample.Actor = common.GenerateHMAC("capability/user/" + strconv.Itoa(obs.UserID))[:16]
 	sample.KeyFingerprint = job.key
 	sample.Duplicate = job.check.duplicate

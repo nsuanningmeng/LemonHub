@@ -194,3 +194,25 @@ func (p *ChannelCapability) checkUpstreamProbe(tx *gorm.DB, probe *CapabilityPro
 	}
 	return ErrCapabilityCooldown
 }
+
+// Only an automatic increase can reuse the last fully successful, smaller
+// sample. Check its resolved model, wire and credential under the admission
+// lock. LastResult alone can also describe a diagnostic on another path.
+func (p *ChannelCapability) canReuseProbeControl(tx *gorm.DB, probe CapabilityProbe) (bool, error) {
+	if probe.Reason != "health_check" && probe.Reason != "initial" || probe.DiagnosticOnly ||
+		probe.UpstreamHash == "" || p.ProbeProtocol != probe.UpstreamProtocol || p.Protocol != probe.ProbeIngress ||
+		p.LastProbeAt <= 0 || p.LastProbeAt > probe.StartedAt || probe.StartedAt-p.LastProbeAt > 30*86400 ||
+		p.State != "normal" || p.LastResult != "ok" || p.ProbeMisses != 0 || p.ProbeFailures != 0 ||
+		p.ProbeStep != probe.Target || p.ReliableTokens <= 0 || p.ReliableTokens >= probe.Target {
+		return false, nil
+	}
+	var prior CapabilityProbe
+	res := tx.Where("profile_id = ? AND started_at = ?", p.ID, p.LastProbeAt).Order("id DESC").Limit(1).Find(&prior)
+	if res.Error != nil || res.RowsAffected == 0 {
+		return false, res.Error
+	}
+	return prior.ConfigVersion == p.ConfigVersion && prior.UpstreamHash == probe.UpstreamHash &&
+		prior.ProbeIngress == probe.ProbeIngress && !prior.DiagnosticOnly && prior.Result == "ok" &&
+		prior.FinishedAt > 0 && prior.Target < probe.Target && prior.Target >= p.ReliableTokens &&
+		prior.Instruction && prior.Head && prior.Middle && prior.Tail, nil
+}

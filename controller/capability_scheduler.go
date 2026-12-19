@@ -122,7 +122,10 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 	}
 	target := capabilityProbeTarget(p, reason)
 	// Check the cheapest possible cost before preparing a large payload.
-	minimum := int64(target + (target+3)/4 + 640 + 2*capabilityProbeOutputLimit(p))
+	minimum := int64(target + (target+3)/4 + capabilityProbeOutputLimit(p))
+	if p.ProbeStep != target || p.LastResult != "ok" || (reason != "health_check" && reason != "initial") {
+		minimum += int64(640 + capabilityProbeOutputLimit(p))
+	}
 	if min(settings.DailyTokens, settings.ChannelDailyTokens) < minimum {
 		return result, model.ErrCapabilityBudget
 	}
@@ -178,9 +181,15 @@ func (q *capabilityProbeQueue) schedule(job capabilityProbeJob) (result model.Ca
 		model.CapabilityProbeRoute{
 			Protocol: baseline.Protocol, Ingress: plan.ingress, Source: plan.source, TimeoutSeconds: sample.TimeoutSeconds,
 			DiagnosticOnly: plan.diagnosticOnly, KeyFingerprint: baseline.KeyFingerprint, UpstreamModel: baseline.UpstreamModel,
+			ControlTokens: baseline.ReservedTokens,
 		})
 	if err != nil {
 		return result, err
+	}
+	if result.ReservedTokens == sample.ReservedTokens {
+		// Admission verified a recent, smaller success on this exact path
+		// and reserved only the larger request. Do not repay the control.
+		baseline = nil
 	}
 	if reason != "manual" {
 		runCapabilityProbe(ctx, result, baseline, sample, protocolKey)
@@ -242,25 +251,27 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 	if ctx.Err() != nil || capabilityOverloaded() {
 		return
 	}
-	probe.TimeoutSeconds = baseline.TimeoutSeconds
-	first := baseline.Run()
-	probe.Tokens = baseline.charge(first)
-	if first.Status != "ok" {
-		// Even an explicit overflow at baseline says nothing about the
-		// (unsent) long sample.
-		if first.Status != "overflow" {
-			probe.Result = first.Status
+	if baseline != nil {
+		probe.TimeoutSeconds = baseline.TimeoutSeconds
+		first := baseline.Run()
+		probe.Tokens = baseline.charge(first)
+		if first.Status != "ok" {
+			// Even an explicit overflow at baseline says nothing about the
+			// (unsent) long sample.
+			if first.Status != "overflow" {
+				probe.Result = first.Status
+			}
+			return
 		}
-		return
-	}
-	if !first.Instruction || !first.Head || !first.Middle || !first.Tail {
-		probe.Instruction, probe.Head, probe.Middle, probe.Tail = first.Instruction, first.Head, first.Middle, first.Tail
-		probe.Result = "baseline"
-		return
-	}
-	// A changed profile or disabled switch stops the costly second dispatch.
-	if probe.Tokens > baseline.ReservedTokens || ctx.Err() != nil {
-		return
+		if !first.Instruction || !first.Head || !first.Middle || !first.Tail {
+			probe.Instruction, probe.Head, probe.Middle, probe.Tail = first.Instruction, first.Head, first.Middle, first.Tail
+			probe.Result = "baseline"
+			return
+		}
+		// A changed profile or disabled switch stops the costly second dispatch.
+		if probe.Tokens > baseline.ReservedTokens || ctx.Err() != nil {
+			return
+		}
 	}
 	if capabilityOverloaded() {
 		return
@@ -304,7 +315,7 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 	if r.Status != "ok" {
 		// The same endpoint already answered the short sample. Conflicting
 		// evidence in one run cannot establish a protocol refusal.
-		if r.Status != "protocol_unsupported" {
+		if baseline == nil || r.Status != "protocol_unsupported" {
 			probe.Result = r.Status
 		}
 		return
@@ -325,6 +336,9 @@ func runCapabilityProbe(ctx context.Context, probe model.CapabilityProbe, baseli
 		probe.Result = "recall"
 		if probe.Target >= 4096 && r.InputTokens > 0 && r.InputTokens*10 < probe.Target*7 {
 			probe.Result = "truncated"
+		} else if !r.Head && !r.Instruction && r.Tail {
+			// Severe front loss can leave the tail as the sole valid marker.
+			probe.Result = "head_loss"
 		}
 	case !r.Instruction:
 		probe.Result = "instruction"
@@ -339,9 +353,16 @@ func applyCapabilityProbeResult(p *model.ChannelCapability, probe model.Capabili
 	}
 	switch probe.Result {
 	case "ok", "instruction", "overflow", "recall", "head_loss", "truncated":
-		p.Consecutive, p.LastActor, p.SuspectTokens = 0, "", 0
-		p.ProbeFailures, p.ProbeRetryAt = 0, 0
+		applyCapabilityMeasurement(p, probe, verified)
 	case "output_overrun":
+		// A complete long answer with the independent tail but neither
+		// system nor head code can confirm loss even if it was over budget.
+		// A short overrun never sets the long sample's markers. Never learn
+		// a successful bound or release protection on an overrun.
+		if !probe.Instruction && !probe.Head && probe.Tail {
+			probe.Result = "head_loss"
+			applyCapabilityMeasurement(p, probe, 0)
+		}
 		// No more automatic spending until an operator verifies the
 		// provider's caps or resets learning on this route.
 		p.ProbeFailures, p.ProbeStep, p.ProbeRetryAt = 3, 0, 0
@@ -372,11 +393,23 @@ func applyCapabilityProbeResult(p *model.ChannelCapability, probe model.Capabili
 		// Transport, authentication and protocol errors do not measure capacity.
 		return
 	}
+}
+
+func applyCapabilityMeasurement(p *model.ChannelCapability, probe model.CapabilityProbe, verified int) {
+	p.Consecutive, p.LastActor, p.SuspectTokens = 0, "", 0
+	p.ProbeFailures, p.ProbeRetryAt = 0, 0
 	if probe.Result == "ok" {
 		// A smaller success supplies a usable bound, but cannot clear a
 		// failure at a larger size. A confirmed failure needs two fresh
 		// successes at the disputed size before that protection is lifted.
 		if p.ProbeBoundary > 0 && probe.Target >= p.ProbeBoundary {
+			if p.ProbeMisses >= 2 && (verified <= p.ReliableTokens || int64(verified)*10 < int64(p.ProbeBoundary)*9) {
+				// Require a measured input near the failed size, allowing 10%
+				// tokenizer drift. Merely passing the lower control proves little.
+				p.ProbeRecoveries, p.ProbeStep, p.State = 0, p.ProbeBoundary, "degraded"
+				p.ProbeRetryAt = probe.StartedAt + 7*86400
+				return
+			}
 			if p.ProbeMisses >= 2 && p.ProbeRecoveries == 0 {
 				p.ProbeRecoveries, p.ProbeStep, p.State = 1, p.ProbeBoundary, "recovery"
 				return

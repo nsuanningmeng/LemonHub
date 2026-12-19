@@ -209,12 +209,15 @@ func persistCapabilityChanges(tx *gorm.DB, before, profile *ChannelCapability) e
 	if before.RouteHash != profile.RouteHash || before.UpstreamModel != profile.UpstreamModel ||
 		before.ChannelID != profile.ChannelID || before.Model != profile.Model ||
 		before.Protocol != profile.Protocol || before.KeyFingerprint != profile.KeyFingerprint {
-		profile.ProtocolData = ""
+		profile.ProtocolData, profile.RecallData = "", ""
 		// The old worker still owns its lease and must settle the cost.
 		// Its result must never become the first result on the new route.
 		profile.ProbeRouteChanged = profile.RunningProbeID != 0
 	}
 	omit := []string{"id", "identity_hash", "last_probe_at", "deleted_at"}
+	if before.RecallData == profile.RecallData {
+		omit = append(omit, "recall_data")
+	}
 	if before.BehaviorData == profile.BehaviorData {
 		omit = append(omit, "behavior_data")
 	}
@@ -236,7 +239,7 @@ func (p *ChannelCapability) ResetRoute(hash, upstream string) {
 	p.DeclineTokens, p.DeclineUntil, p.DeclineKey, p.DeclineStream = 0, 0, "", false
 	p.ProbeFailures, p.ProbeRetryAt, p.ProbeStep, p.ProbeMisses, p.ProbeRecoveries = 0, 0, 0, 0, 0
 	p.DemandTokens, p.ReliableTokens, p.ProbeBoundary, p.ProbeKey, p.ProbeProtocol = 0, 0, 0, "", ""
-	p.ProtocolData = ""
+	p.ProtocolData, p.RecallData = "", ""
 	p.State, p.LastResult, p.LastActor = "unknown", "", ""
 	p.BehaviorData, p.BehaviorKey, p.BehaviorTarget, p.BehaviorPendingAt = "", "", 0, 0
 	p.VerifiedTokens, p.InstructionTokens, p.FailedTokens, p.ObservedTokens, p.SuspectTokens = 0, 0, 0, 0, 0
@@ -417,6 +420,7 @@ type CapabilityProbeRoute struct {
 	KeyFingerprint, UpstreamModel string
 	DiagnosticOnly                bool
 	TimeoutSeconds                int
+	ControlTokens                 int // short sample already included in the requested reservation
 }
 
 // ReserveCapabilityProbeWithProtocol takes the singleton settings row lock before
@@ -538,16 +542,6 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 				return ErrCapabilityChanged
 			}
 		}
-		total, channelTokens, err := capabilityProbeUsage(tx, now, profile.ChannelID)
-		if err != nil {
-			return err
-		}
-		amount := int64(tokens)
-		if settings.DailyTokens < amount || settings.ChannelDailyTokens < amount ||
-			total > settings.DailyTokens-amount || channelTokens > settings.ChannelDailyTokens-amount {
-			return ErrCapabilityBudget
-		}
-
 		probe = CapabilityProbe{
 			ProfileID: id, ChannelID: profile.ChannelID, Identity: profile.Identity,
 			ConfigVersion: version, Reason: reason, Result: "running",
@@ -558,6 +552,25 @@ func ReserveCapabilityProbeWithProtocol(ctx context.Context, id int, reason stri
 		if err := profile.checkUpstreamProbe(tx, &probe, route, settings.CooldownHours); err != nil {
 			return err
 		}
+		if route.ControlTokens > 0 && route.ControlTokens <= tokens-target {
+			reuse, err := profile.canReuseProbeControl(tx, probe)
+			if err != nil {
+				return err
+			}
+			if reuse {
+				probe.ReservedTokens -= route.ControlTokens
+			}
+		}
+		total, channelTokens, err := capabilityProbeUsage(tx, now, profile.ChannelID)
+		if err != nil {
+			return err
+		}
+		amount := int64(probe.ReservedTokens)
+		if settings.DailyTokens < amount || settings.ChannelDailyTokens < amount ||
+			total > settings.DailyTokens-amount || channelTokens > settings.ChannelDailyTokens-amount {
+			return ErrCapabilityBudget
+		}
+
 		if err := checkProbeConcurrency(tx, now, profile.ChannelID, false); err != nil {
 			return err
 		}

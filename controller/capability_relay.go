@@ -120,7 +120,7 @@ func (s *capabilityPolicies) alternative(c *gin.Context, info *relaycommon.Relay
 			return nil
 		}
 		p := s.profiles[capabilityRoute{channel: ch.Id, model: route.model, protocol: route.protocol}]
-		if p == nil || service.CapabilityRouteHash(ch, route.model) != p.RouteHash {
+		if p == nil || service.CapabilityRouteHash(ch, route.model) != p.RouteHash || s.recallAction(p, info, "") != "" {
 			continue
 		}
 		if ch.Type == constant.ChannelTypeAdvancedCustom {
@@ -137,6 +137,16 @@ func (s *capabilityPolicies) alternative(c *gin.Context, info *relaycommon.Relay
 		}
 	}
 	return nil
+}
+
+// Passive losses are scoped to the caller. They never supply a safe
+// trimming threshold. Check this on the original and any candidate route.
+func (s *capabilityPolicies) recallAction(p *model.ChannelCapability, info *relaycommon.RelayInfo, key string) string {
+	raw, ok := s.recall.Load(p.ID)
+	if !ok {
+		return ""
+	}
+	return service.RecallGuardAction(raw.([]service.RecallGuard), info, key, p.UpstreamModel)
 }
 
 func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *model.Channel) (*model.Channel, *model.ChannelCapability, *types.NewAPIError) {
@@ -156,7 +166,8 @@ func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *mod
 		return ch, nil, nil
 	}
 	origin := p
-	policy, reason := service.ResolveCapabilityProtection(*p, info.Request, capabilityCredential(c), info.IsStream)
+	credential := capabilityCredential(c)
+	policy, reason := service.ResolveCapabilityProtection(*p, info.Request, credential, info.IsStream)
 	if p.Strategy == "auto" && policy.Reminder != "" && p.Reminder == "" {
 		// Parameter overrides can replace the original instructions after this
 		// point. Never privilege a client constraint over administrator policy.
@@ -166,6 +177,9 @@ func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *mod
 		}
 	}
 	req, action := applyCapabilityPolicy(c, info, policy)
+	if decision := s.recallAction(origin, info, credential); decision != "" && action != "reject" {
+		req, action, reason = info.Request, decision, "prefix_loss"
+	}
 	applied := action
 	if action == "reroute" {
 		if alt := s.alternative(c, info, route); alt != nil {
@@ -176,12 +190,12 @@ func checkCapabilityAttempt(c *gin.Context, info *relaycommon.RelayInfo, ch *mod
 				p = s.match(c, route)
 				if p != nil {
 					alternate := capabilityDestination(*p)
-					if alternate.ContextLimit > 0 || alternate.VerifiedTokens > 0 {
+					if (alternate.ContextLimit > 0 || alternate.VerifiedTokens > 0) && s.recallAction(p, info, capabilityCredential(c)) == "" {
 						req, action = applyCapabilityPolicy(c, info, alternate)
 					}
 				}
 			}
-		} else if origin.Strategy == "auto" && !service.CapabilityHasExternalContext(info.Request) {
+		} else if origin.Strategy == "auto" && reason != "prefix_loss" && !service.CapabilityHasExternalContext(info.Request) {
 			policy.Strategy = "trim"
 			req, action = applyCapabilityPolicy(c, info, policy)
 			applied = action

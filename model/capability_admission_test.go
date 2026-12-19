@@ -311,3 +311,48 @@ func TestCapabilityLegacyManagedHealthProbeRequiresNewDemand(t *testing.T) {
 		}
 	}
 }
+
+func TestAutomaticCapabilityGrowthRequiresExactRecentControl(t *testing.T) {
+	setupCapabilityStore(t)
+	settings := CapabilitySettings{Enabled: true, ProbesEnabled: true, DailyTokens: 15000, ChannelDailyTokens: 15000, CooldownHours: 24}
+	require.NoError(t, SaveCapabilitySettings(settings))
+	p := ChannelCapability{Identity: "control", ChannelID: 7, Model: "alias", UpstreamModel: "mapped", RouteHash: "route", Protocol: "gemini", ConfigVersion: 3, AutoProbe: true, InitialProbeMode: "health_check", ProbeTarget: 11264}
+	require.NoError(t, CreateCapability(&p))
+	route := CapabilityProbeRoute{Protocol: "gemini", Ingress: "gemini", Source: "health_check", UpstreamModel: "mapped", KeyFingerprint: "key1", ControlTokens: 900}
+	first, err := ReserveCapabilityProbeWithProtocol(t.Context(), p.ID, "health_check", 11400, 3, 8192, "", route)
+	require.NoError(t, err)
+	first.Result, first.Instruction, first.Head, first.Middle, first.Tail = "ok", true, true, true, true
+	require.NoError(t, FinishCapabilityProbe(first, func(current *ChannelCapability) {
+		current.State, current.ProbeProtocol, current.ProbeStep, current.ReliableTokens, current.DemandTokens = "normal", "gemini", 11264, 8192, 11000
+	}))
+	// Only the larger sample would fit today. Without an exact control the
+	// complete pair must remain budgeted and no reservation may be made.
+	for _, tc := range []struct {
+		name, key, upstream string
+		days                int64
+		version             int64
+		diagnostic          bool
+	}{
+		{"different credential", "key2", "mapped", 2, 3, false},
+		{"different resolved model", "key1", "other", 2, 3, false},
+		{"expired", "key1", "mapped", 31, 3, false},
+		{"superseded version", "key1", "mapped", 2, 4, false},
+		{"previous diagnostic", "key1", "mapped", 2, 3, true},
+		{"same path", "key1", "mapped", 2, 3, false},
+	} {
+		past := GetDBTimestamp() - tc.days*86400
+		require.NoError(t, DB.Model(&first).Updates(map[string]any{"started_at": past, "finished_at": past + 1, "diagnostic_only": tc.diagnostic}).Error)
+		require.NoError(t, DB.Model(&p).Updates(map[string]any{"last_probe_at": past, "config_version": tc.version}).Error)
+		route.KeyFingerprint, route.UpstreamModel = tc.key, tc.upstream
+		_, err = ReserveCapabilityProbeWithProtocol(t.Context(), p.ID, "health_check", 15400, tc.version, 11264, "", route)
+		if tc.name != "same path" {
+			require.ErrorIs(t, err, ErrCapabilityBudget, tc.name)
+			continue
+		}
+		require.NoError(t, err)
+	}
+	total, usage, err := CapabilityUsageToday()
+	require.NoError(t, err)
+	assert.EqualValues(t, 14500, total)
+	assert.Equal(t, total, usage[p.ChannelID])
+}

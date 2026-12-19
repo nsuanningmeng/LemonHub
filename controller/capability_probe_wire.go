@@ -329,21 +329,23 @@ func (m capabilityMarkers) evaluate(protocol string, data []byte, outputLimit in
 	if !valid {
 		return result
 	}
-	// Even a reasoning-only or incomplete reply may have exceeded the
-	// paid output limit. Stop now, including when total is below reserve.
-	if output > outputLimit {
-		return capabilitySampleResult{Status: "output_overrun", InputTokens: input, Tokens: max(total, input+output), ExcessOutput: output - outputLimit}
-	}
-	if !ok || len(decoded.Tools) != 0 {
-		return result
-	}
+	// A failed generation still consumes the provider's budget. Preserve
+	// credible counters and keep complete marker evidence independent from
+	// the cost breaker. Incomplete replies never establish marker evidence.
 	result.InputTokens, result.Tokens = input, total
-	answer := strings.TrimSpace(decoded.Text)
-	result.Status = "ok"
-	result.Instruction = strings.HasPrefix(answer, m.prefix)
-	result.Head = strings.Contains(answer, m.head)
-	result.Middle = strings.Contains(answer, m.middle)
-	result.Tail = strings.Contains(answer, m.tail)
+	if ok && len(decoded.Tools) == 0 {
+		answer := strings.TrimSpace(decoded.Text)
+		result.Status = "ok"
+		result.Instruction = strings.HasPrefix(answer, m.prefix)
+		result.Head = strings.Contains(answer, m.head)
+		result.Middle = strings.Contains(answer, m.middle)
+		result.Tail = strings.Contains(answer, m.tail)
+	}
+	if output > outputLimit {
+		result.Status = "output_overrun"
+		result.Tokens = max(total, input+output)
+		result.ExcessOutput = output - outputLimit
+	}
 	return result
 }
 
@@ -375,7 +377,9 @@ func capabilityReportedUsage(response gjson.Result) (int, int, int, bool) {
 		}
 		return n
 	}
-	input := max(count("prompt_tokens"), count("input_tokens"), count("promptTokenCount"))
+	prompt := count("promptTokenCount")
+	toolInput := count("toolUsePromptTokenCount")
+	input := max(count("prompt_tokens"), count("input_tokens"), prompt+toolInput)
 	if response.Get("content").IsArray() && usage.Get("input_tokens").Exists() {
 		input += count("cache_read_input_tokens") + max(count("cache_creation_input_tokens"),
 			count("cache_creation.ephemeral_5m_input_tokens")+count("cache_creation.ephemeral_1h_input_tokens"))
@@ -385,14 +389,14 @@ func capabilityReportedUsage(response gjson.Result) (int, int, int, bool) {
 	// Some compatible providers include thoughts in candidates. Only trust
 	// that interpretation when the complete usage arithmetic supports it.
 	gemini := candidates + thoughts
-	if input > 0 && thoughts > 0 && candidates >= thoughts && input+candidates == total {
+	if prompt > 0 && thoughts > 0 && candidates >= thoughts && prompt+toolInput+candidates == total {
 		gemini = candidates
 	}
 	output := max(count("completion_tokens"), count("output_tokens"), gemini)
-	if input > 0 {
+	if input > toolInput {
 		output = max(output, total-input)
 	}
-	if input > 0 && output > 0 {
+	if input > toolInput && output > 0 {
 		total = max(total, input+output)
 	} else if total <= max(input, output) {
 		// A completed marker reply contains both an input and an output.

@@ -357,7 +357,8 @@ func TestCapabilitySampleIgnoresNonAnswerMarkers(t *testing.T) {
 		{"chat", "not-json"},
 	} {
 		result := markers.evaluate(tt.protocol, []byte(tt.response), 128)
-		assert.Equal(t, capabilitySampleResult{Status: "error"}, result, tt.response)
+		assert.Equal(t, "error", result.Status, tt.response)
+		assert.False(t, result.Instruction || result.Head || result.Middle || result.Tail, tt.response)
 	}
 }
 

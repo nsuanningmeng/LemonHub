@@ -121,7 +121,7 @@ type capabilitySampleResult struct {
 // Unknown or implausibly low input usage cannot release a reservation.
 // If output alone exceeds its cap, account for that excess as well.
 func (s *capabilitySample) charge(result capabilitySampleResult) int {
-	if result.InputTokens < s.InputTokens/2 || result.Tokens < s.InputTokens/2 {
+	if result.Status != "ok" && result.Status != "output_overrun" || result.InputTokens < s.InputTokens/2 || result.Tokens < s.InputTokens/2 {
 		return max(s.ReservedTokens+result.ExcessOutput, result.InputTokens, result.Tokens)
 	}
 	return result.Tokens

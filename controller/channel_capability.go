@@ -71,9 +71,11 @@ type capabilityProtocolSelection struct {
 type capabilityView struct {
 	ProtocolSelection capabilityProtocolSelection `json:"protocol_selection"`
 	model.ChannelCapability
-	Behavior         service.BehaviorSummary `json:"behavior"`
-	EffectiveTokens  int                     `json:"effective_tokens"`
-	ProbeOutputLimit int                     `json:"probe_output_limit"`
+	Behavior          service.BehaviorSummary `json:"behavior"`
+	RecallGuardTokens int                     `json:"recall_guard_tokens,omitempty"`
+	RecallGuardUntil  int64                   `json:"recall_guard_until,omitempty"`
+	EffectiveTokens   int                     `json:"effective_tokens"`
+	ProbeOutputLimit  int                     `json:"probe_output_limit"`
 }
 
 func channelCapabilityView(p model.ChannelCapability, peers ...model.ChannelCapability) capabilityView {
@@ -96,7 +98,17 @@ func channelCapabilityView(p model.ChannelCapability, peers ...model.ChannelCapa
 			}
 		}
 	}
-	p.BehaviorData, p.ProtocolData = "", ""
+	var guardTokens int
+	var guardUntil int64
+	for _, g := range service.ActiveRecallGuards(&p, time.Now()) {
+		if guardTokens == 0 || g.Tokens < guardTokens {
+			guardTokens = g.Tokens
+		}
+		if guardUntil == 0 || g.Until < guardUntil {
+			guardUntil = g.Until
+		}
+	}
+	p.BehaviorData, p.ProtocolData, p.RecallData = "", "", ""
 	window := service.CapabilityProtectionWindow(p)
 	if p.State == "stale" {
 		window, p.ProtectionReason = 0, "route_changed"
@@ -104,6 +116,8 @@ func channelCapabilityView(p model.ChannelCapability, peers ...model.ChannelCapa
 		switch {
 		case p.Strategy == "monitor" && p.ReinforceAt == 0:
 			p.ProtectionReason = "monitor"
+		case guardTokens > 0:
+			p.ProtectionReason = "prefix_loss"
 		case p.Strategy == "auto" && p.DeclineUntil > time.Now().Unix():
 			p.ProtectionReason = "instruction_decline"
 		case p.Strategy == "auto" && p.State == "pending":
@@ -116,7 +130,7 @@ func channelCapabilityView(p model.ChannelCapability, peers ...model.ChannelCapa
 			p.ProtectionReason = "within_window"
 		}
 	}
-	return capabilityView{EffectiveTokens: window, ChannelCapability: p, ProtocolSelection: selection, Behavior: summary, ProbeOutputLimit: capabilityProbeOutputLimit(p)}
+	return capabilityView{RecallGuardTokens: guardTokens, RecallGuardUntil: guardUntil, EffectiveTokens: window, ChannelCapability: p, ProtocolSelection: selection, Behavior: summary, ProbeOutputLimit: capabilityProbeOutputLimit(p)}
 }
 
 func ListChannelCapabilities(c *gin.Context) {
@@ -174,6 +188,7 @@ func ListChannelCapabilities(c *gin.Context) {
 			}
 			view := channelCapabilityView(p, peers...)
 			if !settings.Enabled {
+				view.RecallGuardTokens, view.RecallGuardUntil = 0, 0
 				view.EffectiveTokens, view.ProtectionReason = 0, "disabled"
 			}
 			views = append(views, view)
@@ -281,7 +296,7 @@ func (edit capabilityEdit) apply(p *model.ChannelCapability) error {
 		if p.BehaviorMode != edit.BehaviorMode || p.RequireJSON != edit.RequireJSON ||
 			p.RequiredText != edit.RequiredText || p.ForbiddenText != edit.ForbiddenText ||
 			p.ReplyLanguage != edit.ReplyLanguage || p.RequiredTool != edit.RequiredTool {
-			p.BehaviorData = ""
+			p.BehaviorData, p.RecallData = "", ""
 			p.DeclineTokens, p.DeclineUntil, p.DeclineKey, p.DeclineStream = 0, 0, "", false
 		}
 		p.BehaviorMode, p.RequireJSON = edit.BehaviorMode, edit.RequireJSON
@@ -291,6 +306,7 @@ func (edit capabilityEdit) apply(p *model.ChannelCapability) error {
 	}
 	p.BehaviorTarget, p.BehaviorPendingAt, p.BehaviorKey = 0, 0, ""
 	p.ProtectionAction, p.ProtectionReason, p.ProtectionAt = "", "", 0
+	p.RecallData = ""
 	p.Strategy, p.ContextLimit, p.ReserveTokens = edit.Strategy, edit.ContextLimit, edit.ReserveTokens
 	p.ReinforceAt, p.Reminder = edit.ReinforceAt, strings.TrimSpace(edit.Reminder)
 	if edit.InitialProbeMode != "" {

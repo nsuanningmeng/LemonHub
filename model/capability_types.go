@@ -58,6 +58,7 @@ type ChannelCapability struct {
 	ReplyLanguage     string `json:"reply_language" gorm:"size:8"`
 	RequiredTool      string `json:"required_tool" gorm:"size:64"`
 	BehaviorRetest    bool   `json:"behavior_retest"`
+	RecallData        string `json:"-" gorm:"type:text"`
 	BehaviorData      string `json:"-" gorm:"type:text"`
 	BehaviorTarget    int    `json:"-"`
 	BehaviorKey       string `json:"-" gorm:"size:24"`

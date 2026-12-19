@@ -16,6 +16,7 @@ type BehaviorSample struct {
 	Fingerprint    string
 	KeyFingerprint string
 	Failure        string
+	Wire           string
 	Actor          string
 	Duplicate      string
 	Tokens         int
@@ -48,7 +49,7 @@ type BehaviorSummary struct {
 }
 
 var behaviorSizes = [...]int{0, 8192, 16384, 32768, 65536, 131072}
-var behaviorFailures = [...]string{"json", "required", "forbidden", "language", "tool"}
+var behaviorFailures = [...]string{"json", "required", "forbidden", "language", "tool", "prefix_loss"}
 
 // Only eight active rule sets, seven UTC days and 384 recent replay IDs are
 // retained. These fixed bounds fit a MySQL TEXT even with every bucket active.
@@ -177,6 +178,9 @@ func LearnCapabilityBehavior(p *model.ChannelCapability, samples []BehaviorSampl
 		if seen[replay] {
 			counts.Duplicates++
 			continue
+		}
+		if sample.Failure == "prefix_loss" {
+			learnRecallLoss(p, sample, now)
 		}
 		group := h.Groups[key]
 		if group == nil {
