@@ -17,9 +17,17 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useEffect, useId, useRef } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 
+import { CaptchaRetry } from './captcha-retry'
+import { loadCaptchaScript } from './captcha-script'
 import type { CaptchaChannelProps } from './types'
+
+const geetestScript = {
+  id: 'geetest-gt4',
+  src: 'https://static.geetest.com/v4/gt4.js',
+  isReady: () => typeof window.initGeetest4 === 'function',
+}
 
 interface GeetestInstance {
   appendTo: (selector: string) => void
@@ -65,12 +73,14 @@ export function Geetest({
 }: GeetestProps) {
   const containerId = useId().replaceAll(/[^a-zA-Z0-9_-]/g, '')
   const domId = `geetest-${containerId}`
+  const [failed, setFailed] = useState(false)
   const onVerifyRef = useRef(onVerify)
   const onExpireRef = useRef(onExpire)
   onVerifyRef.current = onVerify
   onExpireRef.current = onExpire
 
   useEffect(() => {
+    if (failed) return
     let cancelled = false
     let instance: GeetestInstance | undefined
 
@@ -89,36 +99,28 @@ export function Geetest({
           }
           instance = captcha
           captcha.onSuccess(() => {
+            if (cancelled) return
             const validate = captcha.getValidate()
             if (validate) onVerifyRef.current(JSON.stringify(validate))
           })
-          captcha.onError(() => onExpireRef.current?.())
+          captcha.onError(() => {
+            if (!cancelled) onExpireRef.current?.()
+          })
           captcha.appendTo(`#${domId}`)
         }
       )
     }
 
-    if (window.initGeetest4) {
-      render()
-    } else {
-      const scriptId = 'geetest-gt4'
-      const existing = document.querySelector<HTMLScriptElement>(`#${scriptId}`)
-      if (existing) {
-        existing.addEventListener('load', render, { once: true })
-      } else {
-        const s = document.createElement('script')
-        s.id = scriptId
-        s.src = 'https://static.geetest.com/v4/gt4.js'
-        s.async = true
-        s.addEventListener('load', render, { once: true })
-        document.head.appendChild(s)
-      }
-    }
+    const unsubscribe = loadCaptchaScript(geetestScript, render, () => {
+      setFailed(true)
+    })
     return () => {
       cancelled = true
+      unsubscribe()
       instance?.destroy?.()
     }
-  }, [captchaId, domId, product])
+  }, [captchaId, domId, product, failed])
 
+  if (failed) return <CaptchaRetry onRetry={() => setFailed(false)} />
   return <div id={domId} className={className} />
 }

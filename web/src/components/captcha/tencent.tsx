@@ -18,11 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
 import { CheckCircle2, ShieldCheck } from 'lucide-react'
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
+import { CaptchaRetry } from './captcha-retry'
+import { loadCaptchaScript } from './captcha-script'
 import type { CaptchaChannelProps } from './types'
 
 interface TencentCaptchaResult {
@@ -47,29 +49,10 @@ interface TencentProps extends CaptchaChannelProps {
   appId: string
 }
 
-const TENCENT_SCRIPT_ID = 'tencent-captcha-global'
-const TENCENT_SCRIPT_SRC =
-  'https://ca.turing.captcha.qcloud.com/TJNCaptcha-global.js'
-
-function loadTencentScript(): Promise<void> {
-  if (window.TencentCaptcha) return Promise.resolve()
-  return new Promise((resolve, reject) => {
-    const existing = document.getElementById(
-      TENCENT_SCRIPT_ID
-    ) as HTMLScriptElement | null
-    if (existing) {
-      existing.addEventListener('load', () => resolve())
-      existing.addEventListener('error', () => reject(new Error('load error')))
-      return
-    }
-    const s = document.createElement('script')
-    s.id = TENCENT_SCRIPT_ID
-    s.src = TENCENT_SCRIPT_SRC
-    s.async = true
-    s.onload = () => resolve()
-    s.onerror = () => reject(new Error('load error'))
-    document.head.appendChild(s)
-  })
+const tencentScript = {
+  id: 'tencent-captcha-global',
+  src: 'https://ca.turing.captcha.qcloud.com/TJNCaptcha-global.js',
+  isReady: () => typeof window.TencentCaptcha === 'function',
 }
 
 // Tencent Cloud Captcha (international edition). The widget is popup-based:
@@ -85,68 +68,87 @@ export function TencentCaptchaWidget({
   const containerRef = useRef<HTMLDivElement | null>(null)
   const [verified, setVerified] = useState(false)
   const [opening, setOpening] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const unsubscribe = useRef<(() => void) | null>(null)
 
-  const openCaptcha = async () => {
-    if (!containerRef.current) return
+  useEffect(() => () => unsubscribe.current?.(), [])
+
+  const openCaptcha = () => {
+    const container = containerRef.current
+    if (!container) return
     setOpening(true)
-    try {
-      await loadTencentScript()
-      if (!window.TencentCaptcha) throw new Error('script unavailable')
-      const captcha = new window.TencentCaptcha(
-        containerRef.current,
-        appId,
-        (res) => {
-          // Disaster-recovery tickets ("trerror_" prefix, errorCode set) are
-          // client-generated and always rejected by the backend, so treat
-          // them as a failed attempt instead of a token.
-          if (
-            res.ret === 0 &&
-            res.ticket &&
-            res.randstr &&
-            !res.errorCode &&
-            !res.ticket.startsWith('trerror')
-          ) {
-            setVerified(true)
-            onVerify(
-              JSON.stringify({ ticket: res.ticket, randstr: res.randstr })
-            )
-          } else if (res.ret !== 2) {
-            setVerified(false)
-            onExpire?.()
-          }
-        },
-        { userLanguage: i18next.language || 'zh-cn' }
-      )
-      captcha.show()
-    } catch {
-      onExpire?.()
-    } finally {
+    setFailed(false)
+
+    const fail = () => {
       setOpening(false)
+      setVerified(false)
+      setFailed(true)
+      if (verified) onExpire?.()
     }
+    const show = () => {
+      if (containerRef.current !== container || !window.TencentCaptcha) return
+      try {
+        const captcha = new window.TencentCaptcha(
+          container,
+          appId,
+          (res) => {
+            if (containerRef.current !== container) return
+            // Disaster-recovery tickets ("trerror_" prefix, errorCode set) are
+            // client-generated and always rejected by the backend, so treat
+            // them as a failed attempt instead of a token.
+            if (
+              res.ret === 0 &&
+              res.ticket &&
+              res.randstr &&
+              !res.errorCode &&
+              !res.ticket.startsWith('trerror')
+            ) {
+              setVerified(true)
+              onVerify(
+                JSON.stringify({ ticket: res.ticket, randstr: res.randstr })
+              )
+            } else if (res.ret !== 2) {
+              setVerified(false)
+              onExpire?.()
+            }
+          },
+          { userLanguage: i18next.language || 'zh-cn' }
+        )
+        captcha.show()
+        setOpening(false)
+      } catch {
+        fail()
+      }
+    }
+    unsubscribe.current = loadCaptchaScript(tencentScript, show, fail)
   }
 
   return (
     <div className={className}>
       <div ref={containerRef} />
-      <Button
-        type='button'
-        variant='outline'
-        className='w-full'
-        disabled={opening}
-        onClick={openCaptcha}
-      >
-        {verified ? (
-          <>
-            <CheckCircle2 className='me-2 h-4 w-4 text-emerald-500' />
-            {t('Verification passed')}
-          </>
-        ) : (
-          <>
-            <ShieldCheck className='me-2 h-4 w-4' />
-            {t('Click to complete human verification')}
-          </>
-        )}
-      </Button>
+      {failed ? (
+        <CaptchaRetry onRetry={openCaptcha} />
+      ) : (
+        <Button
+          type='button'
+          variant='outline'
+          className='h-auto min-h-9 w-full py-2 wrap-anywhere whitespace-normal'
+          disabled={opening}
+          onClick={openCaptcha}
+        >
+          {verified ? (
+            <>
+              <CheckCircle2 className='me-2 h-4 w-4 text-emerald-500' />
+              {t('Verification passed')}
+            </>
+          ) : (
+            <>
+              <ShieldCheck className='me-2 h-4 w-4' />
+              {t('Click to complete human verification')}
+            </>
+          )}
+        </Button>
+      )}
     </div>
   )
 }

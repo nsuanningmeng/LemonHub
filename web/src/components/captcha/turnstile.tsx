@@ -16,14 +16,26 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
+import { CaptchaRetry } from './captcha-retry'
+import { loadCaptchaScript } from './captcha-script'
 import type { CaptchaChannelProps } from './types'
+
+const turnstileScript = {
+  id: 'cf-turnstile',
+  src: 'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit',
+  isReady: () => typeof window.turnstile?.render === 'function',
+}
 
 declare global {
   interface Window {
     turnstile?: {
-      render: (element: HTMLElement, options: Record<string, unknown>) => void
+      render: (
+        element: HTMLElement,
+        options: Record<string, unknown>
+      ) => string | void
+      remove?: (id: string) => void
     }
   }
 }
@@ -39,46 +51,44 @@ export function Turnstile({
   className,
 }: TurnstileProps) {
   const ref = useRef<HTMLDivElement | null>(null)
+  const [failed, setFailed] = useState(false)
   const onVerifyRef = useRef(onVerify)
   const onExpireRef = useRef(onExpire)
   onVerifyRef.current = onVerify
   onExpireRef.current = onExpire
 
   useEffect(() => {
+    if (failed) return
+    let cancelled = false
+    let widgetId: string | void
+    const expire = () => {
+      if (!cancelled) onExpireRef.current?.()
+    }
+    const fail = () => setFailed(true)
     const render = () => {
       if (!ref.current || !window.turnstile) return
       try {
-        window.turnstile.render(ref.current, {
+        widgetId = window.turnstile.render(ref.current, {
           sitekey: siteKey,
-          callback: (token: string) => onVerifyRef.current(token),
-          'error-callback': () => onExpireRef.current?.(),
-          'expired-callback': () => onExpireRef.current?.(),
+          callback: (token: string) => {
+            if (!cancelled) onVerifyRef.current(token)
+          },
+          'error-callback': expire,
+          'expired-callback': expire,
         })
       } catch {
-        /* empty */
+        fail()
       }
     }
 
-    if (window.turnstile) {
-      render()
-      return
+    const unsubscribe = loadCaptchaScript(turnstileScript, render, fail)
+    return () => {
+      cancelled = true
+      unsubscribe()
+      if (widgetId) window.turnstile?.remove?.(widgetId)
     }
-    const scriptId = 'cf-turnstile'
-    const existingScript = document.querySelector<HTMLScriptElement>(
-      `#${scriptId}`
-    )
-    const script = existingScript || document.createElement('script')
-    script.addEventListener('load', render)
-    if (!existingScript) {
-      script.id = scriptId
-      script.src =
-        'https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit'
-      script.async = true
-      script.defer = true
-      document.head.appendChild(script)
-    }
-    return () => script.removeEventListener('load', render)
-  }, [siteKey])
+  }, [siteKey, failed])
 
+  if (failed) return <CaptchaRetry onRetry={() => setFailed(false)} />
   return <div ref={ref} className={className} />
 }
