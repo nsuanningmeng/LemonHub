@@ -38,7 +38,10 @@ func ExcludeToolProbeWait(c *gin.Context, started time.Time) {
 
 func (r *request) evaluate(c *gin.Context, outbound *http.Request) {
 	start := time.Now()
-	if r.reviewStarted.IsZero() {
+	// A disabled site has no running review clock, including when a
+	// lookup failed during the previous attempt. Never renew a budget
+	// that was already started while review was enabled.
+	if r.reviewStarted.IsZero() || (r.reviewDisabled && r.deadline.IsZero()) {
 		r.reviewStarted = start
 	}
 	channel := c.GetInt("channel_id")
@@ -54,7 +57,13 @@ func (r *request) evaluate(c *gin.Context, outbound *http.Request) {
 	e := riskcfg.Event{SiteID: r.site, UserID: r.user, Username: common.GetContextKeyString(c, constant.ContextKeyUserName),
 		RequestID: r.id, ChannelID: channel, Model: r.model, Path: c.Request.URL.Path,
 		StartedAt: start.UnixMilli(), AdmittedAt: r.admitted.UnixMilli()}
-	d := &decision{event: e, delivery: &delivery{}}
+	// Each attempt tracks its own dispatch for upstream signals. Evidence
+	// shares the first dispatch across retries, even if that attempt was
+	// exempt from recording. A sent request is never auto-confirmed.
+	if r.delivery == nil {
+		r.delivery = &delivery{}
+	}
+	d := &decision{event: e, delivery: r.delivery}
 	r.last = d
 	defer func() {
 		if recover() != nil && !r.rejected && d.event.Result != "block" {
@@ -69,22 +78,35 @@ func (r *request) evaluate(c *gin.Context, outbound *http.Request) {
 	defer stop()
 	route, err := model.ReadRiskRoute(lookup, e)
 	if err != nil {
+		if r.reviewDisabled {
+			d.skip(prior, "off")
+			return
+		}
 		d.fault("channel_or_whitelist_unavailable")
 		return
 	}
 	cfg, err := route.Config(lookup)
 	if err != nil {
+		if r.reviewDisabled {
+			d.skip(prior, "off")
+			return
+		}
 		d.fault("configuration_unavailable")
 		return
 	}
 	d.cfg = cfg
 	d.event.Mode = cfg.Mode
 	d.event.Version = cfg.Version
+	r.reviewDisabled = !cfg.Enabled
+	if r.reviewDisabled {
+		d.skip(prior, "off")
+		return
+	}
 	if r.deadline.IsZero() {
 		r.deadline = r.reviewStarted.Add(time.Duration(cfg.WaitMS) * time.Millisecond)
 	}
 	d.event.Deadline = r.deadline.UnixMilli()
-	if !cfg.Enabled || !route.ContentRiskEnabled {
+	if !route.ContentRiskEnabled {
 		d.skip(prior, "off")
 		return
 	}

@@ -24,18 +24,20 @@ const requestKey = "lemonhub.risk.request"
 const businessTimeout = 500 * time.Millisecond
 
 type request struct {
-	site, user    int
-	id            string
-	limits        riskcfg.Limits
-	business      *risklimit.Lease
-	admitted      time.Time
-	reviewStarted time.Time
-	deadline      time.Time
-	model         string
-	active        bool
-	rejected      bool
-	retry         bool
-	last          *decision
+	site, user     int
+	id             string
+	limits         riskcfg.Limits
+	business       *risklimit.Lease
+	admitted       time.Time
+	reviewStarted  time.Time
+	deadline       time.Time
+	model          string
+	active         bool
+	reviewDisabled bool
+	rejected       bool
+	retry          bool
+	last           *decision
+	delivery       *delivery
 }
 type decision struct {
 	event     riskcfg.Event
@@ -77,7 +79,7 @@ func Admission(c *gin.Context) {
 	defer cancel()
 	var err error
 	stage := "limits"
-	r.limits, _, err = model.GetRiskLimits(ctx, r.site, r.user, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
+	r.limits, _, r.reviewDisabled, err = model.GetRiskAdmission(ctx, r.site, r.user, common.GetContextKeyString(c, constant.ContextKeyUserGroup))
 	if err == nil {
 		stage = "acquire"
 		r.business, err = risklimit.Acquire(ctx, r.site, r.user, r.id, r.limits, false)
@@ -229,7 +231,11 @@ func BeforeBilling(c *gin.Context, modelName string) bool {
 	}
 	r.active = true
 	r.model = modelName
-	r.evaluate(c, nil)
+	// Always recheck at dispatch, even if the site was off at admission.
+	// The operator may enable review during a long upload or a retry.
+	if !r.reviewDisabled {
+		r.evaluate(c, nil)
+	}
 	return r.authorize(c, "billing")
 }
 func Retry(c *gin.Context) {

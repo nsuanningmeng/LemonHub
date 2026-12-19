@@ -82,9 +82,44 @@ func markRiskSent(db *gorm.DB, requestID string, atMS int64) error {
 	return db.Model(&RiskEvent{}).Where("request_id = ? AND (sent_at = 0 OR sent_at > ?)", requestID, atMS).Update("sent_at", atMS).Error
 }
 
+// Check the published site switch in the same transaction as the write.
+// A queued worker can hold an older policy, or no policy at all if the
+// initial lookup failed. Never infer permission to write from either.
+func riskRecordingEnabled(tx *gorm.DB, siteID int) (bool, error) {
+	version, err := RiskConfigVersionTx(tx, siteID)
+	if err != nil {
+		return false, err
+	}
+	key := riskSnapshotKey{DB, siteID}
+	if cachedRiskVersion(key) > version {
+		return false, ErrRiskConflict
+	}
+	if version == 0 {
+		return true, nil // No published settings. Drafts have no effect.
+	}
+	if cached, ok := riskPolicyCache.Load(key); ok {
+		cfg := cached.(riskPolicySnapshot).config
+		if cfg.Version == version {
+			return cfg.Enabled, nil
+		}
+	}
+	cfg, err := riskConfigAt(tx.Statement.Context, tx, siteID, version)
+	return err == nil && cfg.Version == version && cfg.Enabled, err
+}
+
+func recordRiskMetadata(db *gorm.DB, e *RiskEvent) error {
+	return riskTransaction(db, e.SiteID, func(tx *gorm.DB) error {
+		enabled, err := riskRecordingEnabled(tx, e.SiteID)
+		if err != nil || !enabled {
+			return err
+		}
+		return recordRiskMetadataTx(tx, e)
+	})
+}
+
 // Release metadata and the evidence writer can complete in either order.
 // Replays may fill in the earliest dispatch time but cannot replace evidence.
-func recordRiskMetadata(db *gorm.DB, e *RiskEvent) error {
+func recordRiskMetadataTx(db *gorm.DB, e *RiskEvent) error {
 	result := db.Clauses(clause.OnConflict{DoNothing: true}).Create(e)
 	if result.Error != nil || result.RowsAffected == 1 {
 		return result.Error
@@ -171,6 +206,11 @@ func persistRiskHit(db *gorm.DB, e *RiskEvent, raw []byte, cfg riskcfg.Config) e
 		if active || version != e.ExemptionVersion {
 			e.AutoPending = false
 			return nil
+		}
+		enabled, err := riskRecordingEnabled(tx, e.SiteID)
+		if err != nil || !enabled {
+			e.AutoPending = false
+			return err
 		}
 		// Take the storage lock before the event, in the same order as cleanup.
 		// Reserve the unique ID before reading so a simultaneous telemetry

@@ -13,6 +13,9 @@ import (
 // High-frequency denials use exact counters and at most one representative
 // metadata record per process, site, account, reason and minute.
 func (r *request) limited(c *gin.Context, reason string) {
+	if r.reviewDisabled {
+		return
+	}
 	m := metrics(r.site)
 	now := time.Now()
 	bucket := now.Unix() / 60
@@ -53,6 +56,9 @@ func UpstreamOutcome(c *gin.Context, failed bool, code string) {
 	}
 	if failed {
 		metrics(r.site).inc("upstream_errors")
+	}
+	if r.reviewDisabled {
+		return
 	}
 	signal := common.GetContextKeyString(c, constant.ContextKeyAdminRejectReason)
 	switch {

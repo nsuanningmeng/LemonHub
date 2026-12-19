@@ -427,8 +427,11 @@ func TestContentRiskHighWaterCleanupProtectsPendingEvidence(t *testing.T) {
 func TestContentRiskRestartRecoveryRejectsStalePolicy(t *testing.T) {
 	cfg, e := riskEventFixture(t)
 	cfg.Version, e.Version = 1, 1
-	state := RiskConfigState{SiteID: 0, Version: 2}
-	require.NoError(t, DB.Create(&state).Error)
+	current := cfg
+	current.Version = 2
+	published, err := sealRiskSettings(0, current, false)
+	require.NoError(t, err)
+	require.NoError(t, DB.Create(&RiskConfigState{SiteID: 0, Version: 2, Published: published}).Error)
 	require.NoError(t, RecordRiskEvent(t.Context(), &e, []byte("synthetic"), cfg))
 	var stored RiskEvent
 	require.NoError(t, DB.Where("request_id = ?", e.RequestID).Take(&stored).Error)

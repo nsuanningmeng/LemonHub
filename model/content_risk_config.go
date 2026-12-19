@@ -14,6 +14,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/pkg/riskcfg"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // A publication commits the encrypted review policy and an independently
@@ -39,6 +40,13 @@ type riskAdmission struct {
 	Limits riskcfg.Limits
 	Groups map[string]riskcfg.Limits
 	Users  map[string]riskcfg.Limits
+	// Older snapshots omit this hint. Only a positive stop skips the normal
+	// route and policy checks. It can never authorize an external review.
+	ReviewDisabled bool `json:",omitempty"`
+}
+
+func admissionForPolicy(cfg riskcfg.Config) riskAdmission {
+	return riskAdmission{Limits: cfg.Limits, Groups: cfg.Groups, Users: cfg.Users, ReviewDisabled: !cfg.Enabled}
 }
 
 func RiskConfigTables() []any {
@@ -52,10 +60,31 @@ func RiskSiteIDs(ctx context.Context) ([]int, error) {
 	return append(ids, subSites...), err
 }
 
+func firstRiskPublicationKey(siteID int) string {
+	return "lemonhub:risk-publication:" + strconv.Itoa(siteID)
+}
+
 func RiskConfigVersionTx(tx *gorm.DB, siteID int) (int64, error) {
 	var state RiskConfigState
-	err := lockForUpdate(tx).Select("version").Where("site_id = ?", siteID).Limit(1).Find(&state).Error
-	return state.Version, err
+	read := func() *gorm.DB {
+		// Writers can share a read lock, but publication must wait for them.
+		// SQLite riskTransaction already holds a write reservation.
+		q := tx
+		if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			q = tx.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		return q.Select("version").Where("site_id = ?", siteID).Limit(1).Find(&state)
+	}
+	result := read()
+	if result.Error == nil && result.RowsAffected == 0 && common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+		// PostgreSQL cannot lock a missing row. Pair with the first insert,
+		// then check whether it committed between the read and this lock.
+		if err := tx.Exec("SELECT pg_advisory_xact_lock_shared(hashtext(?))", firstRiskPublicationKey(siteID)).Error; err != nil {
+			return 0, err
+		}
+		result = read()
+	}
+	return state.Version, result.Error
 }
 
 type riskSnapshotKey struct {
@@ -138,14 +167,21 @@ func checkedRiskVersion(siteID int, version int64, err error) (int64, error) {
 }
 
 func GetRiskLimits(ctx context.Context, siteID, userID int, group string) (riskcfg.Limits, string, error) {
+	limits, source, _, err := GetRiskAdmission(ctx, siteID, userID, group)
+	return limits, source, err
+}
+
+// GetRiskAdmission resolves the business limits and the site-wide stop from
+// the same publication. Disabled review never bypasses business admission.
+func GetRiskAdmission(ctx context.Context, siteID, userID int, group string) (riskcfg.Limits, string, bool, error) {
 	db := admissionDB()
 	version, err := admissionVersions.read(ctx, riskSnapshotKey{db, siteID})
 	version, err = checkedRiskVersion(siteID, version, err)
 	if err != nil {
-		return riskcfg.Limits{}, "", err
+		return riskcfg.Limits{}, "", false, err
 	}
 	if version == 0 {
-		return riskcfg.Limits{Mode: "disabled"}, "site", nil
+		return riskcfg.Limits{Mode: "disabled"}, "site", false, nil
 	}
 	key := riskSnapshotKey{DB, siteID}
 	var snapshot riskLimitsSnapshot
@@ -155,27 +191,27 @@ func GetRiskLimits(ctx context.Context, siteID, userID int, group string) (riskc
 	if snapshot.version != version {
 		var state RiskConfigState
 		if err := db.WithContext(ctx).Select("version", "admission").Where("site_id = ?", siteID).Take(&state).Error; err != nil {
-			return riskcfg.Limits{}, "", err
+			return riskcfg.Limits{}, "", false, err
 		}
 		snapshot = riskLimitsSnapshot{version: state.Version}
 		if err := common.Unmarshal(state.Admission, &snapshot.admission); err != nil {
-			return riskcfg.Limits{}, "", err
+			return riskcfg.Limits{}, "", false, err
 		}
 		if state.Version < version || snapshot.admission.Limits.Mode == "" {
-			return riskcfg.Limits{}, "", ErrRiskInvalid
+			return riskcfg.Limits{}, "", false, ErrRiskInvalid
 		}
 		if err := storeRiskSnapshot(&riskLimitsCache, key, snapshot.version, snapshot); err != nil {
-			return riskcfg.Limits{}, "", err
+			return riskcfg.Limits{}, "", false, err
 		}
 	}
 	limit, source := snapshot.admission.resolve(userID, group)
-	return limit, source, nil
+	return limit, source, snapshot.admission.ReviewDisabled, nil
 }
 
 // RiskAccountLimits lets the administrative account view use the same
 // publication as the rest of its response without occupying an ingress slot.
 func RiskAccountLimits(cfg riskcfg.Config, userID int, group string) (riskcfg.Limits, string) {
-	return riskAdmission{cfg.Limits, cfg.Groups, cfg.Users}.resolve(userID, group)
+	return admissionForPolicy(cfg).resolve(userID, group)
 }
 
 func (a riskAdmission) resolve(userID int, group string) (riskcfg.Limits, string) {
@@ -373,7 +409,7 @@ func WriteRiskConfig(ctx context.Context, siteID, actorID int, action string, cf
 			}
 			state.Published = data
 			state.Draft = nil
-			state.Admission, err = common.Marshal(riskAdmission{cfg.Limits, cfg.Groups, cfg.Users})
+			state.Admission, err = common.Marshal(admissionForPolicy(cfg))
 			if err != nil {
 				return err
 			}
@@ -389,6 +425,11 @@ func WriteRiskConfig(ctx context.Context, siteID, actorID int, action string, cf
 		}
 		audit.After = strconv.FormatInt(state.Version, 10)
 		if result.RowsAffected == 0 {
+			if common.UsingMainDatabase(common.DatabaseTypePostgreSQL) {
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", firstRiskPublicationKey(siteID)).Error; err != nil {
+					return err
+				}
+			}
 			if err := tx.Create(&state).Error; err != nil {
 				return err
 			}

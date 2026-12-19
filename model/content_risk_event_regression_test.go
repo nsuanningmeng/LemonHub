@@ -230,7 +230,9 @@ func TestContentRiskInterruptedMailIsNotReplayed(t *testing.T) {
 func TestContentRiskChannelRecheckedForAutomaticConfirmation(t *testing.T) {
 	cfg, e := riskEventFixture(t)
 	cfg.Version, e.Version = 1, 1
-	require.NoError(t, DB.Create(&RiskConfigState{SiteID: 0, Version: 1}).Error)
+	published, err := sealRiskSettings(0, cfg, false)
+	require.NoError(t, err)
+	require.NoError(t, DB.Create(&RiskConfigState{SiteID: 0, Version: 1, Published: published}).Error)
 	off := false
 	channel := Channel{Name: "synthetic", Key: "synthetic", ContentRiskEnabled: &off}
 	require.NoError(t, DB.Create(&channel).Error)
