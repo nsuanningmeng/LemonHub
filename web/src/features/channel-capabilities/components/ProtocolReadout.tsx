@@ -37,7 +37,9 @@ export function ProtocolReadout(props: { profile: Profile; manual?: boolean }) {
   const possibleDiagnostic =
     props.manual &&
     selection.status === 'ready' &&
-    props.profile.strategy === 'monitor' &&
+    (props.profile.strategy === 'monitor' ||
+      props.profile.strategy === 'auto') &&
+    (props.profile.probe_misses ?? 0) === 0 &&
     selection.probe_ingress &&
     selection.probe_ingress !== props.profile.protocol
   return (

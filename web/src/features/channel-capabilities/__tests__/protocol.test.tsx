@@ -91,24 +91,37 @@ test('a routed success identifies the client, probe ingress and upstream separat
   expect(api.post).not.toHaveBeenCalled()
 })
 
-test('manual confirmation distinguishes an observation from a guaranteed route and warns about diagnostic results', async () => {
-  data.profiles[0].protocol_selection = {
-    status: 'ready',
-    upstream_protocol: 'claude',
-    probe_ingress: 'responses',
-    source: 'probe',
+test.each([
+  { strategy: 'monitor', misses: undefined, warn: true },
+  { strategy: 'auto', misses: 0, warn: true },
+  { strategy: 'monitor', misses: 1, warn: false },
+  { strategy: 'auto', misses: 1, warn: false },
+  { strategy: 'reject', misses: 0, warn: false },
+] as const)(
+  'manual probe with another ingress and $strategy (misses=$misses) shows a diagnostic warning when eligible (expected $warn)',
+  async ({ strategy, misses, warn }) => {
+    data.profiles[0].strategy = strategy
+    data.profiles[0].probe_misses = misses
+    data.profiles[0].protocol_selection = {
+      status: 'ready',
+      upstream_protocol: 'claude',
+      probe_ingress: 'responses',
+      source: 'probe',
+    }
+    const user = await openPage()
+    await user.click(screen.getByRole('button', { name: 'Run probe' }))
+    const dialog = within(await screen.findByRole('alertdialog'))
+    expect(dialog.getByText('Probe')).toBeVisible()
+    expect(dialog.getByText('Claude Messages')).toBeVisible()
+    expect(
+      dialog.getByText(/scheduler checks protocol compatibility/)
+    ).toHaveTextContent(/never trigger paid retries/)
+    const warning = dialog.queryByText(/for diagnostics only/)
+    if (warn) expect(warning).toBeVisible()
+    else expect(warning).not.toBeInTheDocument()
+    expect(api.post).not.toHaveBeenCalled()
   }
-  const user = await openPage()
-  await user.click(screen.getByRole('button', { name: 'Run probe' }))
-  const dialog = within(await screen.findByRole('alertdialog'))
-  expect(dialog.getByText('Probe')).toBeVisible()
-  expect(dialog.getByText('Claude Messages')).toBeVisible()
-  expect(
-    dialog.getByText(/scheduler checks protocol compatibility/)
-  ).toHaveTextContent(/never trigger paid retries/)
-  expect(dialog.getByText(/for diagnostics only/)).toBeVisible()
-  expect(api.post).not.toHaveBeenCalled()
-})
+)
 
 test('unknown compatibility allows one explicit manual probe on the configured route', async () => {
   data.profiles[0].protocol_selection = { status: 'unknown' }
