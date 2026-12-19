@@ -148,10 +148,10 @@ func TestHealthyGroupRemainsUsableWhenPeerOpens(t *testing.T) {
 		assert.Equal(t, "fault", out.Result)
 		assert.Equal(t, "http_429", out.Reason)
 		p.Mode = jev
-		ready, _ := e.availability(p, cfg)
+		ready, _ := e.availability(t.Context(), p, cfg)
 		assert.False(t, ready)
 		cfg.Nodes[1].Group = "independent"
-		ready, _ = e.availability(p, cfg)
+		ready, _ = e.availability(t.Context(), p, cfg)
 		assert.True(t, ready)
 	})
 }
@@ -194,11 +194,11 @@ func TestBreakerInterruptsWaitingRequestsAndRecoversBySyntheticProbes(t *testing
 		<-time.After(1500 * time.Millisecond)
 		synctest.Wait()
 		require.EqualValues(t, 1, probes.Load())
-		ready, _ := e.availability(p, cfg)
+		ready, _ := e.availability(t.Context(), p, cfg)
 		assert.False(t, ready)
 		<-time.After(4 * time.Second)
 		synctest.Wait()
-		ready, _ = e.availability(p, cfg)
+		ready, _ = e.availability(t.Context(), p, cfg)
 		require.True(t, ready)
 		require.EqualValues(t, 3, probes.Load())
 		out = e.review(t.Context(), p, cfg, "after recovery", nil)

@@ -75,12 +75,13 @@ type Node struct {
 	Extensions  []string `json:"extensions"`
 }
 type Policy struct {
-	ID         string      `json:"id"`
-	Name       string      `json:"name"`
-	Mode       string      `json:"mode"`  // omni, jev, split, dual
-	Nodes      []string    `json:"nodes"` // explicit allowed IDs
-	Directions []Direction `json:"directions"`
-	Error      Template    `json:"error"`
+	ID              string      `json:"id"`
+	Name            string      `json:"name"`
+	Mode            string      `json:"mode"` // omni, jev, split, dual
+	OmniCurrentTurn bool        `json:"omni_current_turn,omitempty"`
+	Nodes           []string    `json:"nodes"` // explicit allowed IDs
+	Directions      []Direction `json:"directions"`
+	Error           Template    `json:"error"`
 }
 type Direction struct {
 	ID           string    `json:"id"`
@@ -106,15 +107,19 @@ type Threshold struct {
 	Penalty float64 `json:"penalty"`
 }
 type Score struct {
-	Cached    bool    `json:"cached,omitempty"`
-	Direction string  `json:"direction"`
-	Node      string  `json:"node"`
-	Model     string  `json:"model"`
-	Provider  string  `json:"provider"`
-	Category  string  `json:"category"`
-	Value     float64 `json:"value"`
-	Start     int     `json:"start"`
-	End       int     `json:"end"`
+	Cached bool `json:"cached,omitempty"`
+	// Start and End refer to the selected turn only when this flag is set.
+	OmniCurrentTurn bool `json:"omni_current_turn,omitempty"`
+	// Endpoints stay relative to the source before omitting the middle.
+	OmniOmittedBytes int     `json:"omni_omitted_bytes,omitempty"`
+	Direction        string  `json:"direction"`
+	Node             string  `json:"node"`
+	Model            string  `json:"model"`
+	Provider         string  `json:"provider"`
+	Category         string  `json:"category"`
+	Value            float64 `json:"value"`
+	Start            int     `json:"start"`
+	End              int     `json:"end"`
 }
 type Result struct {
 	Result     string   `json:"result"`
@@ -158,6 +163,28 @@ func (p Policy) Provider(d Direction) string {
 	}
 	return p.Mode
 }
+
+// The two votes for a dual direction must refer to the same text, even
+// when a temporary outage leaves only one of the providers available.
+func (p Policy) UsesOmniCurrentTurn() bool {
+	if !p.OmniCurrentTurn {
+		return false
+	}
+	hasOmni := false
+	for _, d := range p.Directions {
+		if !d.Enabled {
+			continue
+		}
+		switch p.Provider(d) {
+		case "dual":
+			return false
+		case "omni":
+			hasOmni = true
+		}
+	}
+	return hasOmni
+}
+
 func (cfg Config) Policy(id string) (Policy, bool) {
 	if id == "" {
 		id = cfg.DefaultPolicy

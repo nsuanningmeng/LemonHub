@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/pkg/riskengine"
 	"github.com/QuantumNous/new-api/pkg/riskgate"
 	"github.com/QuantumNous/new-api/pkg/risklimit"
+	"github.com/QuantumNous/new-api/pkg/riskusage"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/gin-gonic/gin"
 )
@@ -49,6 +50,28 @@ func RiskStatus(c *gin.Context) {
 		"version": cfg.Version, "configured": configured, "legacy": legacyMode == "enforce", "legacy_mode": legacyMode, "engine": engine, "engine_visible": c.GetInt("role") >= common.RoleAdminUser,
 		"metrics": metrics, "storage": storage})
 }
+func RiskOmniUsage(c *gin.Context) {
+	date := time.Now().UTC()
+	if values, present := c.GetQueryArray("date"); present {
+		if len(values) != 1 {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
+		parsed, err := time.Parse(time.DateOnly, values[0])
+		if err != nil || parsed.Unix() < 0 || parsed.After(date) {
+			common.ApiErrorI18n(c, i18n.MsgInvalidParams)
+			return
+		}
+		date = parsed
+	}
+	usage, err := riskusage.Daily(c.Request.Context(), riskSiteID(c), date)
+	if err != nil {
+		riskSettingsError(c, err)
+		return
+	}
+	common.ApiSuccess(c, usage)
+}
+
 func RiskEvents(c *gin.Context) {
 	p := common.GetPageQuery(c)
 	if page, err := strconv.Atoi(c.Query("page")); err == nil && page > 0 {
@@ -230,6 +253,7 @@ func TestRiskPolicy(c *gin.Context) {
 	cfg := input.Config
 	ctx, cancel := context.WithTimeout(c.Request.Context(), 10*time.Second)
 	defer cancel()
+	ctx = riskgate.WithOmniUsage(ctx, riskSiteID(c))
 	if err := model.RestoreRiskKeys(ctx, riskSiteID(c), &cfg); err != nil {
 		riskSettingsError(c, err)
 		return

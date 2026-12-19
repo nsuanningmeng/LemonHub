@@ -3,6 +3,7 @@ package riskengine
 import (
 	"context"
 	"crypto/sha256"
+	"math"
 	"math/rand/v2"
 	"net/http"
 	"slices"
@@ -55,12 +56,23 @@ type budget struct {
 }
 
 func (b *budget) covers(now time.Time, n riskcfg.Node, calls, tokens int64) bool {
+	leftCalls, leftTokens := b.remaining(now, n)
+	return calls <= leftCalls && tokens <= leftTokens
+}
+
+func (b *budget) remaining(now time.Time, n riskcfg.Node) (int64, int64) {
 	usedCalls, usedTokens := b.calls, b.tokens
 	if b.start.IsZero() || now.Sub(b.start) >= time.Minute {
 		usedCalls, usedTokens = 0, 0
 	}
-	return (n.RPM <= 0 || calls <= int64(n.RPM)-usedCalls) &&
-		(n.TPM <= 0 || tokens <= int64(n.TPM)-usedTokens)
+	calls, tokens := int64(math.MaxInt64), int64(math.MaxInt64)
+	if n.RPM > 0 {
+		calls = max(0, int64(n.RPM)-usedCalls)
+	}
+	if n.TPM > 0 {
+		tokens = max(0, int64(n.TPM)-usedTokens)
+	}
+	return calls, tokens
 }
 
 func (b *budget) admit(now time.Time, n riskcfg.Node, cost int64) bool {
@@ -91,12 +103,13 @@ type nodeHealth struct {
 
 type engine struct {
 	scheduler
-	client  *http.Client
-	mu      sync.Mutex
-	nodes   map[[32]byte]*nodeHealth
-	groups  map[string]*budget
-	changed chan struct{}
-	probes  int
+	client   *http.Client
+	mu       sync.Mutex
+	nodes    map[[32]byte]*nodeHealth
+	groups   map[string]*budget
+	changed  chan struct{}
+	probes   int
+	stopping bool
 }
 
 func newEngine(client *http.Client) *engine {
@@ -154,11 +167,6 @@ func (e *engine) state(n riskcfg.Node) *nodeHealth {
 	now := time.Now()
 	if h := e.nodes[key]; h != nil {
 		h.touched = now
-		e.resume(n, h, &h.circuit)
-		e.resume(n, h, &h.budget.circuit)
-		for _, c := range h.capabilities {
-			e.resume(n, h, c)
-		}
 		return h
 	}
 	if len(e.nodes) >= 512 {
@@ -193,7 +201,6 @@ func (e *engine) state(n riskcfg.Node) *nodeHealth {
 	h := &nodeHealth{nodeStats: nodeStats{ID: n.ID, Model: n.Model, Group: n.Group}, budget: b, touched: now}
 	h.reset()
 	e.nodes[key] = h
-	e.resume(n, h, &h.budget.circuit)
 	return h
 }
 
@@ -203,9 +210,11 @@ func (h *nodeHealth) ready() bool {
 
 // Inactive configurations stop probing without implicitly trusting a node
 // that never demonstrated recovery. New demand resumes synthetic probes only.
-func (e *engine) resume(n riskcfg.Node, h *nodeHealth, c *circuit) {
+func (e *engine) resume(n riskcfg.Node, h *nodeHealth, c *circuit, meter omniMeter) {
 	if c.paused != nil {
 		policy := *c.paused
+		// A different site may resume a shared group using its own node.
+		policy.meter = meter
 		c.paused = nil
 		c.backoff = 0
 		e.schedule(n, h, c, policy)
@@ -216,8 +225,8 @@ func selected(p riskcfg.Policy, n riskcfg.Node) bool {
 	return n.Enabled && len(n.Keys) > 0 && n.BaseURL != "" && n.Model != "" && slices.Contains(p.Nodes, n.ID)
 }
 
-func (e *engine) availability(p riskcfg.Policy, cfg riskcfg.Config) (bool, <-chan struct{}) {
-	plans, changed := e.routes(p, cfg, false)
+func (e *engine) availability(ctx context.Context, p riskcfg.Policy, cfg riskcfg.Config) (bool, <-chan struct{}) {
+	plans, changed := e.routes(ctx, p, cfg, false)
 	return len(plans) > 0, changed
 }
 
@@ -235,6 +244,7 @@ func (h *nodeHealth) supports(provider string, d riskcfg.Direction) bool {
 }
 
 type recovery struct {
+	meter                                   omniMeter
 	failures, minSamples, successes, probes int
 	cooldown                                time.Duration
 }
@@ -276,11 +286,12 @@ func (e *engine) schedule(n riskcfg.Node, h *nodeHealth, c *circuit, policy reco
 	delay += rand.N(delay/4 + 1)
 	time.AfterFunc(delay, func() {
 		e.mu.Lock()
-		if c.openedAt == 0 {
+		if c.openedAt == 0 || e.stopping {
 			e.mu.Unlock()
 			return
 		}
 		if time.Since(h.touched) > 10*time.Minute {
+			policy.meter = omniMeter{}
 			c.paused = &policy
 			e.mu.Unlock()
 			return
@@ -296,6 +307,9 @@ func (e *engine) schedule(n riskcfg.Node, h *nodeHealth, c *circuit, policy reco
 		e.mu.Unlock()
 
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		if policy.meter.record != nil {
+			ctx = WithOmniMeter(ctx, policy.meter.site, policy.meter.record)
+		}
 		err := e.probe(ctx, n, c.capability)
 		cancel()
 

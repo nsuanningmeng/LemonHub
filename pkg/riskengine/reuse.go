@@ -18,7 +18,8 @@ type reuseScope struct {
 }
 
 type shardKey struct {
-	final bool
+	final       bool
+	currentTurn bool
 	reuseScope
 	provider, model     string
 	part                shard
@@ -161,6 +162,7 @@ func (p plan) verifiedPass(part shard, scores []riskcfg.Score) bool {
 			}
 			s := scores[i]
 			if s.Node != scores[0].Node || s.Model != p.nodes[0].Model || s.Provider != p.provider ||
+				s.OmniCurrentTurn != p.currentTurn || s.OmniOmittedBytes != p.omittedBytes ||
 				s.Direction != d.ID || s.Category != name || s.Start != part.start || s.End != part.end ||
 				!validScore(&s.Value) || s.Value >= threshold {
 				return false
@@ -175,18 +177,20 @@ func (p plan) verifiedPass(part shard, scores []riskcfg.Score) bool {
 // The exact final intent is hashed separately because it is added to earlier
 // fragments. The hash advances once over the input; no plaintext is retained.
 func (s *reuseSession) match(ctx context.Context, p plan, input, suffix string, parts []shard) []fragment {
-	if s == nil || len(parts) < 2 {
+	// Tool iterations can change the gateway snapshot without changing a
+	// single byte submitted to Omni. Reuse that exact input after a full pass.
+	if s == nil || len(parts) < 2 && !p.currentTurn {
 		return nil
 	}
 	encoded, err := common.Marshal(p.directions)
 	if err != nil {
 		return nil
 	}
-	key := shardKey{reuseScope: s.scope, provider: p.provider, model: p.nodes[0].Model, rules: sha256.Sum256(encoded), tail: sha256.Sum256([]byte(suffix))}
+	key := shardKey{reuseScope: s.scope, provider: p.provider, model: p.nodes[0].Model,
+		currentTurn: p.currentTurn, rules: sha256.Sum256(encoded), tail: sha256.Sum256([]byte(suffix))}
 	choices := make([]fragment, len(parts))
 	prefix := sha256.New()
 	previous := 0
-	hits := 0
 	for i, part := range parts {
 		if ctx.Err() != nil {
 			return nil
@@ -203,7 +207,6 @@ func (s *reuseSession) match(ctx context.Context, p plan, input, suffix string, 
 		if !time.Now().Before(entry.expires) || !p.verifiedPass(part, entry.scores) {
 			continue
 		}
-		hits++
 		choices[i].scores = slices.Clone(entry.scores)
 		for j := range choices[i].scores {
 			choices[i].scores[j].Cached = true
@@ -216,9 +219,6 @@ func (s *reuseSession) match(ctx context.Context, p plan, input, suffix string, 
 	if !current {
 		return nil
 	}
-	s.mu.Lock()
-	s.hits += hits
-	s.mu.Unlock()
 	return choices
 }
 

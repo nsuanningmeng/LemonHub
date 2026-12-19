@@ -4,6 +4,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/QuantumNous/new-api/pkg/riskcfg"
 )
 
 type latency struct {
@@ -68,6 +70,38 @@ func (m *measurements) timing(ms int64, bg bool) {
 		m.wait.add(ms)
 	}
 }
+
+// Measure input selection before overlap, retries or shard reuse. A provider
+// can be cancelled by an independent block, so absent scores are not savings.
+func (m *measurements) omniSelection(sourceBytes int, result riskcfg.Result) {
+	if len(result.Missing) != 0 || (result.Result != "pass" && result.Result != "review" && result.Result != "block") {
+		return
+	}
+	var selected, omitted int
+	counter := "omni_full_fallback"
+	for _, s := range result.Scores {
+		if s.Provider != "omni" {
+			continue
+		}
+		selected = max(selected, s.End)
+		omitted = max(omitted, s.OmniOmittedBytes)
+		if s.OmniCurrentTurn {
+			counter = "omni_current_turn"
+		}
+	}
+	if selected == 0 {
+		return
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.counts[counter]++
+	if omitted > 0 {
+		m.counts["omni_clipped"]++
+	}
+	m.counts["omni_source_bytes"] += int64(sourceBytes)
+	m.counts["omni_selected_bytes"] += int64(selected - omitted)
+}
+
 func Stats(site int) map[string]int64 {
 	m := metrics(site)
 	m.mu.Lock()

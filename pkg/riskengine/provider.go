@@ -137,6 +137,10 @@ func post(ctx context.Context, client *http.Client, address, key string, payload
 		return nil, "connection_error"
 	}
 	defer response.Body.Close()
+	if submitted != nil {
+		// Custom transports may return a response without running httptrace.
+		submitted.Store(true)
+	}
 	if response.StatusCode != http.StatusOK {
 		return nil, "http_" + strconv.Itoa(response.StatusCode)
 	}

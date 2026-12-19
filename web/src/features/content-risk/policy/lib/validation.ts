@@ -204,6 +204,15 @@ export function templatePreview(
   )
 }
 
+export function canLimitOmni(policy: Policy): boolean {
+  const providers = new Set(
+    policy.directions
+      .filter((d) => d.enabled)
+      .map((d) => (policy.mode === 'split' ? d.provider : policy.mode))
+  )
+  return providers.has('omni') && !providers.has('dual')
+}
+
 export function coverageWarning(cfg: Config, p: Policy, d: Direction) {
   const nodes = cfg.nodes.filter(
     (n) => n.enabled && p.nodes.includes(n.id) && n.keys.some((k) => k.trim())

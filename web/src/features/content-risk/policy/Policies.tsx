@@ -18,12 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useMutation } from '@tanstack/react-query'
 import { nanoid } from 'nanoid'
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { Button } from '@/components/ui/button'
 
 import { riskPost } from '../api'
+import { OmniOmission } from '../components/results'
 import { Directions } from './Directions'
 import { ErrorTemplate } from './ErrorTemplates'
 import {
@@ -34,6 +35,7 @@ import {
   TextField,
   Toggle,
 } from './Fields'
+import { canLimitOmni } from './lib/validation'
 import type { Config, Policy, ReviewResult } from './types'
 
 function PolicyTest(props: { cfg: Config; policy: Policy; siteId: number }) {
@@ -75,6 +77,7 @@ function PolicyTest(props: { cfg: Config; policy: Policy; siteId: number }) {
         {test.isPending ? t('Testing...') : t('Run test')}
       </Button>
       <QueryError error={test.error} />
+      <OmniOmission scores={test.data?.response.scores} />
       {test.data && (
         <Metadata
           value={{
@@ -101,10 +104,12 @@ export function Policies(props: {
 }) {
   const { t } = useTranslation()
   const cfg = props.cfg
+  const scopeHint = useId()
   const [id, setId] = useState(cfg.default_policy)
   const policy = cfg.policies.find((p) => p.id === id) ?? cfg.policies[0]
   const options = cfg.policies.map<[string, string]>((p) => [p.id, p.name])
   if (!policy) return null
+  const canLimit = canLimitOmni(policy)
   const edit = (patch: Partial<Policy>) =>
     props.edit({
       policies: cfg.policies.map((p) =>
@@ -191,6 +196,41 @@ export function Policies(props: {
             />
           ))}
         </div>
+        <section className='space-y-1'>
+          <Toggle
+            label={t('Limit Omni to the current user turn')}
+            value={canLimit && !!policy.omni_current_turn}
+            disabled={!canLimit}
+            describedBy={scopeHint}
+            onChange={(omni_current_turn) => edit({ omni_current_turn })}
+          />
+          <p
+            id={scopeHint}
+            className='text-muted-foreground text-xs leading-relaxed'
+          >
+            {canLimit ? (
+              <>
+                {t(
+                  'Omni groups consecutive user messages and adds brief context for continuations. If it cannot identify the turn, it uses the structured input.'
+                )}{' '}
+                {t(
+                  'Omitting earlier messages, system instructions and tools saves tokens but can hide risks. Jev and policies requiring both models to agree still use the full input.'
+                )}
+                <br />
+                {t(
+                  'Omni reviews all retained text in chunks of up to 12,000 characters, usually with 128 characters of overlap. Node byte limits can reduce the chunk size. Up to 4 chunks run in parallel.'
+                )}{' '}
+                {t(
+                  'Above 262,144 characters, Omni keeps 131,072 characters at each end and may miss risks in the middle. A match on clipped input can block the request but cannot trigger an automatic penalty on its own.'
+                )}
+              </>
+            ) : (
+              t(
+                'Available when at least one active direction uses Omni and none require both models to agree.'
+              )
+            )}
+          </p>
+        </section>
         <ErrorTemplate
           value={policy.error}
           fallback={cfg.error}

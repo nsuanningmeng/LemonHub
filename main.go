@@ -253,7 +253,7 @@ func main() {
 	case <-ctx.Done():
 		common.SysError("content review jobs did not stop")
 	}
-	if err := riskgate.Drain(ctx); err != nil {
+	if err := riskgate.Shutdown(ctx); err != nil {
 		common.SysError("content review writes did not drain")
 	}
 	common.SysLog("server exited")

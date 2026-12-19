@@ -21,6 +21,7 @@ func SetApiRouter(router *gin.Engine) {
 	apiRouter.Use(middleware.GlobalAPIRateLimit())
 	risk := apiRouter.Group("/content-risk", middleware.SiteAdminAuth(), middleware.DisableCache())
 	risk.GET("/status", controller.RequireRisk("list"), controller.RiskStatus)
+	risk.GET("/omni-usage", controller.RequireRisk("list"), controller.RequireRisk("policy"), controller.RiskOmniUsage)
 	risk.GET("/events", controller.RequireRisk("list"), controller.RiskEvents)
 	risk.GET("/events/:id", controller.RequireRisk("list"), controller.RiskEventDetail)
 	risk.GET("/events/:id/evidence", controller.RequireRisk("evidence"), controller.RiskEvidence)

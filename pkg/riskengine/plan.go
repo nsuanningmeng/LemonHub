@@ -14,18 +14,22 @@ import (
 )
 
 type plan struct {
-	expected   []string
-	provider   string
-	directions []riskcfg.Direction
-	nodes      []riskcfg.Node
-	questions  map[string]question
-	overhead   int
-	limit      int
+	expected     []string
+	provider     string
+	turnPolicy   bool
+	currentTurn  bool
+	omittedBytes int
+	directions   []riskcfg.Direction
+	nodes        []riskcfg.Node
+	questions    map[string]question
+	overhead     int
+	limit        int
 }
 
 // Select only authorized providers with usable capabilities. Keep other
 // categories on the same node available if a single category disappeared.
-func (e *engine) routes(p riskcfg.Policy, cfg riskcfg.Config, immediate bool) ([]plan, <-chan struct{}) {
+func (e *engine) routes(ctx context.Context, p riskcfg.Policy, cfg riskcfg.Config, immediate bool) ([]plan, <-chan struct{}) {
+	meter := meterFrom(ctx)
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	states := make(map[string]*nodeHealth)
@@ -57,6 +61,13 @@ func (e *engine) routes(p riskcfg.Policy, cfg riskcfg.Config, immediate bool) ([
 			n.RPM, n.TPM, n.Concurrency = limits.RPM, limits.TPM, limits.Concurrency
 		}
 		h := e.state(n)
+		if h != nil {
+			e.resume(n, h, &h.circuit, meter)
+			e.resume(n, h, &h.budget.circuit, meter)
+			for _, c := range h.capabilities {
+				e.resume(n, h, c, meter)
+			}
+		}
 		if !h.ready() {
 			continue
 		}
@@ -117,9 +128,10 @@ func (e *engine) routes(p riskcfg.Policy, cfg riskcfg.Config, immediate bool) ([
 	return plans, e.changed
 }
 
-func (e *engine) plans(p riskcfg.Policy, cfg riskcfg.Config) []plan {
-	plans, _ := e.routes(p, cfg, false)
+func (e *engine) plans(ctx context.Context, p riskcfg.Policy, cfg riskcfg.Config) []plan {
+	plans, _ := e.routes(ctx, p, cfg, false)
 	for i := range plans {
+		plans[i].turnPolicy = plans[i].provider == omni && p.UsesOmniCurrentTurn()
 		plans[i].prepare()
 	}
 	dual := slices.ContainsFunc(p.Directions, func(d riskcfg.Direction) bool { return d.Enabled && p.Provider(d) == "dual" })
@@ -157,8 +169,19 @@ func (p *plan) prepare() {
 	model := p.nodes[0].Model
 	p.nodes = slices.DeleteFunc(p.nodes, func(n riskcfg.Node) bool { return n.Model != model })
 	p.limit = p.nodes[0].Context
+	maxBudget := 0
 	for _, n := range p.nodes {
 		p.limit = min(p.limit, n.Context)
+		if n.TPM > 0 {
+			maxBudget = max(maxBudget, n.TPM)
+		} else {
+			maxBudget = max(maxBudget, n.Context)
+		}
+	}
+	if p.turnPolicy {
+		// Avoid creating a shard larger than every group's configured
+		// budget. Per-dispatch admission checks actual remaining capacity.
+		p.limit = min(p.limit, maxBudget)
 	}
 	if p.provider == jev {
 		p.questions = make(map[string]question, len(p.directions))
@@ -186,12 +209,15 @@ func (p plan) payload(input string) ([]byte, error) {
 
 type shard struct{ start, end int }
 
-// Use a conservative UTF-8 byte upper bound for token budgeting. Every byte is
-// covered, with overlapping boundaries and the final intent attached to earlier
-// fragments. Views into the original string avoid retaining a second full copy.
-func shards(input string, limit int) ([]shard, string) {
+// All paths enforce the conservative UTF-8 byte budget. Full-context
+// policies also attach the request ending to earlier fragments.
+func (p *plan) shards(input string) ([]shard, string) {
+	limit := p.limit
 	if limit < 1 || len(input) == 0 {
 		return nil, "context_limit"
+	}
+	if p.turnPolicy {
+		return p.turnShards(input)
 	}
 	if len(input) <= limit {
 		return []shard{{0, len(input)}}, ""
@@ -262,6 +288,7 @@ func (r *providerResult) collect(p plan, n riskcfg.Node, part shard, scores map[
 			r.scores = append(r.scores, riskcfg.Score{
 				Direction: d.ID, Provider: p.provider, Node: n.ID, Model: n.Model,
 				Category: name, Value: value, Start: part.start, End: part.end,
+				OmniCurrentTurn: p.currentTurn, OmniOmittedBytes: p.omittedBytes,
 			})
 		}
 	}
@@ -281,7 +308,16 @@ func (e *engine) evaluate(ctx context.Context, t *task, p plan, input string) (r
 			r.reason = "missing_score"
 		}
 	}()
-	parts, suffix := shards(input, p.limit)
+	// Each provider gets its own plan and input. Leave the full gateway
+	// snapshot intact for Jev, authorization, adapter rechecks and evidence.
+	if p.turnPolicy {
+		turn, ok := omniTurn(input)
+		if ok && turn != "" {
+			input = turn
+			p.currentTurn = true
+		}
+	}
+	parts, suffix := p.shards(input)
 	if len(parts) == 0 {
 		r.reason = suffix
 		return
@@ -301,6 +337,13 @@ func (e *engine) evaluate(ctx context.Context, t *task, p plan, input string) (r
 	}
 	reuse := session(ctx)
 	choices := reuse.match(ctx, p, input, suffix, parts)
+	if p.turnPolicy && len(p.nodes) > 1 {
+		parts, choices = e.turnLayout(ctx, p, input, parts, choices, count)
+		if len(parts) == 0 {
+			r.reason = "group_budget"
+			return
+		}
+	}
 	calls, tokens := 0, 0
 	for i, part := range parts {
 		if choices != nil && choices[i].scores != nil {
@@ -315,6 +358,12 @@ func (e *engine) evaluate(ctx context.Context, t *task, p plan, input string) (r
 	if !e.fitsBudget(p, calls, tokens) {
 		r.reason = "group_budget"
 		return
+	}
+
+	if reuse != nil && calls < len(parts) {
+		reuse.mu.Lock()
+		reuse.hits += len(parts) - calls
+		reuse.mu.Unlock()
 	}
 
 	// Each index owns a disjoint score window. Compact those windows in
@@ -368,6 +417,9 @@ func (e *engine) borrowLanes(t *task, p plan, calls int) (int, func()) {
 	// Limit extra in-flight payloads per provider to 8 MiB.
 	size := int64(p.limit+p.overhead) * 8
 	want := min(calls-1, maxShardLanes-1, int((8<<20)/size))
+	if p.turnPolicy {
+		want = min(want, 4-1) // The request already owns one worker.
+	}
 	for _, node := range p.nodes {
 		want = min(want, node.Concurrency/2-1)
 	}
@@ -417,6 +469,10 @@ func (e *engine) dispatchShards(ctx context.Context, t *task, p plan, input, suf
 		})
 	}
 	var next, preferred atomic.Int32
+	// A short tail can fit a group that lacked budget for a full shard.
+	// Keep remote failures excluded while allowing a single pass over the
+	// other nodes, starting from the current preference.
+	excluded := make([]atomic.Bool, len(p.nodes))
 	worker := func(lane int) {
 		defer func() {
 			if recover() != nil {
@@ -443,11 +499,16 @@ func (e *engine) dispatchShards(ctx context.Context, t *task, p plan, input, suf
 				return
 			}
 			reason := "unavailable"
-			for idx := int(preferred.Load()); idx < len(p.nodes) && ctx.Err() == nil; idx++ {
+			first := int(preferred.Load())
+			for offset := 0; offset < len(p.nodes) && ctx.Err() == nil; offset++ {
+				idx := (first + offset) % len(p.nodes)
+				if excluded[idx].Load() {
+					continue
+				}
 				n := p.nodes[idx]
 				var scores map[string]float64
-				scores, reason = e.request(ctx, t, lane, n, body, int64(len(text)+p.overhead), p.expected)
-				if reason == "" && !slices.ContainsFunc(p.expected, func(id string) bool { _, ok := scores[id]; return ok }) {
+				scores, reason = e.request(ctx, t, lane, n, text, body, int64(len(text)+p.overhead), p.expected)
+				if reason == "" && !hasRequestedScore(p.expected, scores) {
 					reason = "missing_score"
 				}
 				if reason == "" {
@@ -457,11 +518,10 @@ func (e *engine) dispatchShards(ctx context.Context, t *task, p plan, input, suf
 				if reason == "authorization_changed" || reason == "review_panic" {
 					break
 				}
-				// Other lanes can finish their own attempts. Subsequent
-				// slices start with the next authorized equivalent node.
-				if idx+1 < len(p.nodes) {
-					preferred.CompareAndSwap(int32(idx), int32(idx+1))
+				if reason != "group_budget" && reason != "node_busy" {
+					excluded[idx].Store(true)
 				}
+				preferred.CompareAndSwap(int32(idx), int32((idx+1)%len(p.nodes)))
 			}
 			if reason != "" {
 				stop(reason)

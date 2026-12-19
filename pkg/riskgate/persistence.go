@@ -9,6 +9,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/riskcfg"
+	"github.com/QuantumNous/new-api/pkg/riskengine"
 )
 
 // A saturated telemetry pool cannot consume all evidence slots. Background
@@ -17,6 +18,7 @@ var telemetry = make(chan struct{}, 32)
 var evidence = make(chan struct{}, 32)
 var diagnostics = make(chan struct{}, 4)
 var observations = make(chan struct{}, 4)
+var observing sync.WaitGroup
 var pendingBytes atomic.Int64
 var tasks sync.WaitGroup
 
@@ -154,14 +156,41 @@ func RunJobs(ctx context.Context) {
 	}
 }
 
-// Drain waits for detached writes and observations after admission has stopped.
-func Drain(ctx context.Context) error {
+func waitRiskTasks(ctx context.Context, group *sync.WaitGroup) error {
 	done := make(chan struct{})
-	go func() { tasks.Wait(); close(done) }()
+	go func() { group.Wait(); close(done) }()
 	select {
 	case <-done:
 		return nil
 	case <-ctx.Done():
 		return ctx.Err()
 	}
+}
+
+// Drain waits for observations, detached writes and local usage counters.
+func Drain(ctx context.Context) error {
+	if err := waitRiskTasks(ctx, &observing); err != nil {
+		return err
+	}
+	return drainWrites(ctx)
+}
+
+func drainWrites(ctx context.Context) error {
+	if err := waitRiskTasks(ctx, &tasks); err != nil {
+		return err
+	}
+	return drainOmni(ctx)
+}
+
+// HTTP admission has stopped. Observations can start reviews, and late
+// review callbacks can enqueue writes. Wait for each producer before waiting
+// on its consumers so an empty write group cannot race a later Add.
+func Shutdown(ctx context.Context) error {
+	if err := waitRiskTasks(ctx, &observing); err != nil {
+		return err
+	}
+	if err := riskengine.StopAndWait(ctx); err != nil {
+		return err
+	}
+	return drainWrites(ctx)
 }

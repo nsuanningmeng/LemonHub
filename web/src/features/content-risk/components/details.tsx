@@ -36,7 +36,7 @@ import type { EventDetails, RiskEvent } from '../types'
 import { Actions } from './actions'
 import { Evidence } from './evidence'
 import { eventTime, sourceRequestId, useRiskLabels } from './labels'
-import { ResultBadge, Scores } from './results'
+import { OmniOmission, ResultBadge, Scores } from './results'
 
 function EventSummary(props: { detail: EventDetails }) {
   const { t } = useTranslation()
@@ -44,6 +44,7 @@ function EventSummary(props: { detail: EventDetails }) {
   const event = props.detail.event
   const account = props.detail.account
   const scores = event.details?.scores ?? []
+  const clippedPass = event.reason === 'omni_clipped'
   const models = [...new Set(scores.map((score) => score.model))].join(', ')
   let reviewMode = '—'
   if (event.mode === 'observe') reviewMode = t('Observation only')
@@ -70,7 +71,20 @@ function EventSummary(props: { detail: EventDetails }) {
       event.sent_at ? eventTime(event.sent_at) : t('Not sent'),
     ],
     [t('Confirmed at'), formatTimestamp(event.confirmed_at)],
-    [t('Reason'), event.reason],
+    [
+      t('Reason'),
+      clippedPass ? (
+        <OmniOmission
+          key='omission'
+          scores={scores}
+          fallback={t(
+            'Omni passed the clipped input without reviewing the middle'
+          )}
+        />
+      ) : (
+        event.reason
+      ),
+    ],
     [t('Channel ID'), event.channel_id],
     [t('Moderation node'), event.node],
     [t('Moderation model'), models],
@@ -89,6 +103,7 @@ function EventSummary(props: { detail: EventDetails }) {
           </div>
         ))}
       </dl>
+      {!clippedPass && <OmniOmission scores={scores} />}
       {account.review_unban && (
         <p role='alert' className='text-amber-800 dark:text-amber-300'>
           {t(
@@ -240,9 +255,16 @@ export function Details(props: {
                 {expanded && (
                   <>
                     <p className='text-muted-foreground mt-2 text-xs'>
-                      {t(
-                        'Positions refer to byte ranges in the structured moderation input.'
-                      )}
+                      {detail.event.details?.scores?.some(
+                        (score) =>
+                          score.omni_current_turn || score.omni_omitted_bytes
+                      )
+                        ? t(
+                            'Byte offsets refer to the input before clipping. Scores with omni_current_turn set to true use the extracted turn. Other scores use the structured input.'
+                          )
+                        : t(
+                            'Positions refer to byte ranges in the structured moderation input.'
+                          )}
                     </p>
                     <pre className='bg-muted/60 mt-2 rounded-lg p-3 text-xs wrap-anywhere whitespace-pre-wrap'>
                       {JSON.stringify(

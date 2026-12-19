@@ -30,7 +30,7 @@ func Stats(config ...riskcfg.Config) any {
 }
 
 // Available only consults local health before account review admission.
-func Available(p riskcfg.Policy, cfg riskcfg.Config) bool {
+func Available(ctx context.Context, p riskcfg.Policy, cfg riskcfg.Config) bool {
 	if !cfg.Enabled {
 		return false
 	}
@@ -38,8 +38,34 @@ func Available(p riskcfg.Policy, cfg riskcfg.Config) bool {
 	if status.Queued >= cfg.Queue && status.Workers >= cfg.Workers || status.ActiveBytes+status.QueueBytes >= cfg.QueueBytes {
 		return false
 	}
-	plans, _ := gateway.routes(p, cfg, true)
+	plans, _ := gateway.routes(ctx, p, cfg, true)
 	return len(plans) > 0
+}
+
+// StopAndWait is used only after HTTP admission and observations have
+// stopped. Timed-out sends and late callbacks can outlive the relay decision.
+func StopAndWait(ctx context.Context) error {
+	return gateway.stopAndWait(ctx)
+}
+
+func (e *engine) stopAndWait(ctx context.Context) error {
+	e.mu.Lock()
+	e.stopping = true
+	e.mu.Unlock()
+	for {
+		e.mu.Lock()
+		probes := e.probes
+		e.mu.Unlock()
+		queue := e.scheduler.stats()
+		if probes == 0 && queue.Workers == 0 && queue.Queued == 0 {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
 }
 
 // A probe has no customer input and no eligibility to change a relay decision.

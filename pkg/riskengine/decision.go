@@ -27,6 +27,7 @@ func decision(p riskcfg.Policy, reports map[string]providerResult) riskcfg.Resul
 		}
 	}
 	votes := make(map[string]map[shard]*paired)
+	clipped := false
 	var failure string
 	for _, provider := range []string{omni, jev} {
 		report := reports[provider]
@@ -39,6 +40,9 @@ func decision(p riskcfg.Policy, reports map[string]providerResult) riskcfg.Resul
 				continue
 			}
 			out.Scores = append(out.Scores, s)
+			if provider == omni && s.OmniOmittedBytes > 0 {
+				clipped = true
+			}
 			if votes[d.ID] == nil {
 				votes[d.ID] = map[shard]*paired{}
 			}
@@ -98,7 +102,9 @@ func decision(p riskcfg.Policy, reports map[string]providerResult) riskcfg.Resul
 				out.Direction = d.ID
 			}
 			out.Result, out.Reason = "block", "threshold"
-			if penalty && d.Count && d.AutoPenalty {
+			// The omitted middle may contain qualifying context. Independent
+			// Jev directions still have their own full evidence.
+			if penalty && d.Count && d.AutoPenalty && (!clipped || provider == jev) {
 				out.Penalties = append(out.Penalties, d.ID)
 			}
 		} else if out.Result != "block" {
@@ -116,6 +122,9 @@ func decision(p riskcfg.Policy, reports map[string]providerResult) riskcfg.Resul
 			failure = "incomplete_coverage"
 		}
 		out.Result, out.Reason = "fault", failure
+	}
+	if clipped && out.Result == "pass" {
+		out.Reason = "omni_clipped"
 	}
 	return out
 }

@@ -53,7 +53,7 @@ export function Block(props: {
   )
 }
 
-export function Toggle(props: FieldProps<boolean>) {
+export function Toggle(props: FieldProps<boolean> & { describedBy?: string }) {
   return (
     <label
       className={cn(
@@ -63,6 +63,7 @@ export function Toggle(props: FieldProps<boolean>) {
     >
       {props.label}
       <Switch
+        aria-describedby={props.describedBy}
         checked={props.value}
         disabled={props.disabled}
         onCheckedChange={props.onChange}

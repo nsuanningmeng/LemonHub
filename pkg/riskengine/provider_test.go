@@ -118,7 +118,7 @@ func TestLongContentCompleteCoverageAndIntent(t *testing.T) {
 		assert.True(t, strings.HasSuffix(text, last))
 		sent = append(sent, text)
 	}
-	_, suffix := shards(input, e.plans(p, cfg)[0].limit)
+	_, suffix := e.plans(t.Context(), p, cfg)[0].shards(input)
 	end := 0
 	for i, s := range out.Scores {
 		text := input[s.Start:s.End]

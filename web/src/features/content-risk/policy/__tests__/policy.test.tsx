@@ -29,6 +29,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 import { afterEach, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -190,6 +191,149 @@ test('switching to observation requires a scope preview and explicit publication
     )
   )
 })
+
+test('Omni current-turn review is opt-in and appears on the selected policy in the publication preview', async () => {
+  const policy = {
+    ...config.policies[0],
+    nodes: ['primary', 'omni'],
+    directions: [
+      ...config.policies[0].directions,
+      {
+        ...config.policies[0].directions[0],
+        id: 'explicit',
+        name: 'Explicit content',
+        provider: 'omni',
+        categories: ['sexual'],
+      },
+    ],
+  }
+  const initial = {
+    ...config,
+    policies: [policy, { ...policy, id: 'other', name: 'Other' }],
+    nodes: [
+      ...config.nodes,
+      {
+        ...config.nodes[0],
+        id: 'omni',
+        provider: 'omni',
+        name: 'Omni',
+        model: 'omni-moderation-latest',
+      },
+    ],
+  }
+  await openPanel(initial)
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post').mockResolvedValue(response(view))
+  fireEvent.click(screen.getByRole('button', { name: 'Review policies' }))
+  const input = screen.getByRole('switch', { name: /Limit Omni/ })
+  expect(input).not.toBeChecked()
+  input.focus()
+  await user.keyboard('[Space]')
+  expect(input).toBeChecked()
+  expect(input).toHaveAccessibleDescription(/can hide risks/)
+  expect(input).toHaveAccessibleDescription(/all retained text/)
+  expect(input).toHaveAccessibleDescription(/may miss risks in the middle/)
+  expect(input).toHaveAccessibleDescription(
+    /cannot trigger an automatic penalty on its own/
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Preview and publish' }))
+  const confirm = within(await screen.findByRole('alertdialog'))
+  expect(confirm.getByText(/Limit Omni/)).toHaveTextContent('Main')
+  expect(confirm.getByText(/Limit Omni/)).not.toHaveTextContent('Other')
+  expect(confirm.getByText(/may miss risks in the middle/)).toHaveTextContent(
+    /can block the request but cannot trigger an automatic penalty on its own/
+  )
+  expect(post).toHaveBeenCalledWith(
+    '/api/content-risk/config',
+    {
+      action: 'preview',
+      config: {
+        ...initial,
+        policies: [{ ...policy, omni_current_turn: true }, initial.policies[1]],
+      },
+    },
+    { params: { site_id: 3 } }
+  )
+})
+
+test('a policy test shows omitted middle bytes and clears the warning on input change', async () => {
+  await openPanel({
+    ...config,
+    policies: [
+      { ...config.policies[0], mode: 'omni', omni_current_turn: true },
+    ],
+  })
+  vi.spyOn(api, 'post').mockResolvedValue(
+    response({
+      result: 'pass',
+      reason: 'omni_clipped',
+      scores: [{ provider: 'omni', omni_omitted_bytes: 56 }],
+    })
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Review policies' }))
+  const input = screen.getByLabelText('Test sample')
+  fireEvent.change(input, { target: { value: 'synthetic input' } })
+  fireEvent.click(screen.getByRole('button', { name: 'Run test' }))
+  expect(await screen.findByText(/Omni skipped 56 bytes/)).toBeVisible()
+  fireEvent.change(input, { target: { value: 'new text' } })
+  expect(screen.queryByText(/Omni skipped/)).toBeNull()
+})
+
+test('a saved Omni setting is inactive for Jev or dual review and returns with Omni', async () => {
+  await openPanel({
+    ...config,
+    policies: [
+      { ...config.policies[0], mode: 'omni', omni_current_turn: true },
+    ],
+  })
+  fireEvent.click(screen.getByRole('button', { name: 'Review policies' }))
+  const input = screen.getByRole('switch', { name: /Limit Omni/ })
+  const mode = screen.getByLabelText('Model assignment')
+  expect(input).toBeChecked()
+  for (const value of ['dual', 'jev', 'split']) {
+    fireEvent.change(mode, { target: { value } })
+    expect(input).toHaveAttribute('aria-disabled', 'true')
+    fireEvent.click(input)
+    expect(input).not.toBeChecked()
+    expect(input).toHaveAccessibleDescription(/Available when/)
+  }
+  fireEvent.change(mode, { target: { value: 'omni' } })
+  expect(input).toBeChecked()
+  fireEvent.click(input)
+  expect(input).not.toBeChecked()
+})
+
+test.each([
+  { enabled: true, state: 'inactive' },
+  { enabled: false, state: 'active' },
+])(
+  'a split policy with dual direction enabled=$enabled shows current-turn review as $state',
+  async ({ enabled }) => {
+    const policy = config.policies[0]
+    const direction = policy.directions[0]
+    await openPanel({
+      ...config,
+      policies: [
+        {
+          ...policy,
+          omni_current_turn: true,
+          directions: [
+            { ...direction, provider: 'dual', enabled },
+            { ...direction, id: 'safety', name: 'Safety', provider: 'omni' },
+          ],
+        },
+      ],
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Review policies' }))
+    const input = screen.getByRole('switch', { name: /Limit Omni/ })
+    if (enabled) {
+      expect(input).toHaveAttribute('aria-disabled', 'true')
+      expect(input).not.toBeChecked()
+    } else {
+      expect(input).toBeChecked()
+    }
+  }
+)
 
 test('an invalid deadline cannot be published and a draft can still be saved', async () => {
   await openPanel()

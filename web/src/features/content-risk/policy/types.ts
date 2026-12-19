@@ -93,6 +93,7 @@ export type Policy = {
   id: string
   name: string
   mode: string
+  omni_current_turn?: boolean
   nodes: string[]
   directions: Direction[]
   error: Template
@@ -121,6 +122,8 @@ export type Threshold = {
   penalty: number
 }
 export type Score = {
+  omni_current_turn?: boolean
+  omni_omitted_bytes?: number
   direction: string
   node: string
   model: string

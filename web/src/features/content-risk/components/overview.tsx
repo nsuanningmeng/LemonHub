@@ -32,6 +32,7 @@ import { formatTimestamp, formatTimestampRelative } from '@/lib/format'
 
 import type { RiskStatus } from '../types'
 import { storageSize } from './labels'
+import { OmniUsage } from './OmniUsage'
 
 export function Overview(props: { status: RiskStatus }) {
   const { t, i18n } = useTranslation()
@@ -230,6 +231,39 @@ export function Overview(props: { status: RiskStatus }) {
           </div>
         ))}
       </dl>
+      {(metrics.omni_current_turn !== undefined ||
+        metrics.omni_clipped !== undefined ||
+        metrics.omni_full_fallback !== undefined) && (
+        <section className='space-y-1 text-xs'>
+          <p className='font-medium tabular-nums'>
+            {t(
+              'Omni · Current turn {{turns}} · Structured input fallback {{fallbacks}} · Clipped {{clipped}} · Before and after selection {{source}} → {{selected}}',
+              {
+                turns: (metrics.omni_current_turn ?? 0).toLocaleString(),
+                fallbacks: (metrics.omni_full_fallback ?? 0).toLocaleString(),
+                clipped: (metrics.omni_clipped ?? 0).toLocaleString(),
+                source: storageSize(metrics.omni_source_bytes ?? 0),
+                selected: storageSize(metrics.omni_selected_bytes ?? 0),
+              }
+            )}
+          </p>
+          <p className='text-muted-foreground'>
+            {t(
+              'Totals for this site on this process since startup. Byte counts do not measure daily token usage.'
+            )}
+          </p>
+        </section>
+      )}
+      {status.engine_visible === true &&
+        status.permissions.includes('policy') &&
+        Number.isSafeInteger(status.site_id) &&
+        status.site_id >= 0 && (
+          <OmniUsage
+            key={status.site_id}
+            siteId={status.site_id}
+            meterErrors={metrics.omni_meter_errors ?? 0}
+          />
+        )}
     </>
   )
 }

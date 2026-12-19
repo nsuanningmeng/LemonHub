@@ -53,7 +53,7 @@ func (e *engine) review(ctx context.Context, p riskcfg.Policy, cfg riskcfg.Confi
 	if int64(len(input)) > cfg.MaxBytes || input == "" {
 		return fault("input_limit")
 	}
-	ready, changed := e.availability(p, cfg)
+	ready, changed := e.availability(ctx, p, cfg)
 	if !ready {
 		return fault("unavailable")
 	}
@@ -74,7 +74,7 @@ func (e *engine) review(ctx context.Context, p riskcfg.Policy, cfg riskcfg.Confi
 			}
 			return fault("queue_timeout")
 		case <-changed:
-			ready, changed = e.availability(p, cfg)
+			ready, changed = e.availability(ctx, p, cfg)
 			if !ready {
 				return fault("circuit_open")
 			}
@@ -88,11 +88,12 @@ func (e *engine) review(ctx context.Context, p riskcfg.Policy, cfg riskcfg.Confi
 			if !utf8.ValidString(input) {
 				return fault("invalid_input")
 			}
-			plans := e.plans(p, cfg)
+			plans := e.plans(ctx, p, cfg)
 			if len(plans) == 0 {
 				return fault("unavailable")
 			}
 			t := &task{slot: slot, recheck: recheck, recovery: recoveryPolicy(cfg)}
+			t.recovery.meter = meterFrom(ctx)
 			reservation := slot
 			slot = nil
 			out = e.execute(ctx, p, t, plans, input, reservation)
@@ -143,10 +144,12 @@ func (e *engine) execute(ctx context.Context, p riskcfg.Policy, t *task, plans [
 			return
 		}
 		callback, _ := ctx.Value(lateKey{}).(func(riskcfg.Result))
-		// Keep active input and worker reservations until canceled providers
-		// actually stop, even if their HTTP stack takes time to unwind.
+		// A late hit can enqueue evidence after the last HTTP call returns.
+		// Keep the reservation until that callback hands off its write so
+		// shutdown cannot finish draining the database workers too early.
 		go func() {
 			defer func() { recover() }()
+			defer e.scheduler.release(reservation)
 			for pending > 0 {
 				c := <-done
 				if !c.failedEarly {
@@ -154,7 +157,6 @@ func (e *engine) execute(ctx context.Context, p riskcfg.Policy, t *task, plans [
 					reports[c.provider] = c.providerResult
 				}
 			}
-			e.scheduler.release(reservation)
 			if callback != nil && !t.denied.Load() && out.Reason != "authorization_changed" && (out.Result == "timeout" || out.Result == "fault") {
 				late := decision(p, reports)
 				if len(late.Hits) > len(out.Hits) {

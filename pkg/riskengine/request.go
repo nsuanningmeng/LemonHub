@@ -10,17 +10,38 @@ import (
 	"github.com/QuantumNous/new-api/pkg/riskcfg"
 )
 
-func (e *engine) invoke(ctx context.Context, n riskcfg.Node, key string, payload []byte, submitted *atomic.Bool) (map[string]float64, string) {
+// A provider reply with no score for any requested category triggers
+// failover. Use the same test for local usage and for dispatch.
+func hasRequestedScore(expected []string, scores map[string]float64) bool {
+	for _, id := range expected {
+		if _, ok := scores[id]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *engine) invoke(ctx context.Context, n riskcfg.Node, key, text string, payload []byte, submitted *atomic.Bool, expected []string) (map[string]float64, string) {
 	address, err := endpoint(n.BaseURL, n.Provider)
 	if err != nil {
 		return nil, err.Error()
 	}
-	data, reason := post(ctx, e.client, address, key, payload, submitted)
-	if reason != "" {
-		return nil, reason
+	meter := meterFrom(ctx)
+	metered := n.Provider == omni && meter.record != nil
+	if metered && submitted == nil {
+		submitted = new(atomic.Bool) // Synthetic probes have no review lane.
 	}
-	if n.Provider == omni {
-		return parseOmni(data, n.Model)
+	start := time.Now()
+	data, reason := post(ctx, e.client, address, key, payload, submitted)
+	var scores map[string]float64
+	if reason == "" && n.Provider == omni {
+		scores, reason = parseOmni(data, n.Model)
+	}
+	if metered && submitted.Load() {
+		meter.submit(start, key, text, data, reason != "" || !hasRequestedScore(expected, scores))
+	}
+	if reason != "" || n.Provider == omni {
+		return scores, reason
 	}
 	return parseJev(data, n.Model)
 }
@@ -52,7 +73,7 @@ func (e *engine) probe(ctx context.Context, n riskcfg.Node, capability string) (
 	if err != nil {
 		return errors.New("invalid_request")
 	}
-	scores, reason := e.invoke(ctx, n, n.Keys[0], payload, nil)
+	scores, reason := e.invoke(ctx, n, n.Keys[0], sample, payload, nil, []string{category})
 	if reason != "" {
 		return errors.New(reason)
 	}
@@ -205,7 +226,7 @@ func (t *task) authorized(ctx context.Context) (ok bool) {
 	return t.recheck(check) && check.Err() == nil
 }
 
-func (e *engine) request(ctx context.Context, t *task, lane int, n riskcfg.Node, payload []byte, tokens int64, expected []string) (scores map[string]float64, reason string) {
+func (e *engine) request(ctx context.Context, t *task, lane int, n riskcfg.Node, text string, payload []byte, tokens int64, expected []string) (scores map[string]float64, reason string) {
 	if !t.authorized(ctx) || t.denied.Load() || ctx.Err() != nil {
 		if t.denied.Load() {
 			return nil, "authorization_changed"
@@ -272,5 +293,5 @@ func (e *engine) request(ctx context.Context, t *task, lane int, n riskcfg.Node,
 	}()
 	t.timing.begin()
 	defer t.timing.finish()
-	return e.invoke(callCtx, n, c.key, payload, written)
+	return e.invoke(callCtx, n, c.key, text, payload, written, expected)
 }

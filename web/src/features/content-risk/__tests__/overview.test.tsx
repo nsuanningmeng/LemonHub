@@ -85,6 +85,49 @@ test('an open circuit reports forwarding separately from account rejection and q
   )
 })
 
+test('Omni input totals show clipped reviews and selection sizes separately from daily provider usage', () => {
+  const { rerender } = render(<Overview status={status} />)
+  expect(screen.queryByText(/Before and after selection/)).toBeNull()
+  rerender(
+    <Overview
+      status={{
+        ...status,
+        metrics: {
+          omni_current_turn: 8,
+          omni_full_fallback: 2,
+          omni_clipped: 1,
+          omni_source_bytes: 2097152,
+          omni_selected_bytes: 524288,
+        },
+      }}
+    />
+  )
+  expect(
+    screen.getByText(/Current turn 8 · Structured input fallback 2/)
+  ).toHaveTextContent(
+    'Clipped 1 · Before and after selection 2.0 MiB → 512.0 KiB'
+  )
+  expect(screen.getByText(/do not measure daily token usage/)).toBeVisible()
+})
+
+test('Omni fallback counts display without any current-turn extractions or clipping', () => {
+  render(
+    <Overview
+      status={{
+        ...status,
+        metrics: {
+          omni_full_fallback: 1,
+          omni_source_bytes: 512,
+          omni_selected_bytes: 512,
+        },
+      }}
+    />
+  )
+  expect(
+    screen.getByText(/Current turn 0 · Structured input fallback 1/)
+  ).toHaveTextContent('Clipped 0 · Before and after selection 512 B → 512 B')
+})
+
 test('observation warns it cannot block requests and does not display an active blocking badge', () => {
   render(<Overview status={{ ...status, mode: 'observe' }} />)
   expect(screen.getByText('Observation only')).toBeVisible()

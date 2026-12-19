@@ -116,6 +116,7 @@ test('list-only operator sees the decision without any evidence request or actio
     await dialog.findByText('You do not have permission to view evidence.')
   ).toBeVisible()
   expect(dialog.getByText('Not sent')).toBeVisible()
+  expect(dialog.queryByText(/Omni skipped/)).toBeNull()
   expect(dialog.queryByRole('button', { name: 'Confirm violation' })).toBeNull()
   expect(get.mock.calls.some(([path]) => path.includes('/evidence'))).toBe(
     false
@@ -123,6 +124,48 @@ test('list-only operator sees the decision without any evidence request or actio
   expect(get.mock.calls.at(-1)?.[1]?.params).toEqual({ site_id: 3 })
   await user.keyboard('{Escape}')
   await waitFor(() => expect(button).toHaveFocus())
+})
+
+test('a clipped pass without stored scores identifies the omitted middle in the reason', async () => {
+  const passed = {
+    ...event,
+    result: 'pass',
+    reason: 'omni_clipped',
+    details: { ...event.details, result: 'pass', scores: [] },
+  }
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce(response({ items: [passed], total: 1 }))
+    .mockResolvedValue(response({ ...details, event: passed }))
+  renderWithAdmin(<Records permissions={['list']} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Details' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  expect(await dialog.findByText(/Omni passed the clipped input/)).toBeVisible()
+  expect(dialog.queryByText('omni_clipped')).toBeNull()
+})
+
+test('a clipped record shows omitted bytes once and explains offsets for all retained chunks', async () => {
+  const score = {
+    ...event.details.scores[0],
+    omni_current_turn: true,
+    omni_omitted_bytes: 72,
+  }
+  const compact = {
+    ...event,
+    details: {
+      ...event.details,
+      scores: [score, { ...score, start: 261816, end: 262216 }],
+    },
+  }
+  vi.spyOn(api, 'get')
+    .mockResolvedValueOnce(response({ items: [compact], total: 1 }))
+    .mockResolvedValue(response({ ...details, event: compact }))
+  renderWithAdmin(<Records permissions={['list']} />)
+  fireEvent.click(await screen.findByRole('button', { name: 'Details' }))
+  expect(await screen.findByText(/Omni skipped 72 bytes/)).toBeVisible()
+  fireEvent.click(await screen.findByText('Category scores and metadata'))
+  expect(await screen.findByText(/input before clipping/)).toHaveTextContent(
+    'extracted turn'
+  )
 })
 
 test('network errors expose retry without showing stale records', async () => {

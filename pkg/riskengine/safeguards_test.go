@@ -141,8 +141,8 @@ func TestRemainingGroupBudgetCheckedBeforePartialDispatch(t *testing.T) {
 				return 200, omniNegative
 			})
 			input := strings.Repeat("word ", 200)
-			plan := e.plans(p, cfg)[0]
-			parts, suffix := shards(input, plan.limit)
+			plan := e.plans(t.Context(), p, cfg)[0]
+			parts, suffix := plan.shards(input)
 			total := 0
 			for _, part := range parts {
 				total += part.end - part.start + plan.overhead
@@ -203,10 +203,10 @@ func TestBudgetAvailabilityRecoversAndDoesNotDoubleCountKeys(t *testing.T) {
 		cfg.Nodes[0].RPM = 1
 		e := testEngine(func(r *http.Request) (int, string) { return 200, omniNegative })
 		require.Equal(t, "pass", e.review(t.Context(), p, cfg, "sample", nil).Result)
-		plans, _ := e.routes(p, cfg, true)
+		plans, _ := e.routes(t.Context(), p, cfg, true)
 		assert.Empty(t, plans)
 		time.Sleep(time.Minute)
-		plans, _ = e.routes(p, cfg, true)
+		plans, _ = e.routes(t.Context(), p, cfg, true)
 		require.Len(t, plans, 1)
 		assert.Equal(t, "pass", e.review(t.Context(), p, cfg, "sample", nil).Result)
 	})

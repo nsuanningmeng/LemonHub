@@ -128,7 +128,7 @@ func (r *request) evaluate(c *gin.Context, outbound *http.Request) {
 		r.last = prior
 		return
 	}
-	if !riskengine.Available(policy, cfg) {
+	if !riskengine.Available(WithOmniUsage(parent, r.site), policy, cfg) {
 		d.fault("no_available_node")
 		return
 	}
@@ -349,7 +349,11 @@ func (r *request) evaluate(c *gin.Context, outbound *http.Request) {
 		metrics(r.site).inc("cache_hits")
 	} else if cacheErr == nil && result.Result == "pass" && len(result.Missing) == 0 &&
 		child.Err() == nil && time.Now().Before(r.deadline) {
-		decisions.save(key)
+		// Keep clipped decisions scoped to actual reviewed fragments. An
+		// exact gateway-cache hit would discard the omission marker.
+		if result.Reason == "complete" {
+			decisions.save(key)
+		}
 		if hits := riskengine.Commit(child); hits > 0 {
 			m := metrics(r.site)
 			m.mu.Lock()
@@ -408,7 +412,7 @@ func (r *request) reviewSlot(ctx context.Context, c *gin.Context, d *decision) *
 	defer stop()
 	lease, err := risklimit.Acquire(acquire, r.site, r.user, r.id, r.limits, true)
 	if err != nil {
-		if !riskengine.Available(d.event.Rules, d.cfg) || !r.accountError(c, err) {
+		if !riskengine.Available(WithOmniUsage(ctx, r.site), d.event.Rules, d.cfg) || !r.accountError(c, err) {
 			d.fault("review_coordination")
 		}
 	}
@@ -418,15 +422,20 @@ func (r *request) reviewSlot(ctx context.Context, c *gin.Context, d *decision) *
 func run(ctx context.Context, d decision, input string, raw []byte) riskcfg.Result {
 	e := d.event
 	ctx = riskengine.WithAccount(ctx, e.SiteID, e.UserID)
+	ctx = WithOmniUsage(ctx, e.SiteID)
 	ctx = riskengine.WithLateHit(ctx, func(result riskcfg.Result) {
 		result.Result = "late_hit"
 		late := d
 		late.finish(result)
 		saveHit(late.event, raw, d.cfg, d.delivery)
 	})
-	return riskengine.Review(ctx, e.Rules, d.cfg, input, func(ctx context.Context) bool {
+	result := riskengine.Review(ctx, e.Rules, d.cfg, input, func(ctx context.Context) bool {
 		return model.RiskDispatchAllowed(ctx, e, d.cfg.DefaultPolicy)
 	})
+	if e.Rules.UsesOmniCurrentTurn() {
+		metrics(e.SiteID).omniSelection(len(input), result)
+	}
+	return result
 }
 func (d *decision) skip(prior *decision, result string) {
 	d.event.Result = result
@@ -466,7 +475,7 @@ func observe(d decision, input string, raw []byte, gap string) {
 		metrics(d.event.SiteID).inc("observe_rejected")
 		return
 	}
-	tasks.Go(func() {
+	observing.Go(func() {
 		defer func() {
 			<-observations
 			if recover() != nil {

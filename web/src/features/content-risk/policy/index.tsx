@@ -33,7 +33,7 @@ import { usePolicyConfig } from './api'
 import { ErrorTemplates } from './ErrorTemplates'
 import { QueryError } from './Fields'
 import { useAdmissionModes } from './lib/use-admission-modes'
-import { normalizePolicy, validatePolicy } from './lib/validation'
+import { canLimitOmni, normalizePolicy, validatePolicy } from './lib/validation'
 import { Nodes } from './Nodes'
 import { Policies } from './Policies'
 import { SiteSettings, Capacity, Enforcement } from './Settings'
@@ -55,6 +55,9 @@ function PolicyEditor(props: { data: ConfigResponse; section: string }) {
   const data = props.data
   const [editing, setEditing] = useState<{ cfg: Config; dirty: boolean }>()
   const cfg = editing?.cfg ?? normalizePolicy(data.config)
+  const limitedPolicies = cfg.policies.filter(
+    (p) => p.omni_current_turn && canLimitOmni(p)
+  )
   const emptyKey = cfg.nodes.some((n) => n.keys.some((key) => !key.trim()))
   const [replace, setReplace] = useState<'load' | 'reset' | 'save'>()
   const [confirm, setConfirm] = useState<Change>()
@@ -245,6 +248,19 @@ function PolicyEditor(props: { data: ConfigResponse; section: string }) {
                     : t('Synchronous review')}{' '}
                   · {cfg.wait_ms} ms
                 </p>
+                {limitedPolicies.length > 0 && (
+                  <>
+                    <p className='wrap-anywhere'>
+                      {t('Limit Omni to the current user turn')} ·{' '}
+                      {limitedPolicies.map((p) => p.name).join(', ')}
+                    </p>
+                    <p className='text-amber-800 dark:text-amber-300'>
+                      {t(
+                        'Above 262,144 characters, Omni keeps 131,072 characters at each end and may miss risks in the middle. A match on clipped input can block the request but cannot trigger an automatic penalty on its own.'
+                      )}
+                    </p>
+                  </>
+                )}
                 <p>
                   {t('Account limits')} ·{' '}
                   {modes[cfg.limits.mode] ?? cfg.limits.mode} ·{' '}

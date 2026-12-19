@@ -48,7 +48,7 @@ type RiskHistory struct {
 }
 
 func RiskEventTables() []any {
-	return []any{&RiskEvent{}, &riskChunk{}, &RiskStorage{}, &RiskHistory{}, &RiskAccount{}, &riskConfirmation{}, &riskMail{}}
+	return []any{&RiskEvent{}, &riskChunk{}, &RiskStorage{}, &RiskHistory{}, &RiskAccount{}, &riskConfirmation{}, &riskMail{}, &RiskOmniDaily{}}
 }
 
 // Start SQLite write transactions with a reservation rather than upgrading

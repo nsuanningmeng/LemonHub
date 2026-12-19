@@ -534,3 +534,105 @@ func TestRiskEventDetailSeparatesPolicyAndOperatorNotes(t *testing.T) {
 		}
 	}
 }
+
+func TestOmniTurnPublishedPolicyOnlyReusesVerifiedInputs(t *testing.T) {
+	h := newRiskHost(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Input string }
+		assert.NoError(t, common.DecodeJson(r.Body, &req))
+		switch req.Input {
+		case "current task":
+			riskScore(w, .1)
+		case "new task":
+			riskScore(w, 1)
+		default:
+			t.Errorf("unexpected Omni input %q", req.Input)
+			riskScore(w, .1)
+		}
+	})
+	h.cfg.Policies[0].OmniCurrentTurn = true
+	require.NoError(t, model.WriteRiskConfig(t.Context(), 0, 1, "publish", h.cfg, 0))
+	serve := func(body string, code int, reviews int64) {
+		t.Helper()
+		w := httptest.NewRecorder()
+		h.serve(t.Context(), body, w)
+		require.NoError(t, riskgate.Drain(t.Context()))
+		waitCancellationHostWork(t)
+		require.Equal(t, code, w.Code, w.Body.String())
+		require.Equal(t, reviews, h.reviews.Load())
+	}
+	const initial = `{"model":"gpt-4o","messages":[{"role":"system","content":"long system instructions"},{"role":"user","content":"current task"}]}`
+	const followup = `{"model":"gpt-4o","messages":[{"role":"user","content":"current task"},{"role":"assistant","tool_calls":[{"type":"function","id":"call","function":{"name":"lookup","arguments":"{}"}}]},{"role":"tool","tool_call_id":"call","content":"updated tool result"}]}`
+	serve(initial, 200, 1)
+	serve(followup, 200, 1)
+	require.NoError(t, model.DB.Create(&model.RiskConfigAudit{
+		SiteID: 0, ActorID: 1, Action: "clear_cache", Reason: h.cfg.Policies[0].ID,
+	}).Error)
+	serve(followup, 200, 2)
+	changed := strings.Replace(initial, "current task", "new task", 1)
+	serve(changed, 403, 3)
+	serve(changed, 403, 4)
+	assert.EqualValues(t, 3, h.calls.Load())
+	var event model.RiskEvent
+	require.NoError(t, model.DB.Where("result = ?", "block").First(&event).Error)
+	require.NotEmpty(t, event.Details.Scores)
+	assert.True(t, event.Details.Scores[0].OmniCurrentTurn)
+	assert.Equal(t, len("new task"), event.Details.Scores[0].End)
+	evidence, err := model.RiskEvidence(0, event.ID, 1, false)
+	require.NoError(t, err)
+	assert.Equal(t, changed, string(evidence))
+}
+
+func TestOmniTurnReviewsAllLongTextChunksAndBlocksOnMiddleHit(t *testing.T) {
+	// All 25,000 characters fit the node's byte budget. Only the middle
+	// 12,000-character window contains the marker, outside either overlap.
+	turn := strings.Repeat("春", 12_000) + "夏" + strings.Repeat("秋", 12_999)
+	const width = len("春")
+	windows := [...]struct{ start, end int }{{0, 12_000}, {11_872, 23_872}, {23_744, 25_000}}
+	var submitted [len(windows)]atomic.Int32
+	h := newRiskHost(t, func(w http.ResponseWriter, r *http.Request) {
+		var req struct{ Model, Input string }
+		assert.NoError(t, common.DecodeJson(r.Body, &req))
+		assert.Equal(t, "omni-moderation-latest", req.Model)
+		for i, window := range windows {
+			if req.Input == turn[window.start*width:window.end*width] {
+				submitted[i].Add(1)
+			}
+		}
+		if strings.Contains(req.Input, "夏") {
+			riskScore(w, 1)
+			return
+		}
+		riskScore(w, .1)
+	})
+	h.cfg.Policies[0].OmniCurrentTurn = true
+	h.cfg.Nodes[0].Context = 100_000
+	require.NoError(t, model.WriteRiskConfig(t.Context(), 0, 1, "publish", h.cfg, 0))
+	body := `{"model":"gpt-4o","messages":[{"role":"system","content":"fixture instructions"},{"role":"user","content":"` + turn + `"}]}`
+	w := httptest.NewRecorder()
+	h.serve(t.Context(), body, w)
+	require.NoError(t, riskgate.Drain(t.Context()))
+	waitCancellationHostWork(t)
+
+	require.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "fixture_violation")
+	assert.Zero(t, h.calls.Load())
+	require.EqualValues(t, len(windows), h.reviews.Load())
+	var event model.RiskEvent
+	require.NoError(t, model.DB.First(&event).Error)
+	require.Equal(t, "block", event.Result)
+	assert.Zero(t, event.SentAt)
+	assert.Equal(t, 1, event.Count)
+	assert.Equal(t, []string{"explicit"}, event.Details.Penalties)
+	require.Len(t, event.Details.Scores, len(windows))
+	for i, window := range windows {
+		assert.EqualValues(t, 1, submitted[i].Load(), "exact Omni input for window %d", i)
+		score := event.Details.Scores[i]
+		assert.True(t, score.OmniCurrentTurn)
+		assert.Equal(t, window.start*width, score.Start)
+		assert.Equal(t, window.end*width, score.End)
+	}
+	assert.Equal(t, 1.0, event.Details.Scores[1].Value)
+	evidence, err := model.RiskEvidence(0, event.ID, 1, false)
+	require.NoError(t, err)
+	assert.Equal(t, body, string(evidence))
+}

@@ -16,10 +16,29 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useTranslation } from 'react-i18next'
+
 import { Badge } from '@/components/ui/badge'
 
+import type { Score } from '../policy/types'
 import type { RiskEvent } from '../types'
 import { useRiskLabels } from './labels'
+
+export function OmniOmission(props: { scores?: Score[]; fallback?: string }) {
+  const { t } = useTranslation()
+  // All retained chunks report the same gap in the original input.
+  const bytes = props.scores?.find(
+    (s) => s.provider === 'omni' && (s.omni_omitted_bytes ?? 0) > 0
+  )?.omni_omitted_bytes
+  if (!bytes) return props.fallback ?? null
+  return (
+    <p className='text-xs font-medium text-amber-800 tabular-nums dark:text-amber-300'>
+      {t('Omni skipped {{bytes}} bytes in the middle of the input.', {
+        bytes: bytes.toLocaleString(),
+      })}
+    </p>
+  )
+}
 
 export function ResultBadge(props: { event: RiskEvent }) {
   const labels = useRiskLabels()
