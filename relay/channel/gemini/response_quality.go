@@ -170,8 +170,15 @@ func (d *geminiDelivery) checkLimit(info *relaycommon.RelayInfo, usage *dto.Usag
 	})
 }
 
-func (o *geminiOutputEstimate) observeUsage(frame []byte, m *dto.GeminiUsageMetadata) bool {
+func (o *geminiOutputEstimate) observeUsage(frame []byte, m *dto.GeminiUsageMetadata, previous *dto.GeminiUsageMetadata) bool {
 	if !dto.HasGeminiUsageMetadataTokens(m) {
+		// A split terminal report can contain only an explicit zero. Keep
+		// the measured input and cache without erasing a positive snapshot.
+		if m != nil && previous != nil && previous.PromptTokenCount > 0 &&
+			previous.CandidatesTokenCount == 0 && previous.ThoughtsTokenCount == 0 &&
+			gjson.GetBytes(frame, "usageMetadata.candidatesTokenCount").Type == gjson.Number {
+			o.reportedZero = true
+		}
 		return false
 	}
 	for _, n := range []int{m.PromptTokenCount, m.ToolUsePromptTokenCount, m.CandidatesTokenCount,

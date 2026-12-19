@@ -420,3 +420,28 @@ func TestGeminiOnlyDeliveredRepairsIncurCallFees(t *testing.T) {
 		})
 	}
 }
+
+func TestGeminiToolStreamSplitZeroOutput(t *testing.T) {
+	const input = `{"usageMetadata":{"promptTokenCount":7,"cachedContentTokenCount":2}}`
+	const call = `{"candidates":[{"finishReason":"STOP","content":{"role":"model","parts":[{"functionCall":{"name":"lookup","args":{"q":"Paris"}}}]}}]}`
+	for _, tc := range []struct {
+		last   string
+		tokens int
+	}{
+		{`{"usageMetadata":{"candidatesTokenCount":0}}`, 0},
+		{`{"usageMetadata":{"candidatesTokenCount":null}}`, service.EstimateTokenByModel("private-upstream-model", `lookup{"q":"Paris"}`)},
+	} {
+		reply, usage, apiErr := geminiToolReply(t, types.RelayFormatGemini, &toolcompat.Policy{Allowed: map[string]bool{"lookup": true}, NativeOnly: true}, true, input, call, tc.last)
+		require.Nil(t, apiErr, reply)
+		require.NotNil(t, usage)
+		assert.Equal(t, tc.tokens, usage.CompletionTokens)
+		assert.Equal(t, 7+tc.tokens, usage.TotalTokens)
+		require.NotNil(t, usage.BillingUsage)
+		m := usage.BillingUsage.GeminiUsageMetadata
+		require.NotNil(t, m)
+		assert.Equal(t, tc.tokens, m.CandidatesTokenCount)
+		assert.Equal(t, usage.TotalTokens, m.TotalTokenCount)
+		assert.Equal(t, 7, m.PromptTokenCount)
+		assert.Equal(t, 2, m.CachedContentTokenCount)
+	}
+}

@@ -139,8 +139,12 @@ func (o *geminiOutputEstimate) fillMissingCompletion(c *gin.Context, info *relay
 		// Stale modality details would otherwise bill audio or images even
 		// though the final output count excludes both.
 		usage.CompletionTokenDetails = dto.OutputTokenDetails{}
+		if usage.TotalTokens == 0 {
+			usage.TotalTokens = usage.PromptTokens
+		}
 		if b := usage.BillingUsage; b != nil && b.GeminiUsageMetadata != nil {
 			b.GeminiUsageMetadata.CandidatesTokensDetails = nil
+			b.GeminiUsageMetadata.TotalTokenCount = usage.TotalTokens
 		}
 		return
 	}
@@ -332,7 +336,7 @@ func geminiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		output.observe(info, &reply)
 		// Gemini reports cumulative usage. Clone the final snapshot once
 		// after the reader joins.
-		if measured := reply.GetUsageMetadata(); output.observeUsage(frame, measured) {
+		if measured := reply.GetUsageMetadata(); output.observeUsage(frame, measured, &metadata) {
 			metadata = mergeGeminiStreamUsage(metadata, *measured)
 		}
 		if tools != nil {
