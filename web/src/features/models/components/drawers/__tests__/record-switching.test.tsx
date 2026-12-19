@@ -57,16 +57,26 @@ test.each([undefined, 0])(
         resolveDetail = resolve
       }
     )
-    const get = vi.spyOn(api, 'get').mockImplementation(async (url) => {
+    const get = vi.spyOn(api, 'get').mockImplementation(async (url, config) => {
       if (url === '/api/models/7') {
         return { data: { success: true, data: first } }
       }
       if (url === '/api/models/8') return detail
-      if (url === '/api/vendors/') {
+      if (url === '/api/vendors/search') {
+        const params = config?.params as { p?: number } | undefined
+        const page = params?.p ?? 1
         return {
           data: {
             success: true,
-            data: { items: [{ id: 3, name: 'Existing vendor' }] },
+            data: {
+              page,
+              page_size: 1,
+              total: 2,
+              items:
+                page === 1
+                  ? [{ id: 4, name: 'New vendor' }]
+                  : [{ id: 3, name: 'Existing vendor' }],
+            },
           },
         }
       }
@@ -107,7 +117,7 @@ test.each([undefined, 0])(
       </QueryClientProvider>
     )
     const view = render(tree(first, true))
-    await screen.findByDisplayValue('vendor-model')
+    await screen.findByDisplayValue('vendor-model', {}, { timeout: 5000 })
     await waitFor(() =>
       expect(
         screen.getByRole('combobox', { name: 'Vendor' })

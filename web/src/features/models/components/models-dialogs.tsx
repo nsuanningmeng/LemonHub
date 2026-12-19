@@ -22,19 +22,13 @@ import { ModelSquareOrderDialog } from './dialogs/model-square-order-dialog'
 import { PrefillGroupManagement } from './dialogs/prefill-group-management'
 import { SyncWizardDialog } from './dialogs/sync-wizard-dialog'
 import { UpstreamConflictDialog } from './dialogs/upstream-conflict-dialog'
-import { VendorMutateDialog } from './dialogs/vendor-mutate-dialog'
+import { VendorManagementDialog } from './dialogs/vendor-management-dialog'
 import { ModelMutateDrawer } from './drawers/model-mutate-drawer'
 import { useModels } from './models-provider'
 
 export function ModelsDialogs() {
-  const {
-    open,
-    setOpen,
-    currentRow,
-    currentVendor,
-    descriptionData,
-    setDescriptionData,
-  } = useModels()
+  const { open, setOpen, currentRow, descriptionData, setDescriptionData } =
+    useModels()
 
   return (
     <>
@@ -45,12 +39,9 @@ export function ModelsDialogs() {
         currentRow={currentRow}
       />
 
-      {/* Vendor Create/Update Dialog */}
-      <VendorMutateDialog
-        open={open === 'create-vendor' || open === 'update-vendor'}
-        onOpenChange={(v) => !v && setOpen(null)}
-        currentVendor={open === 'update-vendor' ? currentVendor : null}
-      />
+      {open === 'manage-vendors' && (
+        <VendorManagementDialog onClose={() => setOpen(null)} />
+      )}
 
       {open === 'model-square-order' && (
         <ModelSquareOrderDialog onClose={() => setOpen(null)} />

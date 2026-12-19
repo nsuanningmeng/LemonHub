@@ -64,10 +64,6 @@ export function ModelsPrimaryButtons() {
     setOpen('prefill-groups')
   }
 
-  const handleManageVendors = () => {
-    setOpen('create-vendor') // Will be a separate vendors management dialog
-  }
-
   return (
     <div className='flex items-center gap-2'>
       {/* Create Model */}
@@ -78,7 +74,15 @@ export function ModelsPrimaryButtons() {
 
       {/* More Actions */}
       <DropdownMenu>
-        <DropdownMenuTrigger render={<Button variant='outline' size='sm' />}>
+        <DropdownMenuTrigger
+          render={
+            <Button
+              aria-label={t('Model actions')}
+              variant='outline'
+              size='sm'
+            />
+          }
+        >
           <MoreHorizontal className='h-4 w-4' />
         </DropdownMenuTrigger>
         <DropdownMenuContent align='end' className='w-56'>
@@ -110,7 +114,7 @@ export function ModelsPrimaryButtons() {
             </DropdownMenuShortcut>
           </DropdownMenuItem>
 
-          <DropdownMenuItem onClick={handleManageVendors}>
+          <DropdownMenuItem onClick={() => setOpen('manage-vendors')}>
             {t('Manage Vendors')}
             <DropdownMenuShortcut>
               <Building2 className='h-4 w-4' />

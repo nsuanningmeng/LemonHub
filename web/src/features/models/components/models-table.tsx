@@ -18,23 +18,24 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
 import { DataTablePage, useDataTable } from '@/components/data-table'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 
-import { getModels, searchModels, getVendors } from '../api'
+import { getModels, searchModels } from '../api'
 import {
   DEFAULT_PAGE_SIZE,
   getModelStatusOptions,
   getSyncStatusOptions,
 } from '../constants'
-import { modelsQueryKeys, vendorsQueryKeys } from '../lib'
+import { useModelVendors } from '../hooks/use-model-vendors'
+import { modelsQueryKeys } from '../lib'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 import { useModelsColumns } from './models-columns'
 import { useModels } from './models-provider'
+import { VendorLoadError } from './vendor-load-error'
 
 const route = getRouteApi('/_authenticated/models/$section')
 
@@ -76,23 +77,8 @@ export function ModelsTable() {
     (columnFilters.find((f) => f.id === 'sync_official')?.value as string[]) ||
     []
 
-  // Fetch vendors for filter
-  const { data: vendorsData } = useQuery({
-    queryKey: vendorsQueryKeys.list(),
-    queryFn: () => getVendors({ page_size: 1000 }),
-  })
-
-  const vendors = useMemo(
-    () => vendorsData?.data?.items || [],
-    [vendorsData?.data?.items]
-  )
-
-  const vendorOptions = useMemo(() => {
-    return vendors.map((v) => ({
-      label: v.name,
-      value: String(v.id),
-    }))
-  }, [vendors])
+  const vendorQuery = useModelVendors()
+  const vendors = vendorQuery.data ?? []
 
   // Apply selected vendor from context or filter
   const activeVendorFilter =
@@ -186,9 +172,9 @@ export function ModelsTable() {
       label: `${t('All Vendors')}${vendorCounts?.all ? ` (${vendorCounts.all})` : ''}`,
       value: 'all',
     },
-    ...vendorOptions.map((option) => ({
-      label: `${option.label}${vendorCounts?.[option.value] ? ` (${vendorCounts[option.value]})` : ''}`,
-      value: option.value,
+    ...vendors.map((vendor) => ({
+      label: `${vendor.name}${vendorCounts?.[vendor.id] ? ` (${vendorCounts[vendor.id]})` : ''}`,
+      value: String(vendor.id),
     })),
   ]
 
@@ -207,6 +193,9 @@ export function ModelsTable() {
       toolbarProps={{
         searchPlaceholder: t('Model name'),
         searchDebounceMs: 500,
+        leftActions: vendorQuery.isError ? (
+          <VendorLoadError onRetry={() => void vendorQuery.refetch()} />
+        ) : null,
         filters: [
           {
             columnId: 'status',

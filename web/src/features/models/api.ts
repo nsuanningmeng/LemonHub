@@ -116,28 +116,60 @@ export async function deleteModel(
 // ============================================================================
 
 /**
- * Get paginated list of vendors
+ * Search vendors
  */
-export async function getVendors(params?: {
-  p?: number
-  page_size?: number
-}): Promise<GetVendorsResponse> {
-  const res = await api.get('/api/vendors/', {
-    params: params || { page_size: 1000 },
-  })
+export async function searchVendors(
+  params: {
+    keyword?: string
+    p?: number
+    page_size?: number
+  },
+  signal?: AbortSignal
+): Promise<GetVendorsResponse> {
+  const res = await api.get('/api/vendors/search', { params, signal })
   return res.data
 }
 
-/**
- * Search vendors
- */
-export async function searchVendors(params: {
-  keyword?: string
-  p?: number
-  page_size?: number
-}): Promise<GetVendorsResponse> {
-  const res = await api.get('/api/vendors/search', { params })
-  return res.data
+export async function getAllVendors(signal?: AbortSignal): Promise<Vendor[]> {
+  // Empty search orders by ID, so page boundaries are stable across databases.
+  const vendors = new Map<number, Vendor>()
+  let pageSize = 100
+  let pageCount = 1
+  let total = 0
+  for (let page = 1; page <= pageCount; page++) {
+    const { success, data, message } = await searchVendors(
+      { p: page, page_size: pageSize },
+      signal
+    )
+    if (!success || !data || !Array.isArray(data.items)) {
+      throw new Error(message)
+    }
+
+    if (page === 1) {
+      total = data.total ?? data.items.length
+      pageSize = data.page_size ?? pageSize
+      if (
+        !Number.isSafeInteger(total) ||
+        total < 0 ||
+        !Number.isSafeInteger(pageSize) ||
+        pageSize <= 0
+      ) {
+        throw new Error('Invalid vendor pagination')
+      }
+      pageCount = Math.ceil(total / pageSize)
+    }
+
+    // A concurrent insert or deletion can shift rows across pages. Never
+    // cache a partial list as if it were the complete set of choices.
+    for (const vendor of data.items) vendors.set(vendor.id, vendor)
+    if (
+      (data.total ?? total) !== total ||
+      vendors.size !== Math.min(page * pageSize, total)
+    ) {
+      throw new Error('Incomplete vendor list')
+    }
+  }
+  return [...vendors.values()]
 }
 
 /**

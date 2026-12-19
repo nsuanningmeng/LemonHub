@@ -16,6 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import i18next from 'i18next'
 import { z } from 'zod'
 
 // ============================================================================
@@ -247,7 +248,10 @@ export type ModelFormValues = z.infer<typeof modelFormSchema>
  */
 export const vendorFormSchema = z.object({
   id: z.number().optional(),
-  name: z.string().min(1, 'Vendor name is required'),
+  name: z
+    .string()
+    .trim()
+    .min(1, { error: () => i18next.t('Name is required') }),
   description: z.string().default(''),
   icon: z.string().default(''),
   status: z.number().default(1),

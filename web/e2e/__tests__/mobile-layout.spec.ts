@@ -176,6 +176,7 @@ test.beforeEach(async ({ page }) => {
         }
         break
       case '/api/vendors/':
+      case '/api/vendors/search':
         data = { items: [], total: 0 }
         break
       case '/api/log':
@@ -234,6 +235,113 @@ test.beforeEach(async ({ page }) => {
   })
 })
 
+test('a long vendor name fits both the options and the selected value when adding a model on a phone', async ({
+  page,
+}) => {
+  const name =
+    'VeryLongProviderWithoutSpacesWithAQuiteLongIdentifierForManyChannels'
+  await page.setViewportSize({ width: 320, height: 568 })
+  await page.route('**/api/vendors/search*', (route) =>
+    route.fulfill({
+      json: {
+        success: true,
+        data: {
+          items: [{ id: 1, name, status: 1 }],
+          total: 1,
+          page: 1,
+          page_size: 100,
+        },
+      },
+    })
+  )
+  await page.goto('/models')
+  await page.getByRole('button', { name: 'Add Model' }).click()
+  const select = page.getByRole('combobox', { name: 'Vendor' })
+  await select.click()
+  const option = page.getByRole('option', { name })
+  await expect(option).toBeVisible()
+  expect(await option.evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(
+    true
+  )
+  await option.click()
+  await expect(select).toHaveText(name)
+  expect(
+    await select.evaluate((el) => el.getBoundingClientRect().right)
+  ).toBeLessThanOrEqual(320)
+  const label = select.getByText(name, { exact: true })
+  expect(
+    await label.evaluate(
+      (el) =>
+        el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight
+    )
+  ).toBe(true)
+})
+
+test('managing vendors on a phone keeps the latest saved data separate from creation', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 320, height: 568 })
+  const vendors = [
+    { id: 1, name: 'Anthropic', status: 1 },
+    { id: 2, name: 'DeepSeek', status: 1 },
+  ]
+  let saved = false
+  let finishRefresh!: () => void
+  const refresh = new Promise<void>((resolve) => {
+    finishRefresh = resolve
+  })
+  await page.route('**/api/vendors/', (route) => {
+    const update = route.request().postDataJSON()
+    expect(route.request().method()).toBe('PUT')
+    expect(update).toMatchObject({ id: 2, name: 'DeepSeek Cloud', status: 1 })
+    vendors[1] = update
+    saved = true
+    return route.fulfill({ json: { success: true, data: update } })
+  })
+  await page.route('**/api/vendors/search*', async (route) => {
+    if (saved) await refresh
+    const p = Number(new URL(route.request().url()).searchParams.get('p'))
+    return route.fulfill({
+      json: {
+        success: true,
+        data: {
+          items: vendors.slice(p - 1, p),
+          total: 2,
+          page: p,
+          page_size: 1,
+        },
+      },
+    })
+  })
+  await page.goto('/models')
+  await page.getByRole('button', { name: 'Model actions' }).click()
+  await page.getByRole('menuitem', { name: 'Manage Vendors' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Manage Vendors' })
+  await expect(
+    dialog.getByRole('button', { name: 'Edit Anthropic' })
+  ).toBeVisible()
+  await dialog.getByRole('searchbox').fill('deep')
+  await expect(dialog.getByText('Anthropic')).toHaveCount(0)
+  await dialog.getByRole('button', { name: 'Edit DeepSeek' }).click()
+  const edit = page.getByRole('dialog', { name: 'Edit Vendor' })
+  await expect(edit.getByLabel('Vendor Name *')).toHaveValue('DeepSeek')
+  await edit.getByLabel('Vendor Name *').fill('DeepSeek Cloud')
+  await edit.getByRole('button', { name: 'Update' }).click()
+  try {
+    await expect(
+      dialog.getByRole('button', { name: 'Edit DeepSeek' })
+    ).toBeDisabled()
+  } finally {
+    finishRefresh()
+  }
+  await expect(
+    dialog.getByRole('button', { name: 'Edit DeepSeek Cloud' })
+  ).toBeEnabled()
+  await dialog.getByRole('button', { name: 'Create Vendor' }).click()
+  const create = page.getByRole('dialog', { name: 'Create Vendor' })
+  await expect(create.getByLabel('Vendor Name *')).toHaveValue('')
+})
+
 test('all vendor names stay readable and selectable on a narrow model catalog', async ({
   page,
 }) => {
@@ -266,6 +374,7 @@ test('all vendor names stay readable and selectable on a narrow model catalog', 
   await page.setViewportSize({ width: 320, height: 568 })
   await page.goto('/pricing')
   const group = page.getByRole('group', { name: 'Vendor', exact: true })
+  await group.waitFor()
   await expect(group.getByRole('button')).toHaveCount(vendors.length + 1)
   for (const { name } of vendors) {
     const label = group

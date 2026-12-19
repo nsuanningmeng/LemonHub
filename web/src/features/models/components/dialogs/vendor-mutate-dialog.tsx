@@ -19,7 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { zodResolver } from '@hookform/resolvers/zod'
 import { useQueryClient } from '@tanstack/react-query'
 import { Loader2 } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
@@ -40,19 +40,21 @@ import { Textarea } from '@/components/ui/textarea'
 
 import { createVendor, updateVendor } from '../../api'
 import { vendorsQueryKeys, modelsQueryKeys } from '../../lib'
-import { vendorFormSchema, type Vendor } from '../../types'
+import {
+  vendorFormSchema,
+  type Vendor,
+  type VendorFormValues,
+} from '../../types'
 
 type VendorMutateDialogProps = {
-  open: boolean
-  onOpenChange: (open: boolean) => void
+  onClose: () => void
   currentVendor?: Vendor | null
 }
 
 const VENDOR_MUTATE_FORM_ID = 'vendor-mutate-form'
 
 export function VendorMutateDialog({
-  open,
-  onOpenChange,
+  onClose,
   currentVendor,
 }: VendorMutateDialogProps) {
   const { t } = useTranslation()
@@ -63,36 +65,16 @@ export function VendorMutateDialog({
   const form = useForm({
     resolver: zodResolver(vendorFormSchema),
     defaultValues: {
-      name: '',
-      description: '',
-      icon: '',
-      status: 1,
+      name: currentVendor?.name ?? '',
+      description: currentVendor?.description ?? '',
+      icon: currentVendor?.icon ?? '',
+      status: currentVendor?.status ?? 1,
     },
   })
 
-  // Load vendor data for editing
-  useEffect(() => {
-    if (open && isEdit && currentVendor) {
-      form.reset({
-        id: currentVendor.id,
-        name: currentVendor.name,
-        description: currentVendor.description || '',
-        icon: currentVendor.icon || '',
-        status: currentVendor.status || 1,
-      })
-    } else if (open && !isEdit) {
-      form.reset({
-        name: '',
-        description: '',
-        icon: '',
-        status: 1,
-      })
-    }
-  }, [open, isEdit, currentVendor, form])
-
   const actionLabel = isEdit ? t('Update') : t('Create')
 
-  const onSubmit = async (values: Record<string, unknown>) => {
+  const onSubmit = async (values: VendorFormValues) => {
     setIsSaving(true)
     try {
       const response =
@@ -101,17 +83,16 @@ export function VendorMutateDialog({
           : await createVendor(values)
 
       if (response.success) {
-        toast.success(
-          isEdit ? 'Vendor updated successfully' : 'Vendor created successfully'
-        )
+        toast.success(t('Saved successfully'))
         queryClient.invalidateQueries({ queryKey: vendorsQueryKeys.lists() })
         queryClient.invalidateQueries({ queryKey: modelsQueryKeys.lists() })
-        onOpenChange(false)
+        queryClient.invalidateQueries({ queryKey: ['pricing'] })
+        onClose()
       } else {
-        toast.error(response.message || 'Operation failed')
+        toast.error(response.message || t('Operation failed'))
       }
     } catch (error: unknown) {
-      toast.error((error as Error)?.message || 'Operation failed')
+      toast.error((error as Error)?.message || t('Operation failed'))
     } finally {
       setIsSaving(false)
     }
@@ -119,8 +100,8 @@ export function VendorMutateDialog({
 
   return (
     <Dialog
-      open={open}
-      onOpenChange={onOpenChange}
+      open
+      onOpenChange={(open) => !open && !isSaving && onClose()}
       title={isEdit ? t('Edit Vendor') : t('Create Vendor')}
       description={
         isEdit
@@ -136,7 +117,7 @@ export function VendorMutateDialog({
           <Button
             type='button'
             variant='outline'
-            onClick={() => onOpenChange(false)}
+            onClick={onClose}
             disabled={isSaving}
           >
             {t('Cancel')}

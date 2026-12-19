@@ -81,10 +81,12 @@ import { normalizeJsonString } from '@/features/system-settings/models/utils'
 import type { ModelSettings } from '@/features/system-settings/types'
 import { safeJsonParse } from '@/features/system-settings/utils/json-parser'
 
-import { createModel, updateModel, getModel, getVendors } from '../../api'
+import { createModel, updateModel, getModel } from '../../api'
 import { getNameRuleOptions, ENDPOINT_TEMPLATES } from '../../constants'
-import { modelsQueryKeys, vendorsQueryKeys, parseModelTags } from '../../lib'
+import { useModelVendors } from '../../hooks/use-model-vendors'
+import { modelsQueryKeys, parseModelTags } from '../../lib'
 import type { Model } from '../../types'
+import { VendorLoadError } from '../vendor-load-error'
 
 // Extended schema for ratio configuration (internal form state only)
 const extendedModelFormSchema = z.object({
@@ -271,14 +273,8 @@ export function ModelMutateDrawer({
   // refetch, and including it in the deps would reset the form under the user.
   const modelSettingsRef = useRef<ModelSettings | null>(null)
 
-  // Fetch vendors for dropdown
-  const { data: vendorsData } = useQuery({
-    queryKey: vendorsQueryKeys.list(),
-    queryFn: () => getVendors({ page_size: 1000 }),
-    enabled: open,
-  })
-
-  const vendors = vendorsData?.data?.items || []
+  const vendorQuery = useModelVendors(open)
+  const vendors = vendorQuery.data ?? []
 
   // Fetch model detail if editing
   const { data: modelData } = useQuery({
@@ -853,9 +849,10 @@ export function ModelMutateDrawer({
                 control={form.control}
                 name='vendor_id'
                 render={({ field }) => (
-                  <FormItem>
+                  <FormItem className='min-w-0'>
                     <FormLabel>{t('Vendor')}</FormLabel>
                     <Select
+                      disabled={!vendorQuery.data}
                       items={vendors.map((vendor) => ({
                         value: String(vendor.id),
                         label: vendor.name,
@@ -866,8 +863,11 @@ export function ModelMutateDrawer({
                       value={field.value ? String(field.value) : null}
                     >
                       <FormControl>
-                        <SelectTrigger>
-                          <SelectValue placeholder={t('Select vendor')} />
+                        <SelectTrigger className='w-full min-w-0 text-start whitespace-normal data-[size=default]:h-auto *:data-[slot=select-value]:line-clamp-none'>
+                          <SelectValue
+                            className='min-w-0 wrap-anywhere'
+                            placeholder={t('Select vendor')}
+                          />
                         </SelectTrigger>
                       </FormControl>
                       <SelectContent alignItemWithTrigger={false}>
@@ -876,6 +876,7 @@ export function ModelMutateDrawer({
                             <SelectItem
                               key={vendor.id}
                               value={String(vendor.id)}
+                              className='[&_[data-slot=select-item-text]]:min-w-0 [&_[data-slot=select-item-text]]:shrink [&_[data-slot=select-item-text]]:wrap-anywhere [&_[data-slot=select-item-text]]:whitespace-normal'
                             >
                               {vendor.name}
                             </SelectItem>
@@ -883,6 +884,11 @@ export function ModelMutateDrawer({
                         </SelectGroup>
                       </SelectContent>
                     </Select>
+                    {vendorQuery.isError && (
+                      <VendorLoadError
+                        onRetry={() => void vendorQuery.refetch()}
+                      />
+                    )}
                     <FormMessage />
                   </FormItem>
                 )}
