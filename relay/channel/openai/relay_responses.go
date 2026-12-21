@@ -168,7 +168,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			info.MarkDownstreamCancelled()
 			return
 		}
-		accumulator.observe(&streamResponse)
+		accumulator.observe(&streamResponse, tools)
 		frames := []responseToolEvent{{event: streamResponse, data: data}}
 		if tools != nil {
 			if failed {

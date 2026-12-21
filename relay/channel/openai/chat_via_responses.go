@@ -205,7 +205,7 @@ func OaiResponsesToChatBufferedStreamHandler(c *gin.Context, info *relaycommon.R
 			return nil, info.MarkResponseFailure("abnormal_end", nil)
 		}
 		if tools != nil {
-			observed.observe(&streamResp)
+			observed.observe(&streamResp, tools)
 			frames, err := tools.events(responseToolEvent{event: streamResp, data: data}, completed, other, false)
 			if err != nil {
 				info.MarkResponseFailure("invalid_tool", nil)
@@ -399,7 +399,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 			sr.Stop(streamErr)
 			return
 		}
-		accumulator.observe(&streamResp)
+		accumulator.observe(&streamResp, tools)
 		if failed {
 			if tools != nil && tools.embeddedError(data, sr.ErrorEvent) {
 				failureReason = "invalid_tool"

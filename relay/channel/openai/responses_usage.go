@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -30,31 +31,46 @@ type responsesOutputEstimate struct {
 	snapshot string
 }
 
-func (a *responsesUsageAccumulator) output(index *int, id string) *responsesOutputEstimate {
+func (a *responsesUsageAccumulator) output(index *int, id, callID string) *responsesOutputEstimate {
 	if a.aliases == nil {
 		a.aliases = make(map[string]*responsesOutputEstimate)
 	}
-	// Older compatible providers sometimes omit the index for a single item.
-	indexKey := "index:0"
+	// A minimal completion can carry just call_id. Keep the item and
+	// index aliases for deltas, without merging all such calls into index 0.
+	var refs [3]string
+	if callID != "" {
+		refs[0] = "call:" + callID
+	}
+	if id != "" {
+		refs[1] = "id:" + id
+	}
 	if index != nil {
-		indexKey = "index:" + strconv.Itoa(*index)
-	} else if id != "" {
-		indexKey = "id:" + id
+		refs[2] = "index:" + strconv.Itoa(*index)
+	} else if id == "" && callID == "" {
+		refs[2] = "index:0"
 	}
 	var output *responsesOutputEstimate
-	if id != "" {
-		output = a.aliases["id:"+id]
-	}
-	if output == nil {
-		output = a.aliases[indexKey]
+	for _, ref := range refs {
+		if ref != "" && a.aliases[ref] != nil {
+			output = a.aliases[ref]
+			break
+		}
 	}
 	if output == nil {
 		output = &responsesOutputEstimate{}
 		a.outputs = append(a.outputs, output)
 	}
-	a.aliases[indexKey] = output
-	if id != "" {
-		a.aliases["id:"+id] = output
+	for _, ref := range refs {
+		if ref == "" {
+			continue
+		}
+		// A completed tool item can be the first frame linking an ID-only
+		// event to index-only deltas. Its full input supersedes both estimates.
+		if previous := a.aliases[ref]; callID != "" && previous != nil && previous != output {
+			previous.delta.Reset()
+			previous.snapshot = ""
+		}
+		a.aliases[ref] = output
 	}
 	return output
 }
@@ -64,6 +80,7 @@ func (a *responsesUsageAccumulator) observeItem(item *dto.ResponsesOutput, index
 		return
 	}
 	var text strings.Builder
+	var callID string
 	for _, content := range item.Content {
 		text.WriteString(content.Text)
 		text.WriteString(content.Refusal)
@@ -73,16 +90,19 @@ func (a *responsesUsageAccumulator) observeItem(item *dto.ResponsesOutput, index
 	}
 	switch item.Type {
 	case dto.BuildInCallFunctionCall:
+		callID = item.CallId
 		text.WriteString(item.ArgumentsString())
 	case "custom_tool_call":
+		callID = item.CallId
 		text.WriteString(dto.ResponsesArgumentsString(item.Input))
 	case "tool_search_call":
 		if item.Execution == "client" {
+			callID = item.CallId
 			text.WriteString(item.ArgumentsString())
 		}
 	}
 	if text.Len() > 0 {
-		a.output(index, item.ID).snapshot = text.String()
+		a.output(index, item.ID, callID).snapshot = text.String()
 		a.generated = true
 	}
 	if item.Status == "" || item.Status == "completed" {
@@ -124,28 +144,51 @@ func (a *responsesUsageAccumulator) observeResponse(response *dto.OpenAIResponse
 	}
 }
 
-func (a *responsesUsageAccumulator) observe(event *dto.ResponsesStreamResponse) {
+func (a *responsesUsageAccumulator) observe(event *dto.ResponsesStreamResponse, tools *responseTools) {
 	switch event.Type {
 	case "response.completed", "response.done", "response.failed", "response.error", "error", "response.incomplete", "response.cancelled", "response.canceled":
 		a.observeResponse(event.Response)
 	case dto.ResponsesOutputTypeItemAdded:
 		// A later delta may have only an index, while the completed input
 		// has only an item ID. Bind both before observing any generation.
-		if event.Item != nil && event.OutputIndex != nil && event.Item.ID != "" {
-			a.output(event.OutputIndex, event.Item.ID)
+		if item := event.Item; item != nil && (event.OutputIndex != nil || item.ID != "") {
+			if responsesClientCall(item) && item.CallId != "" {
+				a.output(event.OutputIndex, item.ID, item.CallId)
+			} else if event.OutputIndex != nil && item.ID != "" {
+				a.output(event.OutputIndex, item.ID, "")
+			}
 		}
-	case "response.function_call_arguments.done", "response.custom_tool_call_input.done":
+	case "response.function_call_arguments.delta", "response.custom_tool_call_input.delta",
+		"response.function_call_arguments.done", "response.custom_tool_call_input.done":
+		// Reuse the validator's identities for sparse fragments. Keep the
+		// upstream event untouched for validation and delivery.
+		index, id, callID := event.OutputIndex, event.ItemID, event.CallID
+		if tools != nil {
+			slot := tools.callSlot(index, &dto.ResponsesOutput{ID: id, CallId: callID})
+			if call := tools.native[slot]; call != nil {
+				index = cmp.Or(index, call.outputIndex)
+				id = cmp.Or(id, call.itemID)
+				callID = cmp.Or(callID, call.callID)
+			}
+		}
+		if strings.HasSuffix(event.Type, ".delta") {
+			if event.Delta != "" {
+				a.output(index, id, callID).delta.WriteString(event.Delta)
+				a.generated = true
+			}
+			return
+		}
 		input := event.Arguments
 		if event.Type == "response.custom_tool_call_input.done" {
 			input = event.Input
 		}
 		if input != nil && *input != "" {
-			a.output(event.OutputIndex, event.ItemID).snapshot = *input
+			a.output(index, id, callID).snapshot = *input
 			a.generated = true
 		}
-	case "response.output_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
+	case "response.output_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
 		if event.Delta != "" {
-			a.output(event.OutputIndex, event.ItemID).delta.WriteString(event.Delta)
+			a.output(event.OutputIndex, event.ItemID, "").delta.WriteString(event.Delta)
 			a.generated = true
 		}
 	case dto.ResponsesOutputTypeItemDone:

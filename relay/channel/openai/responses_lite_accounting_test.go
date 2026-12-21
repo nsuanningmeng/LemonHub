@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -29,6 +30,33 @@ func TestResponsesLiteCustomUsageWithoutUpstreamTotals(t *testing.T) {
 	}{
 		{"index and ID refer to one output", []string{added, delta, inputDone, done, terminal}},
 		{"completed input without deltas", []string{added, inputDone, noSnapshot}},
+		{"unindexed added before indexed input", []string{
+			strings.Replace(strings.Replace(added, `"output_index":0,`, "", 1), `"id":"ct",`, "", 1),
+			delta, strings.Replace(done, `"item":`, `"output_index":0,"item":`, 1), terminal,
+		}},
+		{"sparse completion after indexed input", []string{
+			strings.Replace(added, `"output_index":0`, `"output_index":1`, 1),
+			strings.Replace(delta, `"output_index":0`, `"output_index":1`, 1),
+			strings.Replace(done, `"id":"ct",`, "", 1), noSnapshot,
+		}},
+		{"completion via call ID after item ID", []string{
+			strings.Replace(added, `"output_index":0,`, "", 1),
+			strings.Replace(delta, `"output_index":0`, `"item_id":"ct"`, 1),
+			strings.Replace(done, `"id":"ct",`, "", 1), noSnapshot,
+		}},
+		{"completion connects separate ID and index", []string{
+			strings.Replace(added, `"output_index":0,`, "", 1),
+			delta, strings.Replace(done, `"item":`, `"output_index":0,"item":`, 1), terminal,
+		}},
+		{"input done first connects ID and index", []string{
+			strings.Replace(added, `"output_index":0,`, "", 1),
+			delta, strings.Replace(inputDone, `"item_id":`, `"output_index":0,"item_id":`, 1),
+			done, terminal,
+		}},
+		{"index only appears on delta", []string{
+			strings.Replace(strings.Replace(added, `"output_index":0,`, "", 1), `"id":"ct",`, "", 1),
+			delta, strings.Replace(done, `"id":"ct",`, "", 1), noSnapshot,
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			c, info := streamFrameFixture(t, httptest.NewRecorder())
@@ -41,6 +69,61 @@ func TestResponsesLiteCustomUsageWithoutUpstreamTotals(t *testing.T) {
 			require.NotNil(t, usage)
 			assert.Equal(t, info.GetEstimatePromptTokens(), usage.PromptTokens)
 			assert.Equal(t, service.CountTextToken("text(1)", info.UpstreamModelName), usage.CompletionTokens)
+		})
+	}
+}
+
+func TestResponsesLiteEstimatedUsageAfterDeliveredCall(t *testing.T) {
+	operation_setting.SetToolPriceForTest("echo_word", 1)
+	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("echo_word") })
+	w := &rejectingStreamWriter{ResponseRecorder: httptest.NewRecorder(), reject: "response.completed"}
+	c, info := streamFrameFixture(t, w)
+	var req dto.OpenAIResponsesRequest
+	require.NoError(t, common.UnmarshalJsonStr("{"+liteInput+"}", &req))
+	info.Request, info.RelayFormat, info.RelayMode = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
+	// Only the second delta links the first fragment to the opened item.
+	frames := []string{
+		`{"type":"response.output_item.added","item":{"type":"function_call","id":"fc","call_id":"call_test_1","name":"echo_word","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"delta":"{\"word\":"}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"\"lemon\"}"}`,
+		`{"type":"response.output_item.done","output_index":0,"item":` + liteCall + `}`,
+		`{"type":"response.completed","response":{"status":"completed","output":[` + liteCall + `]}}`,
+	}
+	body := "data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"
+	usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
+	require.Nil(t, err)
+	require.NotNil(t, usage)
+	require.True(t, c.GetBool("relay_stream_write_failed"))
+	assert.Equal(t, 1, strings.Count(w.Body.String(), "event: response.output_item.done"))
+	assert.NotContains(t, w.Body.String(), "response.completed")
+	require.NotNil(t, info.ResponsesUsageInfo)
+	require.Contains(t, info.BuiltInTools, "echo_word")
+	assert.Equal(t, 1, info.BuiltInTools["echo_word"].CallCount)
+	assert.Equal(t, service.CountTextToken(`{"word":"lemon"}`, info.UpstreamModelName), usage.CompletionTokens)
+}
+
+func TestResponsesUsageWithSparseEvents(t *testing.T) {
+	const first = `{"type":"tool_search_call","execution":"client","call_id":"call_1","arguments":{"query":"lemon"}}`
+	const second = `{"type":"tool_search_call","execution":"client","call_id":"call_2","arguments":{"query":"pear"}}`
+	const frames = `data: {"type":"response.output_item.done","item":` + first + "}\n\n" +
+		`data: {"type":"response.output_item.done","item":` + second + "}\n\n"
+	for _, tc := range []struct{ name, output string }{
+		{"no snapshot", ""},
+		{"repeated snapshot", `,"output":[` + first + `,` + second + `]`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr(`{"tools":[`+liteSearch+`],"parallel_tool_calls":true}`, &req))
+			info.Request, info.RelayFormat, info.RelayMode = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
+			body := frames + `data: {"type":"response.completed","response":{"status":"completed"` + tc.output + "}}\n\n"
+			usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			assert.Equal(t, 2, strings.Count(w.Body.String(), "event: response.output_item.done"))
+			assert.Equal(t, 1, strings.Count(w.Body.String(), "event: response.completed"))
+			assert.Equal(t, service.CountTextToken(`{"query":"lemon"}{"query":"pear"}`, info.UpstreamModelName), usage.CompletionTokens)
 		})
 	}
 }

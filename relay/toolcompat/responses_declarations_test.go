@@ -100,3 +100,41 @@ func TestResponsesRequiredToolSelection(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesDefaultNamespaceSelection(t *testing.T) {
+	const fn = `{"type":"function","name":"echo","parameters":{"type":"object","properties":{"word":{"type":"string"}},"required":["word"]}}`
+	const group = `{"type":"namespace","name":"functions","tools":[` + fn + `]}`
+	const lite = `"input":[{"type":"additional_tools","role":"developer","tools":[` + group + `]}]`
+	const force = `"tool_choice":{"type":"function","name":"echo","namespace":"functions"}`
+	const word = `{"word":"lemon"}`
+	for _, tc := range []struct {
+		name, fields, namespace, args string
+		want                          error
+	}{
+		{"implicit uses declared schema", lite, "", word, nil},
+		{"missing required parameter", lite, "", `{}`, ErrInvalidCall},
+		{"wrong parameter type", lite, "", `{"word":1}`, ErrInvalidCall},
+		{"forced explicit default", lite + `,` + force, "", word, nil},
+		{"forced unscoped choice is not rewritten", lite + `,"tool_choice":{"type":"function","name":"echo"}`, "", word, ErrToolChoiceViolation},
+		{"forbidden", lite + `,"tool_choice":"none"`, "", word, ErrToolChoiceViolation},
+		{"allowlist excludes default", lite + `,"tools":[{"type":"function","name":"other"}],"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"other"}]}`, "", word, ErrToolChoiceViolation},
+		{"non-default omitted", strings.Replace(lite, "functions", "fixture", 1), "", word, ErrToolChoiceViolation},
+		{"other namespace also declared", lite + `,"tools":[` + strings.Replace(group, "functions", "fixture", 1) + `]`, "", word, ErrToolChoiceViolation},
+		{"repeated declaration across scopes", lite + `,"tools":[` + group + `]`, "", word, ErrToolChoiceViolation},
+		{"explicit still valid across scopes", lite + `,"tools":[` + group + `]`, "functions", word, nil},
+		{"choice must not hide collision", lite + `,"tools":[` + fn + `],` + force, "", word, ErrToolChoiceViolation},
+		{"direct match keeps its own schema", lite + `,"tools":[{"type":"function","name":"echo","parameters":{"required":["different"]}}]`, "", word, ErrInvalidCall},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			wire := "{" + tc.fields + "}"
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr(wire, &req))
+			for _, d := range []*ResponseDeclarations{ResponsesRequestTools(&req), ResponsesWireTools([]byte(wire))} {
+				call := ResponseTool{Type: "function", Name: "echo", Namespace: tc.namespace}
+				assert.Equal(t, tc.want != ErrToolChoiceViolation, d.Allows(call))
+				assert.ErrorIs(t, d.CheckArguments(call, tc.args), tc.want)
+				assert.False(t, d.Allows(ResponseTool{Type: "custom", Name: "echo"}))
+			}
+		})
+	}
+}

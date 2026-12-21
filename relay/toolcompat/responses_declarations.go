@@ -2,10 +2,12 @@ package toolcompat
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"strings"
 	"unsafe"
 
+	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/tidwall/gjson"
 )
@@ -20,11 +22,13 @@ type ResponseTool struct {
 
 type ResponseDeclarations struct {
 	clients            map[ResponseTool][]byte
+	implicitFunctions  map[string]bool
 	hosted             map[string]bool
 	inherited, invalid bool
 	restricted         bool
 	count              int
 	Required, Parallel bool
+	SingleImplicit     bool
 	WebSearchTool      string
 }
 
@@ -143,6 +147,15 @@ func responseDeclarations(tools, input, choice, parallel gjson.Result, inherited
 	if remaining < 0 || d.invalid {
 		// Do not authorize a prefix of an oversized catalog.
 		return &ResponseDeclarations{Required: d.Required}
+	}
+	// Codex defaults an omitted namespace to "functions". Determine
+	// uniqueness before tool_choice can hide a competing declaration.
+	if len(d.implicitFunctions) != 0 {
+		for key := range d.clients {
+			if key.Namespace != "functions" {
+				delete(d.implicitFunctions, key.Name)
+			}
+		}
 	}
 	if choice.IsObject() {
 		selected := make(map[ResponseTool][]byte)
@@ -280,6 +293,13 @@ func (d *ResponseDeclarations) add(tools gjson.Result, namespace string) {
 			d.invalid = true
 			return false
 		}
+		if key.Namespace == "functions" {
+			if d.implicitFunctions == nil {
+				d.implicitFunctions = make(map[string]bool)
+			}
+			_, repeated := d.implicitFunctions[key.Name]
+			d.implicitFunctions[key.Name] = !repeated
+		}
 		d.clients[key] = schema
 		return true
 	})
@@ -318,13 +338,59 @@ func (d *ResponseDeclarations) Inherits() bool {
 	return d.inherited && !d.HasClients()
 }
 
-func (d *ResponseDeclarations) Allows(key ResponseTool) bool {
+// A channel override must not create a new interpretation for a bare name
+// on the client. Only infer a scope if both catalogs selected the same tool
+// with the same parameter schema (or custom format).
+func (d *ResponseDeclarations) LimitImplicitFunctions(req *dto.OpenAIResponsesRequest) {
+	if len(d.implicitFunctions) == 0 {
+		return
+	}
+	original := ResponsesRequestTools(req)
+	// Channel overrides can relax parallel_tool_calls or replace a
+	// forced choice. Neither should multiply a client's implicit call.
+	d.SingleImplicit = !original.Parallel
+	for key, schema := range d.clients {
+		if key.Namespace != "functions" || !d.implicitFunctions[key.Name] {
+			continue
+		}
+		source, ok := original.clients[key]
+		if !ok || !original.implicitFunctions[key.Name] {
+			delete(d.implicitFunctions, key.Name)
+			continue
+		}
+		if !bytes.Equal(source, schema) {
+			// Marshaling a request compacts raw JSON and escapes HTML.
+			before, err := common.Marshal(json.RawMessage(source))
+			after, wireErr := common.Marshal(json.RawMessage(schema))
+			if err != nil || wireErr != nil || !bytes.Equal(before, after) {
+				delete(d.implicitFunctions, key.Name)
+			}
+		}
+	}
+}
+
+// Resolve returns the declared identity for validation only. Preserve the
+// wire name verbatim, including dots, and never infer a non-default scope.
+func (d *ResponseDeclarations) Resolve(key ResponseTool) (ResponseTool, bool) {
+	if _, ok := d.clients[key]; ok || d.Inherits() {
+		return key, true
+	}
+	if key.Namespace != "" || !d.implicitFunctions[key.Name] {
+		return key, false
+	}
+	key.Namespace = "functions"
 	_, ok := d.clients[key]
-	return ok || d.Inherits()
+	return key, ok
+}
+
+func (d *ResponseDeclarations) Allows(key ResponseTool) bool {
+	_, ok := d.Resolve(key)
+	return ok
 }
 
 func (d *ResponseDeclarations) CheckArguments(key ResponseTool, args string) error {
-	if !d.Allows(key) {
+	key, ok := d.Resolve(key)
+	if !ok {
 		return ErrToolChoiceViolation
 	}
 	switch key.Type {
