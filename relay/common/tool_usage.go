@@ -42,7 +42,7 @@ func (info *RelayInfo) CountBillableToolCall(itemType string, functionName strin
 	case dto.BuildInCallWebSearchCall:
 		name := info.WebSearchBillingKey
 		if name == "" {
-			name = resolveWebSearchToolName(info.ResponsesUsageInfo.BuiltInTools)
+			name = info.resolveWebSearchToolName()
 		}
 		info.incrementBillableToolCall(name)
 	case dto.BuildInCallFileSearchCall:
@@ -61,7 +61,14 @@ func (info *RelayInfo) CountBillableToolCall(itemType string, functionName strin
 	}
 }
 
-func resolveWebSearchToolName(tools map[string]*BuildInToolInfo) string {
+func (info *RelayInfo) resolveWebSearchToolName() string {
+	if info.ChannelMeta != nil && info.ResponseDeclarations != nil && info.ResponseDeclarations.WebSearchTool != "" {
+		return info.ResponseDeclarations.WebSearchTool
+	}
+	if info.ResponsesUsageInfo == nil {
+		return dto.BuildInToolWebSearchPreview
+	}
+	tools := info.ResponsesUsageInfo.BuiltInTools
 	if _, ok := tools[dto.BuildInToolWebSearchPreview]; ok {
 		return dto.BuildInToolWebSearchPreview
 	}
@@ -214,6 +221,35 @@ func (info *RelayInfo) ObserveHostedWebToolResult(name, id string, index *int) {
 	if info == nil || name == "" || (name != info.WebSearchBillingKey && name != info.WebFetchBillingKey) {
 		return
 	}
+	info.observeHostedSearch(name, id, index)
+}
+
+// ObserveResponsesSearchResult reconciles item.done with terminal snapshots.
+// Provider-specific search and fetch actions are handled from the raw JSON.
+func (info *RelayInfo) ObserveResponsesSearchResult(item *dto.ResponsesOutput, index *int) {
+	if item == nil || item.Status != "" && item.Status != "completed" {
+		return
+	}
+	var name string
+	switch item.Type {
+	case dto.BuildInCallWebSearchCall:
+		if info.WebSearchBillingKey != "" || info.WebFetchBillingKey != "" {
+			return
+		}
+		name = info.resolveWebSearchToolName()
+	case dto.BuildInCallFileSearchCall:
+		name = dto.BuildInToolFileSearch
+	default:
+		return
+	}
+	if item.ID == "" && index == nil {
+		info.CountBillableToolCall(item.Type, "")
+		return
+	}
+	info.observeHostedSearch(name, item.ID, index)
+}
+
+func (info *RelayInfo) observeHostedSearch(name, id string, index *int) {
 	var aliases []string
 	if id != "" {
 		aliases = append(aliases, "id:"+id)

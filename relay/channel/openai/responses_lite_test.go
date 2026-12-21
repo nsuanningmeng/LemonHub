@@ -1,0 +1,260 @@
+package openai
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/iotest"
+
+	"github.com/QuantumNous/new-api/common"
+	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+const (
+	liteEcho       = `{"type":"function","name":"echo_word","parameters":{"type":"object","properties":{"word":{"type":"string"}},"required":["word"]}}`
+	liteExec       = `{"type":"namespace","name":"functions","tools":[{"type":"custom","name":"exec","format":{"type":"text"}}]}`
+	liteSearch     = `{"type":"tool_search","execution":"client"}`
+	liteInput      = `"input":[{"type":"message","role":"user","content":"Run"},{"type":"additional_tools","role":"developer","tools":[` + liteExec + `,` + liteSearch + `]},{"type":"additional_tools","role":"developer","tools":[` + liteEcho + `]}]`
+	liteCall       = `{"type":"function_call","id":"fc","name":"echo_word","call_id":"call_test_1","status":"completed","arguments":"{\"word\":\"lemon\"}"}`
+	liteCustom     = `{"type":"custom_tool_call","id":"ct","namespace":"functions","name":"exec","call_id":"call_test_2","status":"completed","input":"text(1)"}`
+	liteSearchCall = `{"type":"tool_search_call","execution":"client","call_id":"call_test_3","status":"completed","arguments":{"query":"add"}}`
+	shellCall      = `{"type":"shell_call","id":"sh","call_id":"call_shell","status":"completed","action":{"commands":["pwd"]}}`
+	webSearchCall  = `{"type":"web_search_call","id":"web","status":"completed","action":{"type":"search","query":"fruit"}}`
+)
+
+func TestResponsesLiteCallAuthorization(t *testing.T) {
+	for _, tc := range []struct {
+		name, fields, items string
+		valid               bool
+	}{
+		{"namespace function", `"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"namespace","name":"functions","tools":[` + liteEcho + `]}]}]`, strings.Replace(liteCall, `"name":`, `"namespace":"functions","name":`, 1), true},
+		{"later function", liteInput, liteCall, true},
+		{"mixed top and lite", `"tools":[` + liteEcho + `], "input":[{"type":"additional_tools","role":"developer","tools":[` + liteExec + `]}]`, liteCustom + `,` + liteCall, true},
+		{"search only", liteInput, liteSearchCall, true},
+		{"unlisted name", liteInput, strings.Replace(liteCall, "echo_word", "other", 1), false},
+		{"wrong namespace", liteInput, strings.Replace(liteCustom, "functions", "other", 1), false},
+		{"wrong type", liteInput, strings.Replace(liteCustom, "exec", "echo_word", 1), false},
+		{"missing argument", liteInput, strings.Replace(liteCall, `\"word\"`, `\"other\"`, 1), false},
+		{"forbidden", liteInput + `,"tool_choice":"none"`, liteSearchCall, false},
+		{"unexpected search", `"tools":[` + liteEcho + `]`, liteCall + `,` + liteSearchCall, false},
+		{"string search arguments", liteInput, strings.Replace(liteSearchCall, `{"query":"add"}`, `"{}"`, 1), false},
+		{"client call with server search", `"tools":[{"type":"tool_search","execution":"server"}]`, liteSearchCall, false},
+		{"missing namespace", liteInput, strings.Replace(liteCustom, `"namespace":"functions",`, "", 1), false},
+		{"conflicting definitions", `"tools":[{"type":"function","name":"echo_word"}],` + liteInput, liteCall, false},
+		{"malformed search", liteInput, strings.Replace(liteSearchCall, "call_test_3", "", 1), false},
+		{"parallel disabled", liteInput + `,"parallel_tool_calls":false`, liteCall + `,` + liteCustom, false},
+		{"later invalid call", liteInput, liteCall + "," + strings.Replace(liteCustom, "exec", "unlisted", 1), false},
+		{"same call id", liteInput, liteCall + `,` + strings.Replace(liteCustom, "call_test_2", "call_test_1", 1), false},
+		{"forced name", liteInput + `,"tool_choice":{"type":"function","name":"echo_word"}`, liteCustom, false},
+		{"subset", liteInput + `,"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"echo_word"}]}`, liteCustom, false},
+		{"auto subset allowed", liteInput + `,"tool_choice":{"type":"allowed_tools","mode":"auto","tools":[{"type":"function","name":"echo_word"}]}`, liteCall, true},
+		{"required", liteInput + `,"tool_choice":"required"`, responsesToolMessage(t, "No call"), false},
+		{"plain text", liteInput, responsesToolMessage(t, "OK"), true},
+		{"required shell", `"tools":[{"type":"shell","environment":{"type":"local"}}],"tool_choice":"required"`, shellCall, true},
+		{"forced computer", `"tools":[{"type":"computer_use_preview","display_width":1024,"display_height":768,"environment":"browser"}],"tool_choice":{"type":"computer_use_preview"}`, `{"type":"computer_call","id":"cu","call_id":"call_cu","status":"completed","action":{"type":"screenshot"}}`, true},
+		{"required hosted tool", `"tools":[{"type":"web_search"},` + liteEcho + `],"tool_choice":"required"`, webSearchCall, true},
+		{"forced function cannot use hosted tool", `"tools":[{"type":"web_search"},` + liteEcho + `],"tool_choice":{"type":"function","name":"echo_word"}`, webSearchCall, false},
+		{"forbidden hosted call", `"input":[{"type":"additional_tools","role":"developer","tools":[{"type":"web_search"}]}],"tool_choice":"none"`, webSearchCall, false},
+		{"forced function cannot add a hosted search", `"tools":[{"type":"web_search"},` + liteEcho + `],"tool_choice":{"type":"function","name":"echo_word"}`, liteCall + "," + webSearchCall, false},
+		{"hosted only requires a call", `"tools":[{"type":"web_search"}],"tool_choice":"required"`, responsesToolMessage(t, "No search"), false},
+		{"repeated shell call ID", `"tools":[{"type":"shell"}]`, shellCall + "," + strings.Replace(shellCall, `"sh"`, `"sh2"`, 1), false},
+		{"parallel shell forbidden", `"tools":[{"type":"shell"},` + liteEcho + `],"parallel_tool_calls":false`, shellCall + "," + liteCall, false},
+		{"empty", liteInput, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr("{"+tc.fields+"}", &req))
+			info.Request, info.RelayFormat, info.RelayMode, info.IsStream = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses, false
+			wire := `{"status":"completed","output":[` + tc.items + `]}`
+			usage, err := OaiResponsesHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(wire))})
+			if tc.valid {
+				require.Nil(t, err)
+				require.NotNil(t, usage)
+				assert.JSONEq(t, wire, w.Body.String())
+				return
+			}
+			require.NotNil(t, err)
+			assert.Equal(t, http.StatusBadGateway, err.StatusCode)
+			assert.Nil(t, usage)
+			assert.Empty(t, w.Body.String())
+		})
+	}
+}
+
+func TestResponsesNativeToolStreamIntegrity(t *testing.T) {
+	const done = `{"type":"response.output_item.done","output_index":0,"item":` + liteCall + `}`
+	const shellDone = `{"type":"response.output_item.done","output_index":0,"item":` + shellCall + `}`
+	const terminal = `{"type":"response.completed","response":{"status":"completed"}}`
+	const search = `{"type":"response.output_item.done","output_index":0,"item":` + webSearchCall + `}`
+	const clientSearch = `{"type":"response.output_item.done","output_index":0,"item":` + liteSearchCall + `}`
+	const searchSnapshot = `{"type":"response.completed","response":{"status":"completed","output":[` + liteSearchCall + `]}}`
+	for _, tc := range []struct {
+		name, fields  string
+		policy, valid bool
+		frames        []string
+	}{
+		{"pure function policy repeats completion", `"tools":[` + liteEcho + `]`, true, false, []string{done, done, terminal}},
+		{"completed item restarted", liteInput, false, false, []string{done, strings.Replace(done, "item.done", "item.added", 1), terminal}},
+		{"snapshot changes tool to message", liteInput, false, false, []string{done, `{"type":"response.completed","response":{"status":"completed","output":[` + responsesToolMessage(t, "Answer") + `]}}`}},
+		{"shell repeats completion", `"tools":[{"type":"shell"}]`, false, false, []string{shellDone, shellDone, terminal}},
+		{"shell interrupted", `"tools":[{"type":"shell"}]`, false, false, []string{shellDone}},
+		{"unfinished shell", `"tools":[{"type":"shell"}]`, false, false, []string{`{"type":"response.output_item.added","output_index":0,"item":{"type":"shell_call","id":"sh","call_id":"call_shell","status":"in_progress"}}`, terminal}},
+		{"shell snapshot only", `"tools":[{"type":"shell"}]`, false, true, []string{`{"type":"response.output_item.added","output_index":0,"item":{"type":"shell_call","id":"sh","call_id":"call_shell","status":"in_progress"}}`, `{"type":"response.completed","response":{"status":"completed","output":[` + shellCall + `]}}`}},
+		{"required hosted stream", `"tools":[{"type":"web_search"},` + liteEcho + `],"tool_choice":"required"`, false, true, []string{search, terminal}},
+		{"disabled hosted stream", `"tools":[{"type":"web_search"}],"tool_choice":"none"`, false, false, []string{search, terminal}},
+		{"disabled hosted snapshot", `"tools":[{"type":"web_search"}],"tool_choice":"none"`, false, false, []string{`{"type":"response.completed","response":{"status":"completed","output":[` + webSearchCall + `]}}`}},
+		{"required shell stream", `"tools":[{"type":"shell"}],"tool_choice":"required"`, false, true, []string{shellDone, terminal}},
+		{"formatted search object", liteInput, false, true, []string{
+			`{"type":"response.output_item.added","output_index":0,"item":{"type":"tool_search_call","call_id":"call_test_3","execution":"client","arguments":{ }}}`,
+			clientSearch, strings.Replace(searchSnapshot, `"query":"add"`, `"query": "add"`, 1),
+		}},
+		{"conflicting search numbers", liteInput, false, false, []string{
+			strings.Replace(clientSearch, `"add"`, `9007199254740992`, 1), strings.Replace(searchSnapshot, `"add"`, `9007199254740993`, 1),
+		}},
+		{"ambiguous search snapshot", liteInput, false, false, []string{clientSearch, strings.Replace(searchSnapshot, `"query":"add"`, `"query":"other","query":"add"`, 1)}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr("{"+tc.fields+"}", &req))
+			info.Request, info.RelayFormat, info.RelayMode = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
+			if tc.policy {
+				info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"echo_word": true}, NativeOnly: true, Parallel: true}
+			}
+			body := "data: " + strings.Join(tc.frames, "\n\ndata: ") + "\n\n"
+			usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			if tc.valid {
+				require.Nil(t, err)
+				require.NotNil(t, usage)
+				assert.Equal(t, strings.Count(body, "response.output_item.done"), strings.Count(w.Body.String(), "event: response.output_item.done"))
+				assert.Equal(t, 1, strings.Count(w.Body.String(), "event: response.completed"))
+				return
+			}
+			require.NotNil(t, err)
+			assert.Nil(t, usage)
+			assert.Empty(t, w.Body.String())
+			assert.Nil(t, info.ResponsesUsageInfo)
+		})
+	}
+}
+
+func TestResponsesLiteGenerationRetry(t *testing.T) {
+	const busy = `"error":{"type":"overloaded_error","message":"busy"}`
+	for _, tc := range []struct {
+		name  string
+		body  io.Reader
+		retry bool
+	}{
+		{"overloaded before generation", strings.NewReader("{" + busy + "}"), true},
+		{"overloaded with output", strings.NewReader(`{` + busy + `,"output":[` + liteCustom + `]}`), false},
+		{"truncated output", io.MultiReader(strings.NewReader(`{"output":[`+liteCall), iotest.ErrReader(io.ErrUnexpectedEOF)), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr("{"+liteInput+"}", &req))
+			info.Request, info.RelayFormat, info.RelayMode, info.IsStream = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses, false
+			usage, err := OaiResponsesHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(tc.body)})
+			require.NotNil(t, err)
+			assert.Nil(t, usage)
+			assert.Empty(t, w.Body.String())
+			assert.Equal(t, !tc.retry, types.IsSkipRetryError(err))
+			if tc.retry {
+				assert.Equal(t, http.StatusServiceUnavailable, err.StatusCode)
+				assert.Empty(t, info.StreamOutcome().ResponseFailure)
+			} else {
+				assert.Equal(t, "abnormal_end", info.StreamOutcome().ResponseFailure)
+			}
+		})
+	}
+}
+
+func TestResponsesLiteParallelStream(t *testing.T) {
+	operation_setting.SetToolPriceForTest("echo_word", 1)
+	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("echo_word") })
+	frames := []string{
+		`{"type":"response.created","response":{"id":"resp_1","status":"in_progress"}}`,
+		`{"type":"response.output_item.added","output_index":0,"item":{"type":"function_call","name":"echo_word","id":"fc","call_id":"call_test_1","arguments":""}}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"{\"word\":"}`,
+		`{"type":"response.output_item.added","output_index":1,"item":{"type":"custom_tool_call","namespace":"functions","name":"exec","id":"ct","call_id":"call_test_2","input":""}}`,
+		`{"type":"response.custom_tool_call_input.delta","output_index":1,"item_id":"ct","delta":"text("}`,
+		`{"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc","delta":"\"lemon\"}"}`,
+		`{"type":"response.custom_tool_call_input.delta","output_index":1,"item_id":"ct","delta":"1)"}`,
+		`{"type":"response.function_call_arguments.done","item_id":"fc","arguments":"{\"word\":\"lemon\"}"}`,
+		`{"type":"response.custom_tool_call_input.done","item_id":"ct","input":"text(1)"}`,
+		`{"type":"response.output_item.done","output_index":0,"item":` + liteCall + `}`,
+		`{"type":"response.output_item.done","output_index":1,"item":` + liteCustom + `}`,
+		`{"type":"response.completed","response":{"status":"completed","output":[` + liteCall + `,` + liteCustom + `]}}`,
+	}
+	withTerminal := func(terminal string) []string {
+		return append(frames[:len(frames)-1:len(frames)-1], terminal)
+	}
+	last := frames[len(frames)-1]
+	for _, tc := range []struct {
+		name    string
+		events  []string
+		failure string
+	}{
+		{"parallel", frames, ""},
+		{"snapshot only", frames[len(frames)-1:], ""},
+		{"interrupted", frames[:len(frames)-1], "abnormal_end"},
+		{"provider failure", withTerminal(`{"type":"response.failed","response":{"status":"failed","error":{"code":"rate_limit_exceeded","message":"limit"},"output":[` + liteCustom + `,` + liteSearchCall + `]}}`), "stream_error"},
+		{"no terminal output", withTerminal(`{"type":"response.completed","response":{"status":"completed"}}`), ""},
+		{"conflicting input", withTerminal(strings.Replace(last, "text(1)", "text(2)", 1)), "invalid_tool"},
+		{"blank terminal input", withTerminal(strings.Replace(last, "text(1)", "", 1)), "invalid_tool"},
+		{"dropped terminal namespace", withTerminal(strings.Replace(last, `"namespace":"functions",`, "", 1)), "invalid_tool"},
+		{"repeated item completion", append(withTerminal(frames[len(frames)-2]), last), "invalid_tool"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr("{"+liteInput+"}", &req))
+			info.Request, info.RelayFormat, info.RelayMode = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
+			body := "data: " + strings.Join(tc.events, "\n\ndata: ") + "\n\n"
+			usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			wire := w.Body.String()
+			assert.Equal(t, tc.failure, info.StreamOutcome().ResponseFailure)
+			if tc.failure != "" {
+				if tc.failure == "stream_error" {
+					assert.Contains(t, wire, "rate_limit_exceeded")
+					assert.NotContains(t, wire, "upstream_stream_interrupted")
+				} else {
+					assert.Contains(t, wire, "upstream_stream_interrupted")
+				}
+				require.NotNil(t, err)
+				assert.Nil(t, usage)
+				assert.Equal(t, 1, strings.Count(wire, "event: response.failed"))
+				assert.NotContains(t, wire, "response.completed")
+				assert.NotContains(t, wire, "call_test_")
+				return
+			}
+			require.Nil(t, err, wire)
+			require.NotNil(t, usage)
+			assert.Equal(t, service.CountTextToken(`{"word":"lemon"}text(1)`, info.UpstreamModelName), usage.CompletionTokens)
+			require.NotNil(t, info.ResponsesUsageInfo)
+			require.Contains(t, info.BuiltInTools, "echo_word")
+			assert.Equal(t, 1, info.BuiltInTools["echo_word"].CallCount)
+			var got []string
+			for _, line := range strings.Split(wire, "\n") {
+				if data, ok := strings.CutPrefix(line, "data: "); ok {
+					got = append(got, data)
+				}
+			}
+			assert.Equal(t, tc.events, got)
+		})
+	}
+}

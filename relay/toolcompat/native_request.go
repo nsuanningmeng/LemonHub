@@ -15,6 +15,8 @@ import (
 	"github.com/tidwall/sjson"
 )
 
+const maxNativeTools = 1024
+
 // NativeFunctions extracts just the function contract from the final wire
 // payload. Never round-trip a native conversation through Chat: that would
 // lose provider fields, reasoning signatures and multimodal history. A nil
@@ -23,6 +25,12 @@ func NativeFunctions(format types.RelayFormat, data []byte, stream bool) (*dto.G
 	var history string
 	switch format {
 	case types.RelayFormatOpenAIResponses:
+		// NativePrompt can only replace the top-level catalog. Extracting
+		// just that subset would leave scoped tools on the wire alongside
+		// an emulation prompt, or deny later calls on a result turn.
+		if (bytes.Contains(data, []byte("additional_tools")) || bytes.Contains(data, []byte(`\u`))) && additionalTools(responseJSON(data).Get("input"), nil) {
+			return nil, false
+		}
 		history = `"function_call_output"`
 	case types.RelayFormatClaude:
 		history = `"tool_result"`
@@ -67,7 +75,12 @@ func NativeFunctions(format types.RelayFormat, data []byte, stream bool) (*dto.G
 			gjson.GetBytes(data, "prompt").Type != gjson.Null || gjson.GetBytes(data, "background").Bool() {
 			return nil, false
 		}
-		if choice := gjson.GetBytes(data, "tool_choice"); choice.Type != gjson.Null && (len(choice.Raw) > 64<<10 || common.UnmarshalJsonStr(choice.Raw, &chat.ToolChoice) != nil) {
+		// A provider can resolve a forced tool from an earlier turn. A
+		// history-only Chat contract would reject it as undeclared.
+		if !emulated && !tools.Get("0").Exists() && inheritsResponseTools(gjson.GetBytes(data, "previous_response_id").Str, gjson.GetBytes(data, "conversation"), gjson.Result{}) {
+			return nil, false
+		}
+		if choice := gjson.GetBytes(data, "tool_choice"); choice.Type != gjson.Null && (len(choice.Raw) > 64<<10 || !unambiguousArguments(choice, 0) || common.UnmarshalJsonStr(choice.Raw, &chat.ToolChoice) != nil) {
 			return nil, false
 		}
 		if parallel := gjson.GetBytes(data, "parallel_tool_calls"); parallel.Type != gjson.Null {
@@ -106,7 +119,8 @@ func NativeFunctions(format types.RelayFormat, data []byte, stream bool) (*dto.G
 	tools.ForEach(func(_, tool gjson.Result) bool {
 		switch format {
 		case types.RelayFormatOpenAIResponses:
-			valid = tool.Get("type").Str == "function" && appendFunction(chat, tool, "parameters")
+			valid = tool.Get("type").Str == "function" && CheckResponseValues(tool) == nil &&
+				unambiguousArguments(tool, 0) && appendFunction(chat, tool, "parameters")
 		case types.RelayFormatClaude:
 			kind := tool.Get("type")
 			valid = (kind.Type == gjson.Null || kind.Str == "custom") && !tool.Get("allowed_callers.0").Exists() && !tool.Get("defer_loading").Bool() && appendFunction(chat, tool, "input_schema")
@@ -233,7 +247,7 @@ func nativeToolHistory(format types.RelayFormat, data []byte) (hasResult, emulat
 func appendFunction(chat *dto.GeneralOpenAIRequest, decl gjson.Result, schema string) bool {
 	// A tiny JSON object expands to a much larger DTO. Keep unusually
 	// large native catalogs on their original provider path.
-	if len(chat.Tools) >= 1024 {
+	if len(chat.Tools) >= maxNativeTools {
 		return false
 	}
 	fn := dto.FunctionRequest{Name: decl.Get("name").Str, Description: decl.Get("description").Str}
@@ -504,7 +518,7 @@ func NoDeclaredTools(source dto.Request) bool {
 	case *dto.GeneralOpenAIRequest:
 		return req != nil && (req.ToolChoice == "none" || len(req.Tools) == 0 && !gjson.GetBytes(req.Functions, "0").Exists())
 	case *dto.OpenAIResponsesRequest:
-		return req != nil && (gjson.ParseBytes(req.ToolChoice).Str == "none" || req.PreviousResponseID == "" && gjson.ParseBytes(req.Conversation).Type == gjson.Null && gjson.ParseBytes(req.Prompt).Type == gjson.Null && !gjson.GetBytes(req.Tools, "0").Exists())
+		return req != nil && ResponsesRequestTools(req).None()
 	case *dto.GeminiChatRequest:
 		if req == nil {
 			return false

@@ -16,6 +16,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
@@ -104,6 +105,11 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 	converter, err := a.resolveForConversion(c, info)
 	if err != nil {
 		return nil, err
+	}
+	// Reject a lossy route before its converter can reject a valid Responses
+	// continuation (e.g. previous_response_id) as a non-retryable input error.
+	if converter != relayconvert.ConverterNone && info.RelayMode == relayconstant.RelayModeResponses && toolcompat.HasAdditionalTools(request.Input) {
+		return nil, toolcompat.ErrUnsupportedAdditionalTools
 	}
 	switch converter {
 	case relayconvert.ConverterNone:

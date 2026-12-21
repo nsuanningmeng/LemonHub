@@ -90,14 +90,10 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 
 	info.ObserveResponsesHostedWebTools(responseBody)
 	// Count actual tool invocations from Output (not tool declarations).
-	for _, output := range responsesResponse.Output {
+	for i, output := range responsesResponse.Output {
 		switch output.Type {
-		case dto.BuildInCallWebSearchCall:
-			if info.WebSearchBillingKey == "" && info.WebFetchBillingKey == "" {
-				info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
-			}
-		case dto.BuildInCallFileSearchCall:
-			info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
+		case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall:
+			info.ObserveResponsesSearchResult(&output, &i)
 		case dto.BuildInCallFunctionCall:
 			info.CountBillableToolCall(dto.BuildInCallFunctionCall, output.Name)
 		}
@@ -241,6 +237,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			info.MarkOtherUpstreamTerminal()
 			sr.Stop(nil)
 		}
+		// A validated native batch is released together. A client may
+		// disconnect after item.done and before the terminal snapshot.
+		var pendingFunctions map[string]string
+		if tools != nil && len(tools.native) > 0 && (completed || otherTerminal) {
+			pendingFunctions = make(map[string]string, len(tools.native))
+			for _, call := range tools.native {
+				if call.tool.Type == "function" {
+					pendingFunctions[call.callID] = call.tool.Name
+				}
+			}
+		}
 		for i, frame := range frames {
 			streamResponse := frame.event
 			publicData, err := info.RewriteModelForPublicResponse(common.StringToByteSlice(frame.data), "model", "response.model")
@@ -250,12 +257,22 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				sr.Stop(nil)
 				return
 			}
-			if tools != nil && failed && i == len(frames)-1 {
+			if tools != nil && failed && i == len(frames)-1 && streamResponse.Response != nil {
 				// A failed snapshot may have had unsafe calls removed. Bill
 				// completed hosted tools using the original output indexes.
 				info.ObserveResponsesHostedWebTools(common.StringToByteSlice(data))
 			} else {
 				info.ObserveResponsesHostedWebTools(publicData)
+			}
+			// A completed hosted search can survive a later generation fault.
+			// Failed snapshots must explicitly confirm each completed result.
+			if i == len(frames)-1 && sourceTerminal && streamResponse.Response != nil {
+				for j := range streamResponse.Response.Output {
+					item := &streamResponse.Response.Output[j]
+					if !failed || item.Status == "completed" {
+						info.ObserveResponsesSearchResult(item, &j)
+					}
+				}
 			}
 			switch streamResponse.Type {
 			case "response.completed", "response.done":
@@ -287,14 +304,12 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			case dto.ResponsesOutputTypeItemDone:
 				if streamResponse.Item != nil {
 					switch streamResponse.Item.Type {
-					case dto.BuildInCallWebSearchCall:
-						if info.WebSearchBillingKey == "" && info.WebFetchBillingKey == "" {
-							info.CountBillableToolCall(dto.BuildInCallWebSearchCall, "")
-						}
-					case dto.BuildInCallFileSearchCall:
-						info.CountBillableToolCall(dto.BuildInCallFileSearchCall, "")
+					case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall:
+						info.ObserveResponsesSearchResult(streamResponse.Item, streamResponse.OutputIndex)
 					case dto.BuildInCallFunctionCall:
-						info.CountBillableToolCall(dto.BuildInCallFunctionCall, streamResponse.Item.Name)
+						if pendingFunctions == nil {
+							info.CountBillableToolCall(dto.BuildInCallFunctionCall, streamResponse.Item.Name)
+						}
 					case dto.ResponsesOutputTypeImageGenerationCall:
 						if !imageCommitted {
 							imageCounter.Observe(streamResponse.Item, streamResponse.OutputIndex)
@@ -310,6 +325,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			} else {
 				quality.observeEvent(&streamResponse)
+				if item := streamResponse.Item; streamResponse.Type == dto.ResponsesOutputTypeItemDone && item != nil && item.Type == dto.BuildInCallFunctionCall {
+					if name, ok := pendingFunctions[item.CallId]; ok {
+						info.CountBillableToolCall(item.Type, name)
+						delete(pendingFunctions, item.CallId)
+					}
+				}
+				if i == len(frames)-1 {
+					for _, name := range pendingFunctions {
+						info.CountBillableToolCall(dto.BuildInCallFunctionCall, name)
+					}
+				}
 				if failed && i == len(frames)-1 {
 					// A compatibility filter can strip an invalid call from the
 					// snapshot alongside a separately completed hosted search.
@@ -338,12 +364,14 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		compatErr = toolcompat.ResponseError(toolcompat.ErrResponseTooLarge)
 		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 	}
-	if tools != nil && compatErr == nil && failureReason == "" && !sourceTerminal && c.Request.Context().Err() == nil && (len(tools.held) > 0 || tools.policy.Required) {
-		compatErr = toolcompat.ResponseError(errToolResponseInvalid)
-		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
-	}
 	if compatErr != nil {
 		failureReason = "invalid_tool"
+	} else if tools != nil && failureReason == "" && !sourceTerminal && c.Request.Context().Err() == nil && (len(tools.held) > 0 || tools.policy.Required) {
+		// EOF with pending calls is a transport failure. No completed
+		// response was available to judge the provider's tool choice.
+		failureReason = "abnormal_end"
+		compatErr = responsesStreamEndError()
+		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 	}
 	if compatErr != nil && !forwardedSemantic {
 		info.MarkResponseFailure(failureReason, nil)
@@ -375,7 +403,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			c.Set("relay_stream_error_emitted", true)
 		}
 	}
-	if !c.GetBool("relay_stream_write_failed") && (failureReason != "" || !sourceTerminal || info.StreamOutcome().UpstreamFailed) {
+	// Failure to deliver an error frame cannot turn the original upstream
+	// failure into a successful, chargeable response.
+	if failureReason != "" || info.StreamOutcome().UpstreamFailed || !sourceTerminal && !c.GetBool("relay_stream_write_failed") {
 		if failureReason == "" {
 			failureReason = "abnormal_end"
 		}

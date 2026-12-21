@@ -399,6 +399,9 @@ type ResponsesOutput struct {
 	Result    string                          `json:"result,omitempty"`
 	CallId    string                          `json:"call_id,omitempty"`
 	Name      string                          `json:"name,omitempty"`
+	Namespace string                          `json:"namespace,omitempty"`
+	Execution string                          `json:"execution,omitempty"`
+	Input     json.RawMessage                 `json:"input,omitempty"`
 	Arguments json.RawMessage                 `json:"arguments,omitempty"`
 	Summary   []ResponsesReasoningSummaryPart `json:"summary,omitempty"`
 }
@@ -473,6 +476,7 @@ type ResponsesStreamResponse struct {
 	Delta     string                   `json:"delta,omitempty"`
 	Text      *string                  `json:"text,omitempty"`
 	Arguments *string                  `json:"arguments,omitempty"`
+	Input     *string                  `json:"input,omitempty"`
 	Name      string                   `json:"name,omitempty"`
 	Item      *ResponsesOutput         `json:"item,omitempty"`
 	// - response.function_call_arguments.delta

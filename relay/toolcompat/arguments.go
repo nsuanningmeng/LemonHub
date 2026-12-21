@@ -43,21 +43,27 @@ func (p *Policy) CommitObservation() {
 // CheckArguments sees the final assembled arguments, never a partial SSE delta.
 // Inspect the original object so integer IDs never round-trip through float64.
 func (p *Policy) CheckArguments(name, args string) error {
+	err := checkArguments(p.parameters[name], args)
+	if err == ErrInvalidCall {
+		p.failure("invalid_arguments")
+	}
+	return err
+}
+
+func checkArguments(schema []byte, args string) error {
 	if len(args) > MaxCallBytes {
 		return ErrResponseTooLarge
 	}
-	if common.UnmarshalJsonStr(args, &struct{}{}) != nil || !p.validArguments(name, gjson.Parse(args)) {
-		p.failure("invalid_arguments")
+	if common.UnmarshalJsonStr(args, &struct{}{}) != nil || !validArguments(schema, gjson.Parse(args)) {
 		return ErrInvalidCall
 	}
 	return nil
 }
 
-func (p *Policy) validArguments(name string, args gjson.Result) bool {
+func validArguments(schema []byte, args gjson.Result) bool {
 	if !args.IsObject() || CheckResponseValues(args) != nil || !unambiguousArguments(args, 0) {
 		return false
 	}
-	schema := p.parameters[name]
 	if len(schema) == 0 {
 		return true
 	}

@@ -454,7 +454,7 @@ func readOpenAIGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 	if requestErr := c.Request.Context().Err(); requestErr != nil && errors.Is(err, requestErr) {
 		return nil, types.NewErrorWithStatusCode(requestErr, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
 	}
-	if info.ChannelMeta != nil && info.ToolCompatibility != nil && len(body) > 0 {
+	if info.HasToolContract() && len(body) > 0 {
 		return nil, info.MarkResponseFailure("abnormal_end", nil)
 	}
 	return nil, types.NewOpenAIError(err, types.ErrorCodeReadResponseBodyFailed, http.StatusInternalServerError)
@@ -462,7 +462,7 @@ func readOpenAIGeneration(c *gin.Context, info *relaycommon.RelayInfo, resp *htt
 
 func generationError(info *relaycommon.RelayInfo, field any, body []byte) *types.NewAPIError {
 	embedded := ClassifyOpenAIEmbeddedError(field)
-	if embedded == nil || info.ChannelMeta == nil || info.ToolCompatibility == nil {
+	if embedded == nil || !info.HasToolContract() {
 		return embedded
 	}
 	if toolcompat.HasGenerationEvidence(body) {
@@ -470,7 +470,7 @@ func generationError(info *relaycommon.RelayInfo, field any, body []byte) *types
 	}
 	switch embedded.StatusCode {
 	case http.StatusBadGateway, http.StatusBadRequest, http.StatusUnprocessableEntity:
-		if info.ToolCompatibility.EmbeddedError(body) {
+		if info.ToolCompatibility != nil && info.ToolCompatibility.EmbeddedError(body) {
 			info.MarkResponseFailure("invalid_tool", nil)
 		}
 	}

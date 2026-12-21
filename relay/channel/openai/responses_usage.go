@@ -3,15 +3,15 @@ package openai
 import (
 	"errors"
 	"fmt"
-	"github.com/QuantumNous/new-api/relaykit/types"
-	"github.com/gin-gonic/gin"
 	"net/http"
 	"strconv"
 	"strings"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/gin-gonic/gin"
 )
 
 // responsesUsageAccumulator estimates only observed generation when upstream
@@ -71,8 +71,15 @@ func (a *responsesUsageAccumulator) observeItem(item *dto.ResponsesOutput, index
 	for _, summary := range item.Summary {
 		text.WriteString(summary.Text)
 	}
-	if item.Type == dto.BuildInCallFunctionCall {
+	switch item.Type {
+	case dto.BuildInCallFunctionCall:
 		text.WriteString(item.ArgumentsString())
+	case "custom_tool_call":
+		text.WriteString(dto.ResponsesArgumentsString(item.Input))
+	case "tool_search_call":
+		if item.Execution == "client" {
+			text.WriteString(item.ArgumentsString())
+		}
 	}
 	if text.Len() > 0 {
 		a.output(index, item.ID).snapshot = text.String()
@@ -121,7 +128,22 @@ func (a *responsesUsageAccumulator) observe(event *dto.ResponsesStreamResponse) 
 	switch event.Type {
 	case "response.completed", "response.done", "response.failed", "response.error", "error", "response.incomplete", "response.cancelled", "response.canceled":
 		a.observeResponse(event.Response)
-	case "response.output_text.delta", "response.function_call_arguments.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
+	case dto.ResponsesOutputTypeItemAdded:
+		// A later delta may have only an index, while the completed input
+		// has only an item ID. Bind both before observing any generation.
+		if event.Item != nil && event.OutputIndex != nil && event.Item.ID != "" {
+			a.output(event.OutputIndex, event.Item.ID)
+		}
+	case "response.function_call_arguments.done", "response.custom_tool_call_input.done":
+		input := event.Arguments
+		if event.Type == "response.custom_tool_call_input.done" {
+			input = event.Input
+		}
+		if input != nil && *input != "" {
+			a.output(event.OutputIndex, event.ItemID).snapshot = *input
+			a.generated = true
+		}
+	case "response.output_text.delta", "response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta", "response.refusal.delta":
 		if event.Delta != "" {
 			a.output(event.OutputIndex, event.ItemID).delta.WriteString(event.Delta)
 			a.generated = true

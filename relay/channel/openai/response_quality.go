@@ -125,7 +125,19 @@ func (q *answerQuality) observeChat(chunk *dto.ChatCompletionsStreamResponse, da
 }
 
 func noFunctionTools(info *relaycommon.RelayInfo) bool {
-	return !info.IsChannelTest && (info.ChannelMeta == nil || !info.ToolCheckUsed) && toolcompat.NoDeclaredTools(info.Request)
+	if info.IsChannelTest || info.ChannelMeta != nil && info.ToolCheckUsed {
+		return false
+	}
+	if info.ChannelMeta != nil && info.ResponseDeclarations != nil {
+		return !info.ResponseDeclarations.HasClients() && !info.ResponseDeclarations.Inherits()
+	}
+	if req, ok := info.Request.(*dto.OpenAIResponsesRequest); ok && req != nil && info.GetFinalRequestRelayFormat() != types.RelayFormatOpenAIResponses {
+		// A converted Chat request can only carry top-level declarations.
+		converted := *req
+		converted.Input = nil
+		return toolcompat.NoDeclaredTools(&converted)
+	}
+	return toolcompat.NoDeclaredTools(info.Request)
 }
 
 func checkChatAnswer(info *relaycommon.RelayInfo, reply *dto.OpenAITextResponse, raw []byte) *types.NewAPIError {
@@ -229,6 +241,13 @@ func (q *answerQuality) observeItem(item *dto.ResponsesOutput) {
 			q.finished = q.finished || q.tool
 			q.expectsTool = true
 		}
+	case "tool_search_call":
+		if item.Execution == "client" && (item.Status == "" || item.Status == "completed") {
+			q.expectsTool = true
+			if strings.TrimSpace(item.CallId) != "" && gjson.ParseBytes(item.Arguments).IsObject() {
+				q.tool, q.finished = true, true
+			}
+		}
 	case dto.ResponsesOutputTypeImageGenerationCall:
 		q.visible = q.visible || item.Status == "completed" && relaycommon.HasAnswerText(item.Result)
 	case dto.BuildInCallWebSearchCall, dto.BuildInCallFileSearchCall, "code_interpreter_call", "computer_call", "custom_tool_call", "mcp_call", "mcp_approval_request", "local_shell_call", "shell_call", "apply_patch_call":
@@ -281,7 +300,7 @@ func (q *answerQuality) observeEvent(event *dto.ResponsesStreamResponse) {
 		// generation failed. Ignore other items from failed snapshots.
 		if event.Response != nil {
 			for _, item := range event.Response.Output {
-				if item.Type == dto.BuildInCallWebSearchCall && item.Status == "completed" {
+				if (item.Type == dto.BuildInCallWebSearchCall || item.Type == dto.BuildInCallFileSearchCall) && item.Status == "completed" {
 					q.visible = true
 				}
 			}
@@ -302,7 +321,7 @@ func checkResponsesAnswer(info *relaycommon.RelayInfo, resp *dto.OpenAIResponses
 		}
 	}
 	for _, item := range resp.Output {
-		if responsesClientCall(item.Type) && noFunctionTools(info) {
+		if undeclaredResponseItem(info, &item) {
 			return info.MarkResponseFailure("invalid_tool", nil)
 		}
 	}
@@ -312,22 +331,37 @@ func checkResponsesAnswer(info *relaycommon.RelayInfo, resp *dto.OpenAIResponses
 	return nil
 }
 
-func responsesClientCall(kind string) bool {
-	switch kind {
+func responsesClientCall(item *dto.ResponsesOutput) bool {
+	switch item.Type {
+	case "tool_search_call":
+		return item.Execution != "server"
 	case dto.BuildInCallFunctionCall, "custom_tool_call", "computer_call", "local_shell_call", "shell_call", "apply_patch_call":
 		return true
 	}
 	return false
 }
 
-func undeclaredResponseCall(info *relaycommon.RelayInfo, event *dto.ResponsesStreamResponse) bool {
-	if event.Item != nil && responsesClientCall(event.Item.Type) || event.Type == "response.function_call_arguments.delta" || event.Type == "response.function_call_arguments.done" || event.Type == "response.custom_tool_call_input.delta" || event.Type == "response.custom_tool_call_input.done" {
+func undeclaredResponseItem(info *relaycommon.RelayInfo, item *dto.ResponsesOutput) bool {
+	if responsesClientCall(item) {
 		return noFunctionTools(info)
+	}
+	return info.ChannelMeta != nil && info.ResponseDeclarations != nil && info.ResponseDeclarations.ForbidsHostedCall(item.Type)
+}
+
+func undeclaredResponseCall(info *relaycommon.RelayInfo, event *dto.ResponsesStreamResponse) bool {
+	if event.Item != nil && undeclaredResponseItem(info, event.Item) {
+		return true
+	}
+	switch event.Type {
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
+		if noFunctionTools(info) {
+			return true
+		}
 	}
 	if event.Response != nil {
 		for _, item := range event.Response.Output {
-			if responsesClientCall(item.Type) {
-				return noFunctionTools(info)
+			if undeclaredResponseItem(info, &item) {
+				return true
 			}
 		}
 	}

@@ -70,16 +70,22 @@ type ChannelMeta struct {
 	ChannelOtherSettings dto.ChannelOtherSettings
 	UpstreamModelName    string
 	IsModelMapped        bool
-	SupportStreamOptions bool                      // 是否支持流式选项
-	EmulatedToolHistory  bool                      `json:"-"`
-	NativeToolFormat     types.RelayFormat         `json:"-"`
-	ToolChatRequest      *dto.GeneralOpenAIRequest `json:"-"`
-	ToolCompatibility    *toolcompat.Policy        `json:"-"`
+	SupportStreamOptions bool                             // 是否支持流式选项
+	EmulatedToolHistory  bool                             `json:"-"`
+	NativeToolFormat     types.RelayFormat                `json:"-"`
+	ToolChatRequest      *dto.GeneralOpenAIRequest        `json:"-"`
+	ToolCompatibility    *toolcompat.Policy               `json:"-"`
+	ResponseDeclarations *toolcompat.ResponseDeclarations `json:"-"`
 	// Channel tests can use a verified probe reply as their health sample.
 	// Exclude bookkeeping and unsuccessful attempts from channel latency.
 	NextToolCheckAt   int64         `json:"-"`
 	ToolCheckOverhead time.Duration `json:"-"`
 	ToolCheckUsed     bool          `json:"-"`
+}
+
+// Hosted tools can generate billable output without a client-call policy.
+func (meta *ChannelMeta) HasToolContract() bool {
+	return meta != nil && (meta.ToolCompatibility != nil || meta.ResponseDeclarations != nil && !meta.ResponseDeclarations.None())
 }
 
 type TokenCountMeta struct {

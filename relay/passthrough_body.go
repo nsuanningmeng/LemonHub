@@ -7,6 +7,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/tidwall/gjson"
@@ -36,6 +37,9 @@ func newPassthroughRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (com
 			return nil, nil, newAPIErrorFromParamOverride(err)
 		}
 		return nil, nil, newAPIErrorFromParamOverride(errors.New("invalid passthrough parameter override"))
+	}
+	if info.ChannelMeta != nil && info.RelayFormat == types.RelayFormatOpenAIResponses {
+		info.ResponseDeclarations = toolcompat.ResponsesWireTools(jsonData)
 	}
 	body, closer, err := info.NewOutboundJSONBody(jsonData)
 	if err != nil {

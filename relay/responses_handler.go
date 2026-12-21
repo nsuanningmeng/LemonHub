@@ -12,6 +12,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/helper"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
@@ -22,6 +23,11 @@ import (
 
 func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIError {
 	info.InitChannelMeta(c)
+	if info.RetryIndex > 0 {
+		// A passthrough backup does not append a conversion of its own.
+		info.FinalRequestRelayFormat = ""
+		info.RequestConversionChain = []types.RelayFormat{info.RelayFormat}
+	}
 	if info.RelayMode == relayconstant.RelayModeResponsesCompact &&
 		!common.SupportsResponsesCompact(info.ChannelType, info.ApiType) {
 		return types.NewErrorWithStatusCode(
@@ -93,9 +99,18 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIE
 	} else {
 		convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
 		if err != nil {
+			if errors.Is(err, toolcompat.ErrUnsupportedAdditionalTools) {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadGateway)
+			}
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
+		format, known := relaycommon.GuessRelayFormatFromRequest(convertedRequest)
+		if info.RelayFormat == types.RelayFormatOpenAIResponses && known && format != types.RelayFormatOpenAIResponses && toolcompat.HasAdditionalTools(responsesReq.Input) {
+			// Current cross-protocol converters only carry top-level tools.
+			// A different channel can still handle the unmodified request.
+			return types.NewErrorWithStatusCode(toolcompat.ErrUnsupportedAdditionalTools, types.ErrorCodeConvertRequestFailed, http.StatusBadGateway)
+		}
 		jsonData, err := common.Marshal(convertedRequest)
 		if err != nil {
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
@@ -122,6 +137,11 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIE
 			}
 		}
 
+		// Capture this attempt's actual native contract, after overrides and
+		// finalization. A previous attempt may have used another protocol.
+		if info.RelayFormat == types.RelayFormatOpenAIResponses && format == types.RelayFormatOpenAIResponses {
+			info.ResponseDeclarations = toolcompat.ResponsesWireTools(jsonData)
+		}
 		logger.LogDebug(c, "requestBody: %s", jsonData)
 		body, closer, err := info.NewOutboundJSONBody(jsonData)
 		if err != nil {

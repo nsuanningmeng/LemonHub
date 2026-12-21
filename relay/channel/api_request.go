@@ -17,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -46,6 +47,11 @@ func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
 	}
 }
 
+func isNativeResponsesRequest(info *common.RelayInfo) bool {
+	return info.RelayMode == constant.RelayModeResponses && info.RelayFormat == types.RelayFormatOpenAIResponses &&
+		info.GetFinalRequestRelayFormat() == types.RelayFormatOpenAIResponses
+}
+
 func SetupApiRequestHeader(info *common.RelayInfo, c *gin.Context, req *http.Header) {
 	if info.RelayMode == constant.RelayModeAudioTranscription || info.RelayMode == constant.RelayModeAudioTranslation {
 		// multipart/form-data
@@ -56,6 +62,12 @@ func SetupApiRequestHeader(info *common.RelayInfo, c *gin.Context, req *http.Hea
 		req.Set("Accept", c.Request.Header.Get("Accept"))
 		if info.IsStream && c.Request.Header.Get("Accept") == "" {
 			req.Set("Accept", "text/event-stream")
+		}
+		// Keep the Lite opt-in on native Responses routes, independent of
+		// prompt-cache affinity. Explicit channel overrides still win.
+		const liteHeader = "X-OpenAI-Internal-Codex-Responses-Lite"
+		if isNativeResponsesRequest(info) && strings.EqualFold(c.GetHeader(liteHeader), "true") {
+			req.Set(liteHeader, "true")
 		}
 	}
 }
@@ -419,6 +431,17 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 			toolcompat.LimitResponse(resp, info.IsStream || strings.HasPrefix(resp.Header.Get("Content-Type"), "text/event-stream"))
 		}
 		return resp, err
+	}
+	// Native catalogs can bypass function emulation. Keep the same replay
+	// protection when an HTTP error already contains a generated turn.
+	if !info.IsChannelTest && isNativeResponsesRequest(info) {
+		if source, ok := info.Request.(*dto.OpenAIResponsesRequest); ok && source != nil && info.ResponseDeclarations == nil {
+			// Passthrough without overrides has no separately serialized copy.
+			info.ResponseDeclarations = toolcompat.ResponsesRequestTools(source)
+		}
+		if info.HasToolContract() {
+			return sendToolGeneration(c, req, info, nil)
+		}
 	}
 	resp, err := doRequest(c, req, info)
 	if err != nil {

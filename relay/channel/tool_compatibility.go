@@ -550,7 +550,7 @@ func sendToolGeneration(c *gin.Context, req *http.Request, info *relaycommon.Rel
 	}
 	requestError := resp.StatusCode == http.StatusBadRequest || resp.StatusCode == http.StatusUnprocessableEntity
 	if (requestError || resp.StatusCode >= http.StatusInternalServerError) && toolcompat.RequiredCallError(raw, false) {
-		if policy := info.ToolCompatibility; policy.Required && policy.OnObservation != nil {
+		if policy := info.ToolCompatibility; policy != nil && policy.Required && policy.OnObservation != nil {
 			policy.OnObservation("missing_required")
 		}
 		return nil, info.MarkResponseFailure("invalid_tool", nil)
