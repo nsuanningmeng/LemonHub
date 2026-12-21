@@ -24,6 +24,8 @@ type responseTools struct {
 	// Only client-executed tools are constrained by a function declaration.
 	functionsOnly bool
 	declarations  *toolcompat.ResponseDeclarations
+	history       []byte
+	searchBatch   bool
 
 	policy     *toolcompat.Policy
 	body       *toolcompat.ResponseBody
@@ -50,15 +52,21 @@ type responseTools struct {
 }
 
 type responseNativeCall struct {
-	itemAdded   bool
-	itemDone    bool
-	implicit    bool
-	outputIndex *int
-	tool        toolcompat.ResponseTool
-	itemID      string
-	callID      string
-	deltas      strings.Builder
-	snapshot    string
+	itemAdded     bool
+	itemDone      bool
+	implicit      bool
+	outputIndex   *int
+	tool          toolcompat.ResponseTool
+	itemID        string
+	callID        string
+	deltas        strings.Builder
+	snapshot      string
+	partialSearch bool
+}
+
+func (call *responseNativeCall) matchesInput(input string) bool {
+	return call.snapshot == input || call.tool.Type == "tool_search" &&
+		toolcompat.SearchArgumentsMatch(call.snapshot, input, call.partialSearch)
 }
 
 type responseToolEvent struct {
@@ -81,13 +89,14 @@ func newResponseTools(info *relaycommon.RelayInfo, resp *http.Response, stream b
 	}
 	policy := info.ToolCompatibility
 	var declarations *toolcompat.ResponseDeclarations
+	var history []byte
 	if req, ok := info.Request.(*dto.OpenAIResponsesRequest); ok && req != nil && !info.IsChannelTest && !info.ToolCheckUsed {
 		// Raw passthrough has no outbound copy. A client prohibition still
 		// wins if a channel override replaced the original choice.
 		if info.ResponseDeclarations == nil || gjson.ParseBytes(req.ToolChoice).Str == "none" {
 			info.ResponseDeclarations = toolcompat.ResponsesRequestTools(req)
 		} else {
-			info.ResponseDeclarations.LimitImplicitFunctions(req)
+			info.ResponseDeclarations.LimitClientTools(req)
 		}
 		declared := info.ResponseDeclarations
 		inherited := declared.Inherits() && (policy == nil || len(policy.Allowed) == 0)
@@ -95,6 +104,7 @@ func newResponseTools(info *relaycommon.RelayInfo, resp *http.Response, stream b
 			// Native-only validation never consults a function emulation
 			// strategy or rewrites the user's tools or conversation.
 			declarations = declared
+			history = req.Input
 			policy = &toolcompat.Policy{NativeOnly: true, Required: declared.Required, Parallel: declared.Parallel}
 			// The shared response reader and embedded-error handler must
 			// also prevent replay after evidence of a generated turn.
@@ -115,6 +125,7 @@ func newResponseTools(info *relaycommon.RelayInfo, resp *http.Response, stream b
 		plain:         policy.NativeOnly || len(policy.Allowed) == 0 && !policy.Required,
 		functionsOnly: policy.Allowed != nil,
 		declarations:  declarations,
+		history:       history,
 	}
 }
 
@@ -348,7 +359,7 @@ func (t *responseTools) bindCallIdentity(i int, index *int, item *dto.ResponsesO
 			completed := t.native[end]
 			if !args.itemAdded || args.itemDone || args.itemID != id || args.callID != "" ||
 				completed == nil || completed.itemAdded || !completed.itemDone || completed.itemID != "" ||
-				completed.tool != args.tool || completed.snapshot != completion {
+				completed.tool != args.tool || !completed.matchesInput(completion) {
 				return t.policy.InvalidCall()
 			}
 			if prev := completed.outputIndex; prev != nil {
@@ -411,7 +422,7 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 	}
 	args := t.native[i]
 	if args == nil {
-		args = &responseNativeCall{tool: toolcompat.ResponseTool{Type: kind}}
+		args = &responseNativeCall{tool: toolcompat.ResponseTool{Type: kind}, partialSearch: kind == "tool_search"}
 		t.native[i] = args
 	}
 	key := &args.tool
@@ -431,21 +442,17 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 	}
 	key.Name = cmp.Or(item.Name, key.Name)
 	key.Namespace = cmp.Or(namespace, key.Namespace)
-	switch key.Type {
-	case "function", "custom":
-		if done && strings.TrimSpace(key.Name) == "" {
-			return t.policy.InvalidCall()
-		}
-	case "tool_search":
-		if item.Execution != "client" || item.Name != "" {
-			return t.policy.InvalidCall()
-		}
+	if (kind == "function" || kind == "custom") && done && strings.TrimSpace(key.Name) == "" {
+		return t.policy.InvalidCall()
 	}
 	t.plain = true
 	if t.declarations != nil {
 		hasInput := kind == "function" || kind == "custom" || kind == "tool_search"
-		if done && (namespace != key.Namespace || item.Name != key.Name || callID == "" || hasInput && snapshot == "") {
+		if done && (namespace != key.Namespace || item.Name != key.Name || callID == "") {
 			return t.policy.InvalidCall()
+		}
+		if done && hasInput && snapshot == "" {
+			return errResponseToolArguments
 		}
 	} else {
 		if key.Namespace != "" && t.functionsOnly {
@@ -476,10 +483,12 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 		args.deltas.WriteString(delta)
 	}
 	if snapshot != "" {
-		if args.snapshot != "" && args.snapshot != snapshot || args.deltas.Len() > 0 && args.deltas.String() != snapshot {
+		if args.snapshot != "" && !args.matchesInput(snapshot) || args.deltas.Len() > 0 && args.deltas.String() != snapshot {
 			return t.policy.InvalidCall()
 		}
 		args.snapshot = snapshot
+		// A later progress snapshot cannot reopen completed search input.
+		args.partialSearch = args.partialSearch && !done && item.Status != "completed"
 	}
 	return nil
 }
@@ -512,21 +521,27 @@ func (t *responseTools) validateCalls(hasSnapshot bool) error {
 		if t.declarations != nil {
 			// A snapshot can be the first frame linking a partial item
 			// to its completion. Check the final batch before releasing it.
-			if len(t.native) > 1 {
-				resolved, _ := t.declarations.Resolve(call.tool)
-				implicit := call.implicit || resolved.Namespace != call.tool.Namespace
-				if !t.declarations.Parallel || implicit && t.declarations.SingleImplicit {
-					return toolcompat.ErrToolChoiceViolation
-				}
+			if len(t.native) > 1 && !t.declarations.AllowsParallel(call.tool, call.implicit) {
+				return toolcompat.ErrToolChoiceViolation
 			}
 			if err := t.declarations.CheckArguments(call.tool, args); err != nil {
+				if err == toolcompat.ErrInvalidCall {
+					return errResponseToolArguments
+				}
 				return err
 			}
+			t.searchBatch = t.searchBatch || t.declarations.IsClientSearchTool(call.tool)
 		} else if err := t.policy.CheckNative(call.tool.Name, len(t.native)); err != nil {
 			return err
 		} else if err := t.policy.CheckArguments(call.tool.Name, args); err != nil {
+			if err == toolcompat.ErrInvalidCall {
+				return errResponseToolArguments
+			}
 			return err
 		}
+	}
+	if t.searchBatch && toolcompat.RepeatsResponsesCall(t.history, seen) {
+		return t.policy.InvalidCall()
 	}
 	return nil
 }
@@ -581,11 +596,16 @@ func (t *responseTools) observeSnapshot(text string) {
 	t.snapshot = text
 }
 
+func responsesTruncated(resp *dto.OpenAIResponsesResponse) bool {
+	return resp != nil && resp.IncompleteDetails != nil &&
+		(resp.IncompleteDetails.Reason == "max_output_tokens" || resp.IncompleteDetails.Reason == "content_filter")
+}
+
 // A length or safety terminal may interrupt function arguments. Discard
 // unfinished calls and validate only completed items in the final snapshot.
 // Missing fragments under these conditions are not a tool failure signal.
 func (t *responseTools) dropTruncatedCalls(resp *dto.OpenAIResponsesResponse, data, prefix string) (string, error) {
-	if resp == nil || resp.IncompleteDetails == nil || resp.IncompleteDetails.Reason != "max_output_tokens" && resp.IncompleteDetails.Reason != "content_filter" {
+	if !responsesTruncated(resp) {
 		return data, nil
 	}
 	if len(t.native) > 0 {
@@ -655,27 +675,31 @@ func (t *responseTools) observeClientItem(index *int, item *dto.ResponsesOutput,
 		if len(item.Arguments) > toolcompat.MaxCallBytes {
 			return toolcompat.ErrResponseTooLarge
 		}
-		if !done && (len(item.Arguments) == 0 || string(item.Arguments) == "null") {
+		// An added search can be just an ID and a status. The client
+		// dispatches on item.done, which must stand on its own even if
+		// a later response.completed contains a fuller snapshot.
+		pending := !done && (item.Status == "" || item.Status == "in_progress")
+		if item.Name != "" || item.Namespace != "" || !done && !pending && item.Status != "completed" {
+			return t.policy.InvalidCall()
+		}
+		if item.Execution != "client" && !(pending && item.Execution == "") {
+			return t.policy.InvalidCall()
+		}
+		if pending && (len(item.Arguments) == 0 || string(item.Arguments) == "null" || string(item.Arguments) == `""`) {
 			return t.observeCall(index, item, "", "", false)
 		}
-		// Compare object snapshots independently of formatting, preserving
-		// exact numeric IDs. Forward the original event unchanged.
 		var fields map[string]json.RawMessage
 		if err := common.UnmarshalUniqueObject(item.Arguments, &fields); err != nil {
-			return t.policy.InvalidCall()
+			return errResponseToolArguments
 		}
-		if !done && len(fields) == 0 {
+		if pending && len(fields) == 0 {
 			return t.observeCall(index, item, "", "", false)
 		}
-		snapshot, err := common.Marshal(fields)
-		if err != nil {
-			return t.policy.InvalidCall()
-		}
-		return t.observeCall(index, item, "", string(snapshot), done)
+		return t.observeCall(index, item, "", string(item.Arguments), done)
 	case "custom_tool_call":
 		input := gjson.ParseBytes(item.Input)
 		if input.Type != gjson.String && (done || input.Type != gjson.Null) {
-			return t.policy.InvalidCall()
+			return errResponseToolArguments
 		}
 		return t.observeCall(index, item, "", input.Str, done)
 	default:
@@ -1035,6 +1059,15 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 		}
 	} else if err := t.checkNativeSnapshot(frame.event.Response, otherTerminal); err != nil {
 		return nil, err
+	} else if otherTerminal && t.searchBatch && !responsesTruncated(frame.event.Response) {
+		// Codex dispatches item.done before reading the terminal status.
+		// A cancelled or interrupted search batch must never be released.
+		t.held = nil
+		clear(t.native)
+		frame.data, err = t.filterSnapshotCalls(frame.event.Response, frame.data, "response.", true)
+		if err != nil {
+			return nil, err
+		}
 	} else if !otherTerminal {
 		message, err := t.observe(&frame.event)
 		if err != nil {

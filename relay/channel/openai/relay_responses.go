@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/QuantumNous/new-api/common"
@@ -20,6 +21,25 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Keep the existing invalid-call text and retry policy. Only the admin
+// diagnostic distinguishes malformed arguments from a lifecycle fault.
+var errResponseToolArguments = fmt.Errorf("%w", toolcompat.ErrInvalidCall)
+
+// Classify the original error before it becomes a shared 502 or synthetic
+// response.failed event. Never use provider text or tool names as labels.
+func responseValidationSource(err error, fallback string) string {
+	switch {
+	case errors.Is(err, toolcompat.ErrResponseTooLarge):
+		return "tool_limit"
+	case errors.Is(err, toolcompat.ErrToolChoiceViolation), errors.Is(err, toolcompat.ErrRequiredCall):
+		return "tool_choice"
+	case errors.Is(err, errResponseToolArguments):
+		return "tool_arguments"
+	default:
+		return fallback
+	}
+}
+
 func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	defer service.CloseResponseBodyGracefully(resp)
 
@@ -28,12 +48,20 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	tools := newResponseTools(info, resp, false)
 	responseBody, readErr := readOpenAIGeneration(c, info, resp)
 	if readErr != nil {
+		switch info.StreamOutcome().ResponseFailure {
+		case "invalid_tool":
+			// The bounded reader rejects overflows before decoding any tools.
+			c.Set(service.ResponseFailureSourceKey, "tool_limit")
+		case "abnormal_end":
+			c.Set(service.ResponseFailureSourceKey, "upstream_disconnect")
+		}
 		return nil, readErr
 	}
 	var data string
 	if tools != nil {
 		data = string(responseBody)
 		if err := tools.validate(data, false); err != nil {
+			c.Set(service.ResponseFailureSourceKey, responseValidationSource(err, "response_parse"))
 			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
@@ -41,6 +69,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	err := common.Unmarshal(responseBody, &responsesResponse)
 	if err != nil {
 		if tools != nil {
+			c.Set(service.ResponseFailureSourceKey, "response_parse")
 			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(errToolResponseInvalid)
 		}
@@ -52,6 +81,7 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		common.SetContextKey(c, constant.ContextKeyResponseFailed, true)
 	}
 	if embedded := generationError(info, responsesResponse.Error, responseBody); embedded != nil {
+		c.Set(service.ResponseFailureSourceKey, "upstream_error")
 		return nil, embedded
 	}
 	// Account for the actual upstream text even when it becomes a call.
@@ -62,7 +92,16 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		if err == nil {
 			err = tools.complete(&responsesResponse, false)
 		}
+		// As in SSE, a completed item inside an aborted search does not
+		// authorize execution. Preserve any other deliverable output.
+		if err == nil && tools.searchBatch && !responsesTruncated(&responsesResponse) {
+			switch strings.ToLower(strings.TrimSpace(responseStatus)) {
+			case "cancelled", "canceled", "incomplete":
+				data, err = tools.filterSnapshotCalls(&responsesResponse, data, "", true)
+			}
+		}
 		if err != nil {
+			c.Set(service.ResponseFailureSourceKey, responseValidationSource(err, "tool_lifecycle"))
 			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
@@ -71,12 +110,21 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			data, err = tools.replaceOutput(data, "")
 		}
 		if err != nil {
+			c.Set(service.ResponseFailureSourceKey, responseValidationSource(err, "response_parse"))
 			info.MarkResponseFailure("invalid_tool", nil)
 			return nil, toolcompat.ResponseError(err)
 		}
 		responseBody = common.StringToByteSlice(data)
 	}
 	if apiErr := checkResponsesAnswer(info, &responsesResponse, false); apiErr != nil {
+		switch info.StreamOutcome().ResponseFailure {
+		case "invalid_tool":
+			c.Set(service.ResponseFailureSourceKey, "tool_choice")
+		case "stream_error":
+			c.Set(service.ResponseFailureSourceKey, "upstream_error")
+		case "empty", "reasoning_only":
+			c.Set(service.ResponseFailureSourceKey, "empty_response")
+		}
 		return nil, apiErr
 	}
 	responsesResponse.Model = info.PublicResponseModelName(responsesResponse.Model)
@@ -122,7 +170,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	accumulator := responsesUsageAccumulator{info: info}
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	var quality answerQuality
-	var failureReason string
+	var failureReason, failureSource string
 	imageCommitted := false
 	forwardedSemantic := false
 	sourceTerminal := false
@@ -136,6 +184,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 		failCompatibility := func(err error) {
 			failureReason = "invalid_tool"
+			if failureSource == "" {
+				failureSource = responseValidationSource(err, "tool_lifecycle")
+			}
 			compatErr = toolcompat.ResponseError(err)
 			info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 			common.SetContextKey(c, constant.ContextKeyResponseFailed, true)
@@ -143,6 +194,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		var streamResponse dto.ResponsesStreamResponse
 		if err := tools.decodeEvent(data, &streamResponse); err != nil {
+			failureSource = responseValidationSource(err, "sse_parse")
 			if tools != nil {
 				failCompatibility(err)
 				return
@@ -153,6 +205,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			return
 		}
 		completed, otherTerminal, failed := responsesStreamTerminal(&streamResponse, data, sr.ErrorEvent)
+		if failed {
+			failureSource = "upstream_error"
+		}
 		if streamResponse.Response != nil {
 			if streamResponse.Response.ID != "" {
 				responseID = streamResponse.Response.ID
@@ -170,7 +225,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		accumulator.observe(&streamResponse, tools)
 		frames := []responseToolEvent{{event: streamResponse, data: data}}
+		var originalOutput []dto.ResponsesOutput
 		if tools != nil {
+			// The filter compacts these snapshots in place. Preserve upstream
+			// indexes so a hosted search still matches its earlier item.done.
+			if response := streamResponse.Response; response != nil && (failed || otherTerminal || completed && response.IncompleteDetails != nil) {
+				originalOutput = slices.Clone(response.Output)
+			}
 			if failed {
 				tools.embeddedError(data, sr.ErrorEvent)
 			}
@@ -200,6 +261,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			if completed || otherTerminal {
 				if reason := next.failure(); reason != "" {
 					failureReason = reason
+					failureSource = "empty_response"
+					if reason == "invalid_tool" {
+						failureSource = "tool_lifecycle"
+					}
 					sr.Stop(nil)
 					return
 				}
@@ -252,28 +317,29 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			streamResponse := frame.event
 			publicData, err := info.RewriteModelForPublicResponse(common.StringToByteSlice(frame.data), "model", "response.model")
 			if err != nil {
+				failureSource = "response_parse"
 				info.MarkUpstreamFailureStatus(http.StatusBadGateway)
 				sr.Error(err)
 				sr.Stop(nil)
 				return
 			}
-			if tools != nil && failed && i == len(frames)-1 && streamResponse.Response != nil {
-				// A failed snapshot may have had unsafe calls removed. Bill
-				// completed hosted tools using the original output indexes.
-				info.ObserveResponsesHostedWebTools(common.StringToByteSlice(data))
-			} else {
-				info.ObserveResponsesHostedWebTools(publicData)
-			}
+			hostedData := publicData
 			// A completed hosted search can survive a later generation fault.
 			// Failed snapshots must explicitly confirm each completed result.
 			if i == len(frames)-1 && sourceTerminal && streamResponse.Response != nil {
-				for j := range streamResponse.Response.Output {
-					item := &streamResponse.Response.Output[j]
+				output := streamResponse.Response.Output
+				if originalOutput != nil {
+					output = originalOutput
+					hostedData = common.StringToByteSlice(data)
+				}
+				for j := range output {
+					item := &output[j]
 					if !failed || item.Status == "completed" {
 						info.ObserveResponsesSearchResult(item, &j)
 					}
 				}
 			}
+			info.ObserveResponsesHostedWebTools(hostedData)
 			switch streamResponse.Type {
 			case "response.completed", "response.done":
 				if streamResponse.Response != nil {
@@ -361,6 +427,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 	})
 	if tools != nil && info.StreamStatus != nil && errors.Is(info.StreamStatus.EndError, toolcompat.ErrResponseTooLarge) {
+		failureSource = "tool_limit"
 		compatErr = toolcompat.ResponseError(toolcompat.ErrResponseTooLarge)
 		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 	}
@@ -373,7 +440,25 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		compatErr = responsesStreamEndError()
 		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 	}
+	// A scanner's EOF can race an already received protocol error. Only
+	// consult transport status when no event explained the failure.
+	if !sourceTerminal && failureSource == "" && c.GetBool("relay_stream_write_failed") {
+		failureSource = "downstream_write"
+	}
+	if !sourceTerminal && failureSource == "" && info.StreamStatus != nil {
+		switch info.StreamStatus.EndReason {
+		case relaycommon.StreamEndReasonTimeout:
+			failureSource = "upstream_timeout"
+		case relaycommon.StreamEndReasonPanic:
+			failureSource = "stream_handler"
+		case relaycommon.StreamEndReasonPingFail:
+			failureSource = "downstream_write"
+		default:
+			failureSource = "upstream_disconnect"
+		}
+	}
 	if compatErr != nil && !forwardedSemantic {
+		c.Set(service.ResponseFailureSourceKey, failureSource)
 		info.MarkResponseFailure(failureReason, nil)
 		return nil, compatErr
 	}
@@ -406,6 +491,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	// Failure to deliver an error frame cannot turn the original upstream
 	// failure into a successful, chargeable response.
 	if failureReason != "" || info.StreamOutcome().UpstreamFailed || !sourceTerminal && !c.GetBool("relay_stream_write_failed") {
+		c.Set(service.ResponseFailureSourceKey, failureSource)
 		if failureReason == "" {
 			failureReason = "abnormal_end"
 		}

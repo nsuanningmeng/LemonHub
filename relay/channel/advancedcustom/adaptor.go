@@ -108,8 +108,10 @@ func (a *Adaptor) ConvertOpenAIResponsesRequest(c *gin.Context, info *relaycommo
 	}
 	// Reject a lossy route before its converter can reject a valid Responses
 	// continuation (e.g. previous_response_id) as a non-retryable input error.
-	if converter != relayconvert.ConverterNone && info.RelayMode == relayconstant.RelayModeResponses && toolcompat.HasAdditionalTools(request.Input) {
-		return nil, toolcompat.ErrUnsupportedAdditionalTools
+	if converter != relayconvert.ConverterNone && info.RelayMode == relayconstant.RelayModeResponses {
+		if err := toolcompat.CheckResponsesToolConversion(&request); err != nil {
+			return nil, err
+		}
 	}
 	switch converter {
 	case relayconvert.ConverterNone:

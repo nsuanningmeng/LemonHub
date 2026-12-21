@@ -79,6 +79,61 @@ type argumentNumber struct {
 	exponent int64
 }
 
+// SearchArgumentsMatch compares bounded, duplicate-free object snapshots.
+// A provider can add fields and finish a string in an in-progress item.
+// Completed inputs must agree on every value, including exact numeric IDs.
+func SearchArgumentsMatch(before, after string, partial bool) bool {
+	left, right := gjson.Parse(before), gjson.Parse(after)
+	if !left.IsObject() || !right.IsObject() {
+		return false
+	}
+	return searchValueMatches(left, right, partial)
+}
+
+func searchValueMatches(before, after gjson.Result, partial bool) bool {
+	if before.Type != after.Type {
+		return false
+	}
+	if before.Raw == after.Raw {
+		return true
+	}
+	switch before.Type {
+	case gjson.String:
+		return before.Str == after.Str || partial && strings.HasPrefix(after.Str, before.Str)
+	case gjson.Number:
+		n := parameterNumber(before)
+		return n.digits != "" && n == parameterNumber(after)
+	case gjson.JSON:
+		if before.IsArray() && after.IsArray() {
+			left, right := before.Array(), after.Array()
+			if len(left) != len(right) {
+				return false
+			}
+			for i := range left {
+				if !searchValueMatches(left[i], right[i], false) {
+					return false
+				}
+			}
+			return true
+		}
+		if !before.IsObject() || !after.IsObject() {
+			return false
+		}
+		left, right := before.Map(), after.Map()
+		if !partial && len(left) != len(right) {
+			return false
+		}
+		for key, value := range left {
+			next, ok := right[key]
+			if !ok || !searchValueMatches(value, next, partial) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
 // Compare the original JSON digits. A float64 can round a fraction to an
 // integer or equate two different IDs. Never expand a supplied exponent.
 func parameterNumber(value gjson.Result) argumentNumber {

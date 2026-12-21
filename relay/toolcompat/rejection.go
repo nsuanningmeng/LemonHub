@@ -59,6 +59,14 @@ func HasGenerationEvidence(body []byte) bool {
 		if !item.IsObject() {
 			continue
 		}
+		// A proxy may return a single Responses event as JSON with an
+		// HTTP error. The generated item is outside response.output.
+		switch item.Get("type").Str {
+		case "response.output_item.added", "response.output_item.done":
+			if item.Get("item").IsObject() {
+				return true
+			}
+		}
 		for _, field := range []string{"choices.0", "candidates.0", "content.0", "output.0", "output_text", "content_block", "delta"} {
 			if item.Get(field).Type != gjson.Null {
 				return true

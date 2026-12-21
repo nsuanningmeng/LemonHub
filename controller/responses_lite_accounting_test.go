@@ -84,6 +84,8 @@ func TestRelayResponsesLiteGeneratedErrorDoesNotReplay(t *testing.T) {
 		passthrough            bool
 	}{
 		{"generated call", request, `{"error":{"message":"unavailable"},"output":[` + liteFunctionCall + `]}`, http.StatusServiceUnavailable, false},
+		{"completed search event", searchFailureRequest, searchDone, http.StatusServiceUnavailable, false},
+		{"wrapped search event", searchFailureRequest, `{"error":{"message":"busy"},"data":` + searchDone + `}`, http.StatusServiceUnavailable, true},
 		{"metered turn", request, `{"error":{"message":"unavailable"},"usage":{"output_tokens":2}}`, http.StatusServiceUnavailable, true},
 		{"upstream tool validation", request, `{"error":{"message":"upstream did not return a valid function call"}}`, http.StatusServiceUnavailable, true},
 		{"hosted search", hosted, searchFailure, http.StatusServiceUnavailable, false},

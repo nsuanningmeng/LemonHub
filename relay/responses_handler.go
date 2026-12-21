@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaychannel "github.com/QuantumNous/new-api/relay/channel"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -97,19 +98,28 @@ func ResponsesHelper(c *gin.Context, info *relaycommon.RelayInfo) *types.NewAPIE
 		}
 		requestBody = body
 	} else {
+		// The Gemini converter rejects previous_response_id before it can
+		// return a request. Preserve the chance to retry a native channel.
+		if info.RelayFormat == types.RelayFormatOpenAIResponses && info.ApiType == constant.APITypeGemini {
+			if err := toolcompat.CheckResponsesToolConversion(responsesReq); err != nil {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadGateway)
+			}
+		}
 		convertedRequest, err := adaptor.ConvertOpenAIResponsesRequest(c, info, *request)
 		if err != nil {
-			if errors.Is(err, toolcompat.ErrUnsupportedAdditionalTools) {
+			if errors.Is(err, toolcompat.ErrUnsupportedAdditionalTools) || errors.Is(err, toolcompat.ErrUnsupportedClientToolSearch) {
 				return types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadGateway)
 			}
 			return types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
 		}
 		relaycommon.AppendRequestConversionFromRequest(info, convertedRequest)
 		format, known := relaycommon.GuessRelayFormatFromRequest(convertedRequest)
-		if info.RelayFormat == types.RelayFormatOpenAIResponses && known && format != types.RelayFormatOpenAIResponses && toolcompat.HasAdditionalTools(responsesReq.Input) {
-			// Current cross-protocol converters only carry top-level tools.
+		checked := info.ApiType == constant.APITypeGemini || info.ApiType == constant.APITypeAdvancedCustom
+		if !checked && info.RelayFormat == types.RelayFormatOpenAIResponses && known && format != types.RelayFormatOpenAIResponses {
 			// A different channel can still handle the unmodified request.
-			return types.NewErrorWithStatusCode(toolcompat.ErrUnsupportedAdditionalTools, types.ErrorCodeConvertRequestFailed, http.StatusBadGateway)
+			if err := toolcompat.CheckResponsesToolConversion(responsesReq); err != nil {
+				return types.NewErrorWithStatusCode(err, types.ErrorCodeConvertRequestFailed, http.StatusBadGateway)
+			}
 		}
 		jsonData, err := common.Marshal(convertedRequest)
 		if err != nil {

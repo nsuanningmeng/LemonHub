@@ -17,6 +17,45 @@ import (
 
 const maxNativeTools = 1024
 
+var ErrUnsupportedClientToolSearch = errors.New("this channel cannot preserve Responses client tool_search during protocol conversion")
+
+// CheckResponsesToolConversion protects declarations and history that a
+// cross-protocol converter would discard. Even a completed empty search
+// carries a call ID on a continuation. Native requests keep their own policy.
+func CheckResponsesToolConversion(req *dto.OpenAIResponsesRequest) error {
+	if hasClientSearch(req.Tools, false) || hasClientSearch(req.Input, true) {
+		return ErrUnsupportedClientToolSearch
+	}
+	if HasAdditionalTools(req.Input) {
+		return ErrUnsupportedAdditionalTools
+	}
+	return nil
+}
+
+func hasClientSearch(data []byte, history bool) bool {
+	if !bytes.Contains(data, []byte("tool_search")) && !bytes.Contains(data, []byte(`\u`)) {
+		return false
+	}
+	items := responseJSON(data)
+	if !items.IsArray() {
+		return false
+	}
+	found := false
+	items.ForEach(func(_, item gjson.Result) bool {
+		kind := item.Get("type").Str
+		if history {
+			if kind != "tool_search_call" && kind != "tool_search_output" || strings.TrimSpace(item.Get("call_id").Str) == "" {
+				return true
+			}
+		} else if kind != "tool_search" {
+			return true
+		}
+		found = item.Get("execution").Str == "client"
+		return !found
+	})
+	return found
+}
+
 // NativeFunctions extracts just the function contract from the final wire
 // payload. Never round-trip a native conversation through Chat: that would
 // lose provider fields, reasoning signatures and multimodal history. A nil
@@ -28,7 +67,8 @@ func NativeFunctions(format types.RelayFormat, data []byte, stream bool) (*dto.G
 		// NativePrompt can only replace the top-level catalog. Extracting
 		// just that subset would leave scoped tools on the wire alongside
 		// an emulation prompt, or deny later calls on a result turn.
-		if (bytes.Contains(data, []byte("additional_tools")) || bytes.Contains(data, []byte(`\u`))) && additionalTools(responseJSON(data).Get("input"), nil) {
+		if (bytes.Contains(data, []byte("additional_tools")) || bytes.Contains(data, []byte("tool_search_output")) ||
+			bytes.Contains(data, []byte(`\u`))) && additionalTools(responseJSON(data).Get("input"), nil) {
 			return nil, false
 		}
 		history = `"function_call_output"`

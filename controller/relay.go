@@ -276,6 +276,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		}
 		addUsedChannel(c, channel.Id)
 		if relayInfo.RetryIndex > 0 {
+			c.Set(service.ResponseFailureSourceKey, "")
 			riskgate.Retry(c)
 		}
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {
@@ -746,8 +747,7 @@ func recordChannelErrorLog(c *gin.Context, err *types.NewAPIError, isRetry bool,
 	adminInfo := make(map[string]interface{})
 	adminInfo["use_channel"] = c.GetStringSlice("use_channel")
 	if reason := c.GetString("relay_response_failure"); reason != "" {
-		adminInfo["response_failure"] = reason
-		adminInfo["partial_output"] = c.GetBool("relay_partial_output")
+		service.AppendResponseFailureAdminInfo(c, adminInfo, reason, c.GetBool("relay_partial_output"))
 		if c.GetBool("relay_output_overrun") {
 			adminInfo["output_limit_exceeded"] = true
 			raw, _ := c.Get("relay_gemini_output_tokens")

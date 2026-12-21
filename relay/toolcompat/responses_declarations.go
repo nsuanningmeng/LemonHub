@@ -22,13 +22,18 @@ type ResponseTool struct {
 
 type ResponseDeclarations struct {
 	clients            map[ResponseTool][]byte
+	loaded             map[ResponseTool]string // dynamic tool -> client search call ID
+	deferred           map[string]bool
+	searchDeclared     bool
+	hasSearchCatalog   bool
+	clientSearchSchema []byte
 	implicitFunctions  map[string]bool
 	hosted             map[string]bool
 	inherited, invalid bool
 	restricted         bool
 	count              int
 	Required, Parallel bool
-	SingleImplicit     bool
+	singleClientCall   bool
 	WebSearchTool      string
 }
 
@@ -96,15 +101,27 @@ func HasAdditionalTools(input []byte) bool {
 	return additionalTools(responseJSON(input), nil)
 }
 
-// Only direct developer items declare tools. Tool results, nested content
-// and strings that happen to contain JSON do not change the contract.
+// Only direct developer items declare additional_tools. For a conversion
+// probe (no visitor), also protect the catalog supplied by a client search.
+// Loading those definitions requires a separate check of the call/result pair.
 func additionalTools(input gjson.Result, visit func(gjson.Result) bool) bool {
-	if !input.IsArray() || !strings.Contains(input.Raw, "additional_tools") && !strings.Contains(input.Raw, `\u`) {
+	if !input.IsArray() || !strings.Contains(input.Raw, "additional_tools") && !strings.Contains(input.Raw, `\u`) &&
+		(visit != nil || !strings.Contains(input.Raw, "tool_search_output")) {
 		return false
 	}
 	found := false
 	input.ForEach(func(_, item gjson.Result) bool {
-		if !item.IsObject() || item.Get("type").Str != "additional_tools" {
+		if !item.IsObject() {
+			return true
+		}
+		itemType := item.Get("type").Str
+		if visit == nil && itemType == "tool_search_output" && item.Get("execution").Str == "client" &&
+			item.Get("status").Str == "completed" && strings.TrimSpace(item.Get("call_id").Str) != "" &&
+			item.Get("tools").IsArray() && item.Get("tools.0").Exists() {
+			found = true
+			return false
+		}
+		if itemType != "additional_tools" {
 			return true
 		}
 		var kind, role, tools gjson.Result
@@ -138,11 +155,14 @@ func responseDeclarations(tools, input, choice, parallel gjson.Result, inherited
 		if remaining < 0 {
 			return false
 		}
-		d.add(list, "")
+		d.add(list, "", "")
 		return !d.invalid
 	}
 	if add(tools) {
 		additionalTools(input, add)
+	}
+	if remaining >= 0 && !d.invalid {
+		d.addSearchResults(input, remaining)
 	}
 	if remaining < 0 || d.invalid {
 		// Do not authorize a prefix of an oversized catalog.
@@ -157,6 +177,11 @@ func responseDeclarations(tools, input, choice, parallel gjson.Result, inherited
 			}
 		}
 	}
+	allClients := d.clients
+	// Preserve the existence of a client search even if a channel's
+	// forced tool_choice selects only a different tool.
+	_, clientSearch := allClients[ResponseTool{Type: "tool_search"}]
+	d.hasSearchCatalog = clientSearch || len(d.loaded) != 0
 	if choice.IsObject() {
 		selected := make(map[ResponseTool][]byte)
 		hosted := make(map[string]bool)
@@ -204,6 +229,17 @@ func responseDeclarations(tools, input, choice, parallel gjson.Result, inherited
 		}
 		d.clients, d.hosted, d.inherited = selected, hosted, false
 	}
+	// A deferred top-level function may be called in its own namespace.
+	// Apply this alias only to a selected definition and never shadow
+	// an explicit scope, even one excluded by tool_choice.
+	for name := range d.deferred {
+		bare := ResponseTool{Type: "function", Name: name}
+		scoped := ResponseTool{Type: "function", Name: name, Namespace: name}
+		_, explicit := allClients[scoped]
+		if schema, ok := d.clients[bare]; ok && !explicit {
+			d.clients[scoped], d.loaded[scoped] = schema, d.loaded[bare]
+		}
+	}
 	return d
 }
 
@@ -217,7 +253,7 @@ func responseToolType(kind string) string {
 	return kind
 }
 
-func (d *ResponseDeclarations) add(tools gjson.Result, namespace string) {
+func (d *ResponseDeclarations) add(tools gjson.Result, namespace, searchID string) {
 	tools.ForEach(func(_, tool gjson.Result) bool {
 		if !tool.IsObject() {
 			return true
@@ -231,6 +267,11 @@ func (d *ResponseDeclarations) add(tools gjson.Result, namespace string) {
 		if namespace != "" && key.Type != "function" && key.Type != "custom" {
 			return true
 		}
+		// A client result can load callable definitions, never grant
+		// hosted search, shell, or another search capability.
+		if searchID != "" && key.Type != "function" && key.Type != "custom" && key.Type != "namespace" {
+			return true
+		}
 		switch key.Type {
 		case "function", "custom", "namespace":
 			key.Name = tool.Get("name").Str
@@ -239,16 +280,17 @@ func (d *ResponseDeclarations) add(tools gjson.Result, namespace string) {
 			}
 			if key.Type == "namespace" {
 				if nested := tool.Get("tools"); namespace == "" && nested.IsArray() {
-					d.add(nested, strings.Clone(key.Name))
+					d.add(nested, strings.Clone(key.Name), searchID)
 				}
 				return !d.invalid
 			}
 		case "tool_search":
-			execution := tool.Get("execution").Str
-			if execution == "client" {
+			d.searchDeclared = true
+			execution := tool.Get("execution")
+			if execution.Str == "client" {
 				break
 			}
-			if execution != "server" {
+			if execution.Exists() && execution.Str != "server" {
 				return true
 			}
 			fallthrough
@@ -289,9 +331,28 @@ func (d *ResponseDeclarations) add(tools gjson.Result, namespace string) {
 		if params.IsObject() {
 			schema = []byte(params.Raw)
 		}
-		if previous, exists := d.clients[key]; exists && !bytes.Equal(previous, schema) {
+		previous, exists := d.clients[key]
+		if exists && !bytes.Equal(previous, schema) && (searchID == "" || !equivalentSearchSchema(previous, schema)) {
 			d.invalid = true
 			return false
+		}
+		if searchID != "" {
+			if d.loaded == nil {
+				d.loaded = make(map[ResponseTool]string)
+			}
+			d.loaded[key] = searchID
+			if namespace == "" && key.Type == "function" && tool.Get("defer_loading").Type == gjson.True {
+				if d.deferred == nil {
+					d.deferred = make(map[string]bool)
+				}
+				d.deferred[key.Name] = true
+			}
+			if exists {
+				// Reuse the equivalent latest copy so an unusually large
+				// original is scanned at most once across repeated results.
+				d.clients[key] = schema
+				return true
+			}
 		}
 		if key.Namespace == "functions" {
 			if d.implicitFunctions == nil {
@@ -338,35 +399,82 @@ func (d *ResponseDeclarations) Inherits() bool {
 	return d.inherited && !d.HasClients()
 }
 
-// A channel override must not create a new interpretation for a bare name
-// on the client. Only infer a scope if both catalogs selected the same tool
-// with the same parameter schema (or custom format).
-func (d *ResponseDeclarations) LimitImplicitFunctions(req *dto.OpenAIResponsesRequest) {
-	if len(d.implicitFunctions) == 0 {
+// A channel override must not invent a search result or a new meaning for
+// a bare name. Both requests must select the same definition and source.
+func (d *ResponseDeclarations) LimitClientTools(req *dto.OpenAIResponsesRequest) {
+	if len(d.implicitFunctions) == 0 && !d.hasSearchCatalog {
 		return
 	}
 	original := ResponsesRequestTools(req)
-	// Channel overrides can relax parallel_tool_calls or replace a
-	// forced choice. Neither should multiply a client's implicit call.
-	d.SingleImplicit = !original.Parallel
-	for key, schema := range d.clients {
-		if key.Namespace != "functions" || !d.implicitFunctions[key.Name] {
-			continue
-		}
-		source, ok := original.clients[key]
-		if !ok || !original.implicitFunctions[key.Name] {
-			delete(d.implicitFunctions, key.Name)
-			continue
-		}
-		if !bytes.Equal(source, schema) {
-			// Marshaling a request compacts raw JSON and escapes HTML.
-			before, err := common.Marshal(json.RawMessage(source))
-			after, wireErr := common.Marshal(json.RawMessage(schema))
-			if err != nil || wireErr != nil || !bytes.Equal(before, after) {
-				delete(d.implicitFunctions, key.Name)
+	// A search may start a new sequence of client-side actions. Keep
+	// both sides' selection and cardinality constraints on these turns.
+	if d.hasSearchCatalog {
+		d.Parallel = d.Parallel && original.Parallel
+		d.Required = d.Required || original.Required
+		if original.restricted {
+			d.restricted, d.inherited = true, false
+			for kind := range d.hosted {
+				if !original.AllowsHostedCall(kind) {
+					delete(d.hosted, kind)
+				}
+			}
+			for key := range d.clients {
+				if _, ok := original.clients[key]; !ok {
+					delete(d.clients, key)
+				}
 			}
 		}
 	}
+	// Channel overrides can relax parallel_tool_calls or replace a
+	// forced choice. Neither should multiply a client's implicit call.
+	d.singleClientCall = !original.Parallel
+	for key, schema := range d.clients {
+		if key.Type == "tool_search" {
+			source, ok := original.clients[key]
+			if !ok {
+				delete(d.clients, key)
+				d.inherited = false
+			} else if !bytes.Equal(source, schema) {
+				// A channel may narrow the schema, but the client must
+				// still be able to execute the returned search.
+				d.clientSearchSchema = source
+			}
+			continue
+		}
+		implicit := key.Namespace == "functions" && d.implicitFunctions[key.Name]
+		searchID := d.loaded[key]
+		if !implicit && searchID == "" {
+			continue
+		}
+		source, ok := original.clients[key]
+		if ok && !bytes.Equal(source, schema) {
+			if searchID != "" {
+				ok = equivalentSearchSchema(source, schema)
+			} else {
+				// Marshaling a request compacts raw JSON and escapes HTML.
+				before, err := common.Marshal(json.RawMessage(source))
+				after, wireErr := common.Marshal(json.RawMessage(schema))
+				ok = err == nil && wireErr == nil && bytes.Equal(before, after)
+			}
+		}
+		if searchID != "" && (!ok || searchID != original.loaded[key]) {
+			delete(d.clients, key)
+			d.inherited = false
+		}
+		if implicit && (!ok || !original.implicitFunctions[key.Name]) {
+			delete(d.implicitFunctions, key.Name)
+		}
+	}
+}
+
+// AllowsParallel also applies the original client limit to calls whose
+// identity depends on an implicit scope.
+func (d *ResponseDeclarations) AllowsParallel(key ResponseTool, implicit bool) bool {
+	if !d.Parallel || !d.singleClientCall {
+		return d.Parallel
+	}
+	resolved, ok := d.Resolve(key)
+	return ok && !implicit && resolved == key
 }
 
 // Resolve returns the declared identity for validation only. Preserve the
@@ -394,6 +502,12 @@ func (d *ResponseDeclarations) CheckArguments(key ResponseTool, args string) err
 		return ErrToolChoiceViolation
 	}
 	switch key.Type {
+	case "tool_search":
+		if len(d.clientSearchSchema) > 0 {
+			if err := checkArguments(d.clientSearchSchema, args); err != nil {
+				return err
+			}
+		}
 	case "computer", "shell", "local_shell", "apply_patch":
 		// These use their own action or operation fields.
 		return nil

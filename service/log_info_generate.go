@@ -18,6 +18,18 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+const ResponseFailureSourceKey = "relay_response_failure_source"
+
+// AppendResponseFailureAdminInfo keeps error logs and partial settlements
+// consistent. A successful turn has no response failure diagnostics.
+func AppendResponseFailureAdminInfo(ctx *gin.Context, adminInfo map[string]interface{}, reason string, partial bool) {
+	adminInfo["response_failure"] = reason
+	adminInfo["partial_output"] = partial
+	if source := ctx.GetString(ResponseFailureSourceKey); source != "" {
+		adminInfo["response_failure_source"] = source
+	}
+}
+
 // attachQuotaSaturationToOther nests a quota saturation marker under
 // other.admin_info.quota_saturation. Nesting under admin_info makes it
 // admin-only for free, since model.formatUserLogs strips the whole admin_info
@@ -98,8 +110,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	adminInfo["use_channel"] = ctx.GetStringSlice("use_channel")
 	outcome := relayInfo.StreamOutcome()
 	if outcome.ResponseFailure != "" {
-		adminInfo["response_failure"] = outcome.ResponseFailure
-		adminInfo["partial_output"] = outcome.PartialUsage != nil
+		AppendResponseFailureAdminInfo(ctx, adminInfo, outcome.ResponseFailure, outcome.PartialUsage != nil)
 	}
 	if outcome.OutputOverrun {
 		adminInfo["output_limit_exceeded"] = true
