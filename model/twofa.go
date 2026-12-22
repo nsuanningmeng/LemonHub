@@ -18,6 +18,7 @@ type TwoFA struct {
 	IsEnabled      bool           `json:"is_enabled"`
 	FailedAttempts int            `json:"failed_attempts" gorm:"default:0"`
 	LockedUntil    *time.Time     `json:"locked_until,omitempty"`
+	LastUsedStep   int64          `json:"-" gorm:"not null;default:0"` // Backup codes do not consume TOTP periods.
 	LastUsedAt     *time.Time     `json:"last_used_at,omitempty"`
 	CreatedAt      time.Time      `json:"created_at"`
 	UpdatedAt      time.Time      `json:"updated_at"`
@@ -305,66 +306,70 @@ func DisableTwoFAWithAuthVersion(userId int) error {
 
 // EnableWithAuthVersion atomically enables this factor and advances the user
 // authentication version so pre-enrollment sessions cannot remain valid.
-func (t *TwoFA) EnableWithAuthVersion() error {
+func (t *TwoFA) EnableWithAuthVersion(code string) error {
 	if t == nil || t.Id == 0 || t.UserId == 0 {
 		return errors.New("2FA记录ID不能为空")
 	}
+	var pending TwoFA
 	if err := DB.Transaction(func(tx *gorm.DB) error {
-		var pending TwoFA
 		if err := lockForUpdate(tx).Where("id = ? AND user_id = ? AND is_enabled = ?", t.Id, t.UserId, false).First(&pending).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrTwoFAAlreadyEnabled
 			}
 			return err
 		}
-		if _, err := IncrementUserAuthVersionWithTx(tx, t.UserId); err != nil {
+		accepted, err := pending.consumeTOTP(tx, code, time.Now())
+		if err != nil {
 			return err
 		}
-		result := tx.Model(&pending).
-			Updates(map[string]interface{}{"is_enabled": true, "failed_attempts": 0, "locked_until": nil})
-		if result.Error != nil {
-			return result.Error
+		if !accepted {
+			return ErrTwoFACodeInvalid
 		}
-		if result.RowsAffected != 1 {
-			return ErrTwoFAAlreadyEnabled
-		}
-		return nil
+		_, err = IncrementUserAuthVersionWithTx(tx, t.UserId)
+		return err
 	}); err != nil {
 		return err
 	}
-	t.IsEnabled = true
-	t.FailedAttempts = 0
-	t.LockedUntil = nil
+	*t = pending
 	return PublishUserAuthCache(t.UserId)
 }
 
-// ValidateTOTPAndUpdateUsage 验证TOTP并更新使用记录
+var ErrTwoFACodeInvalid = errors.New("验证码或备用码错误，请重试")
+
+// Both enrollment and verification consume the matching counter atomically.
+// A concurrent winner or a replay is not a failed password guess.
+func (t *TwoFA) consumeTOTP(tx *gorm.DB, code string, now time.Time) (bool, error) {
+	step, valid := common.MatchTOTPStep(t.Secret, code, now)
+	if !valid {
+		return false, ErrTwoFACodeInvalid
+	}
+	result := tx.Model(&TwoFA{}).
+		Where("id = ? AND user_id = ? AND is_enabled = ?", t.Id, t.UserId, t.IsEnabled).
+		Where("last_used_step < ? AND (locked_until IS NULL OR locked_until <= ?)", step, now).
+		Updates(map[string]any{
+			"is_enabled": true, "last_used_step": step, "last_used_at": now,
+			"locked_until": nil, "failed_attempts": 0,
+		})
+	if result.Error != nil || result.RowsAffected != 1 {
+		return false, result.Error
+	}
+	t.IsEnabled, t.LastUsedStep, t.LastUsedAt = true, step, &now
+	t.FailedAttempts, t.LockedUntil = 0, nil
+	return true, nil
+}
+
 func (t *TwoFA) ValidateTOTPAndUpdateUsage(code string) (bool, error) {
-	// 检查是否被锁定
+	if !t.IsEnabled {
+		return false, ErrTwoFANotEnabled
+	}
 	if t.IsLocked() {
 		return false, fmt.Errorf("账户已被锁定，请在%v后重试", t.LockedUntil.Format("2006-01-02 15:04:05"))
 	}
-
-	// 验证TOTP码
-	if !common.ValidateTOTPCode(t.Secret, code) {
-		// 增加失败次数
-		if err := t.IncrementFailedAttempts(); err != nil {
-			common.SysLog("更新2FA失败次数失败: " + err.Error())
-		}
-		return false, nil
+	accepted, err := t.consumeTOTP(DB, code, time.Now())
+	if errors.Is(err, ErrTwoFACodeInvalid) {
+		return false, t.IncrementFailedAttempts()
 	}
-
-	// 验证成功，重置失败次数并更新最后使用时间
-	now := time.Now()
-	t.FailedAttempts = 0
-	t.LockedUntil = nil
-	t.LastUsedAt = &now
-
-	if err := t.updateUsageState(); err != nil {
-		common.SysLog("更新2FA使用记录失败: " + err.Error())
-	}
-
-	return true, nil
+	return accepted, err
 }
 
 // ValidateBackupCodeAndUpdateUsage 验证备用码并更新使用记录

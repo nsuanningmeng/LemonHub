@@ -174,21 +174,13 @@ func Enable2FA(c *gin.Context) {
 		return
 	}
 
-	if !common.ValidateTOTPCode(twoFA.Secret, cleanCode) {
-		c.JSON(http.StatusOK, gin.H{
-			"success": false,
-			"message": "验证码或备用码错误，请重试",
-		})
-		return
-	}
-
 	identity, ok := middleware.GetSessionAuthIdentity(c)
 	if !ok {
 		common.ApiError(c, errors.New("当前认证方式不支持安全验证"))
 		return
 	}
 	// 启用2FA并原子推进用户鉴权版本
-	if err := twoFA.EnableWithAuthVersion(); err != nil {
+	if err := twoFA.EnableWithAuthVersion(cleanCode); err != nil {
 		common.ApiError(c, err)
 		return
 	}

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -1708,10 +1709,7 @@ type KeyStatus struct {
 	Status       int    `json:"status"` // 1: enabled, 2: disabled
 	DisabledTime int64  `json:"disabled_time,omitempty"`
 	Reason       string `json:"reason,omitempty"`
-	// KeyPreview holds the first 10 chars of the key for identification. It is raw
-	// key material, so it is only populated for callers permitted to view channel
-	// secrets (secret_view/root) and omitted otherwise — channel:operate holders get
-	// the status list without any key bytes.
+	// Only channel secret readers receive a masked preview.
 	KeyPreview string `json:"key_preview,omitempty"`
 }
 
@@ -1822,14 +1820,11 @@ func ManageMultiKeys(c *gin.Context) {
 				}
 			}
 
-			// Create key preview (first 10 chars) — only for callers allowed to view
-			// secrets; others get an empty preview (omitted from JSON) and identify
-			// keys by Index instead. Never leak raw key bytes to channel:operate.
 			keyPreview := ""
 			if canViewSecret {
-				keyPreview = key
-				if len(key) > 10 {
-					keyPreview = key[:10] + "..."
+				keyPreview = "****"
+				if len(key) >= 16 && utf8.ValidString(key[:4]) {
+					keyPreview = key[:4] + "****"
 				}
 			}
 

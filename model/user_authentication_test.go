@@ -12,6 +12,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	"github.com/go-redis/redis/v8"
 	"github.com/go-webauthn/webauthn/webauthn"
+	"github.com/pquerna/otp/totp"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -276,12 +277,19 @@ func TestSecurityFactorMutationsAdvanceUserAuthVersion(t *testing.T) {
 		AuthVersion: 1,
 	}
 	require.NoError(t, DB.Create(&user).Error)
-	twoFA := TwoFA{UserId: user.Id, Secret: "secret", IsEnabled: false}
+	twoFA := TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: false}
 	require.NoError(t, DB.Create(&twoFA).Error)
 
-	require.NoError(t, twoFA.EnableWithAuthVersion())
+	require.ErrorIs(t, twoFA.EnableWithAuthVersion("invalid"), ErrTwoFACodeInvalid)
+	assertUserAuthVersion(t, user.Id, 1)
+	code, err := totp.GenerateCode(twoFA.Secret, time.Now())
+	require.NoError(t, err)
+	require.NoError(t, twoFA.EnableWithAuthVersion(code))
+	accepted, err := twoFA.ValidateTOTPAndUpdateUsage(code)
+	require.NoError(t, err)
+	assert.False(t, accepted, "activation codes must not authorize a second action")
 	assertUserAuthVersion(t, user.Id, 2)
-	assert.ErrorIs(t, twoFA.EnableWithAuthVersion(), ErrTwoFAAlreadyEnabled)
+	assert.ErrorIs(t, twoFA.EnableWithAuthVersion(code), ErrTwoFAAlreadyEnabled)
 	assertUserAuthVersion(t, user.Id, 2)
 	require.NoError(t, ReplaceBackupCodesWithAuthVersion(user.Id, []string{"ABCD-1234"}))
 	assertUserAuthVersion(t, user.Id, 3)
@@ -357,4 +365,49 @@ func assertUserAuthVersion(t *testing.T, userID int, expected int64) {
 	var version int64
 	require.NoError(t, DB.Model(&User{}).Where("id = ?", userID).Select("auth_version").Scan(&version).Error)
 	assert.Equal(t, expected, version)
+}
+
+func TestTOTPClockSkewConsumesMatchingPeriod(t *testing.T) {
+	truncateTables(t)
+	user := User{Username: "skewed-factor", Password: "password", AuthVersion: 1}
+	require.NoError(t, DB.Create(&user).Error)
+	factor := TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
+	require.NoError(t, DB.Create(&factor).Error)
+	now := time.Unix(1800000000, 0)
+	future := now.Add(30 * time.Second)
+	code, err := totp.GenerateCode(factor.Secret, future)
+	require.NoError(t, err)
+	ok, err := factor.consumeTOTP(DB, code, now)
+	require.NoError(t, err)
+	require.True(t, ok)
+	ok, err = factor.consumeTOTP(DB, code, future)
+	require.NoError(t, err)
+	assert.False(t, ok)
+	next := future.Add(30 * time.Second)
+	nextCode, err := totp.GenerateCode(factor.Secret, next)
+	require.NoError(t, err)
+	ok, err = factor.consumeTOTP(DB, nextCode, next)
+	require.NoError(t, err)
+	assert.True(t, ok)
+}
+
+func TestTOTPConsumedAcrossStaleReads(t *testing.T) {
+	truncateTables(t)
+	user := User{Username: "single-use-factor", Password: "password", AuthVersion: 1}
+	require.NoError(t, DB.Create(&user).Error)
+	factor := TwoFA{UserId: user.Id, Secret: "JBSWY3DPEHPK3PXP", IsEnabled: true}
+	require.NoError(t, DB.Create(&factor).Error)
+	stale := factor
+	code, err := totp.GenerateCode(factor.Secret, time.Now())
+	require.NoError(t, err)
+	accepted, err := factor.ValidateTOTPAndUpdateUsage(code)
+	require.NoError(t, err)
+	require.True(t, accepted)
+	accepted, err = stale.ValidateTOTPAndUpdateUsage(code)
+	require.NoError(t, err)
+	assert.False(t, accepted)
+	saved, err := GetTwoFAByUserId(user.Id)
+	require.NoError(t, err)
+	require.NotNil(t, saved)
+	assert.Zero(t, saved.FailedAttempts)
 }

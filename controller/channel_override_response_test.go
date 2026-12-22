@@ -465,6 +465,52 @@ func TestChannelOverrideActualHTTPPermissions(t *testing.T) {
 			})
 		}
 	})
+	t.Run("model updates redact the response without clearing stored settings", func(t *testing.T) {
+		item := model.Channel{Type: 1, Name: "apply-models", Key: "test-key", Group: "default", Models: "gpt-4o-mini", OtherSettings: settings}
+		require.NoError(t, item.Insert())
+		payload, err := common.Marshal(map[string]any{"id": item.Id})
+		require.NoError(t, err)
+		for _, identity := range []string{"ordinary-admin", "write-only", "secret-view", "root"} {
+			status, body, raw := request(t, http.MethodPost, "/api/channel/upstream_updates/apply", identity, payload)
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, true, body["success"], body)
+			if identity == "root" || identity == "secret-view" {
+				assert.Contains(t, string(raw), "b23-route-sentinel")
+			} else {
+				assert.NotContains(t, string(raw), "b23-route-sentinel")
+				assert.NotContains(t, string(raw), "b23-route-query")
+			}
+		}
+		var persisted model.Channel
+		require.NoError(t, db.First(&persisted, item.Id).Error)
+		assert.Contains(t, persisted.OtherSettings, "b23-route-sentinel")
+	})
+	t.Run("key status masks short keys even for authorized readers", func(t *testing.T) {
+		multi := model.Channel{Type: 1, Name: "preview", Group: "default", Models: "gpt-4o-mini",
+			Key: "short-key\nlong-key-secret-0123\n中文密钥样本12345678"}
+		multi.ChannelInfo.IsMultiKey = true
+		multi.ChannelInfo.MultiKeySize = 3
+		require.NoError(t, multi.Insert())
+		payload, err := common.Marshal(map[string]any{"channel_id": multi.Id, "action": "get_key_status"})
+		require.NoError(t, err)
+		for _, identity := range []string{"ordinary-admin", "secret-view", "root"} {
+			status, body, raw := request(t, http.MethodPost, "/api/channel/multi_key/manage", identity, payload)
+			require.Equal(t, http.StatusOK, status)
+			require.Equal(t, true, body["success"], body)
+			assert.NotContains(t, string(raw), "short-key")
+			assert.NotContains(t, string(raw), "long-key")
+			keys := body["data"].(map[string]any)["keys"].([]any)
+			require.Len(t, keys, 3)
+			for i, want := range []string{"****", "long****", "****"} {
+				item := keys[i].(map[string]any)
+				if identity == "ordinary-admin" {
+					assert.NotContains(t, item, "key_preview")
+				} else {
+					assert.Equal(t, want, item["key_preview"])
+				}
+			}
+		}
+	})
 	t.Run("complete-key-still-requires-root-and-security-proof", func(t *testing.T) {
 		for _, identity := range []string{"ordinary-admin", "write-only", "secret-view", "root"} {
 			status, body, raw := request(t, http.MethodPost, "/api/channel/230001/key", identity, []byte(`{}`))

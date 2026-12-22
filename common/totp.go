@@ -6,6 +6,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/pquerna/otp"
 	"github.com/pquerna/otp/totp"
@@ -33,16 +34,23 @@ func GenerateTOTPSecret(accountName string) (*otp.Key, error) {
 	})
 }
 
-// ValidateTOTPCode 验证TOTP验证码
-func ValidateTOTPCode(secret, code string) bool {
-	// 清理验证码格式
-	cleanCode := strings.ReplaceAll(code, " ", "")
-	if len(cleanCode) != 6 {
-		return false
+// MatchTOTPStep keeps the existing one-period clock tolerance, but returns
+// the actual matching counter so the same code cannot cross a window twice.
+func MatchTOTPStep(secret, code string, now time.Time) (int64, bool) {
+	code = strings.ReplaceAll(code, " ", "")
+	if len(code) != 6 {
+		return 0, false
 	}
-
-	// 验证验证码
-	return totp.Validate(cleanCode, secret)
+	const period = 30
+	for _, step := range []int64{now.Unix() / period, now.Unix()/period + 1, now.Unix()/period - 1} {
+		valid, err := totp.ValidateCustom(code, secret, time.Unix(step*period, 0), totp.ValidateOpts{
+			Period: period, Digits: otp.DigitsSix, Algorithm: otp.AlgorithmSHA1,
+		})
+		if err == nil && valid {
+			return step, true
+		}
+	}
+	return 0, false
 }
 
 // GenerateBackupCodes 生成备用恢复码
