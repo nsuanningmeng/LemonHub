@@ -448,6 +448,10 @@ func videoFetchByIDRespBodyBuilder(c *gin.Context) (respBody []byte, taskResp *d
 				taskResp = service.TaskErrorWrapper(err, "convert_to_openai_video_failed", http.StatusInternalServerError)
 				return
 			}
+			// Some converters forward the original provider payload directly.
+			if originTask.Status == model.TaskStatusFailure {
+				openAIVideoData = []byte(common.PublicErrorFieldsJSON(string(openAIVideoData)))
+			}
 			respBody = openAIVideoData
 			return
 		}
@@ -583,8 +587,8 @@ func TaskModel2Dto(task *model.Task) *dto.TaskDto {
 	// properties and raw data (see controller.tasksToDto).
 	props := task.Properties
 	props.UpstreamModelName = ""
-	data := task.Data
-	failReason := task.FailReason
+	data := task.PublicData()
+	failReason := task.PublicFailReason()
 	mapped, origin := task.Properties.UpstreamModelName, task.Properties.OriginModelName
 	if mapped != "" && origin != "" && mapped != origin {
 		if len(data) > 0 {

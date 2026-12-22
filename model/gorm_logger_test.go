@@ -2,8 +2,10 @@ package model
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"testing"
+	"time"
 
 	"github.com/ClickHouse/clickhouse-go/v2/lib/proto"
 	"github.com/QuantumNous/new-api/common"
@@ -69,9 +71,19 @@ func TestSanitizeDBErrorSQLiteDriver(t *testing.T) {
 	assert.NotContains(t, got.Error(), "secret-value")
 }
 
-func TestSanitizeDBErrorKeepsNonDriverErrors(t *testing.T) {
+func TestGormLoggerHidesNetworkEndpointsAndPreservesCancellation(t *testing.T) {
+	previousDebug := common.DebugEnabled
+	t.Cleanup(func() { common.DebugEnabled = previousDebug })
+	common.DebugEnabled = false
+
+	var out bytes.Buffer
+	logger := newGormLogger(&out)
 	err := fmt.Errorf("dial tcp 127.0.0.1:3306: connect: connection refused")
-	assert.Equal(t, err, sanitizeDBError(err))
+	logger.Trace(context.Background(), time.Now(), func() (string, int64) { return "SELECT 1", 0 }, err)
+	assert.Contains(t, out.String(), "Network connection failed or server not responding")
+	assert.NotContains(t, out.String(), "127.0.0.1")
+	assert.NotContains(t, out.String(), "3306")
+	assert.ErrorIs(t, sanitizeDBError(context.Canceled), context.Canceled)
 }
 
 // 保护契约:经 gorm 真实链路,错误日志同时满足 SQL 参数化、驱动错误脱敏、

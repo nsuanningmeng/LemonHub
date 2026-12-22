@@ -181,6 +181,9 @@ func logUserErrorOverride(raw json.RawMessage) (text string, valid bool) {
 func formatUserLogs(logs []*Log, startIdx int) {
 	for _, log := range logs {
 		log.ChannelName = ""
+		if log.Type == LogTypeError || log.Type == LogTypeRefund {
+			log.Content = common.PublicErrorText(log.Content)
+		}
 		// Preserve exact billing values while removing privileged metadata,
 		// including legacy fields stored outside the admin_info object.
 		var other map[string]json.RawMessage
@@ -223,7 +226,7 @@ func formatUserLogs(logs []*Log, startIdx int) {
 			log.Other = "{}"
 			continue
 		}
-		log.Other = string(encoded)
+		log.Other = common.PublicErrorFieldsJSON(string(encoded))
 	}
 	assignDisplayLogIds(logs, startIdx)
 }
@@ -728,6 +731,12 @@ func GetAllLogs(logType int, startTimestamp int64, endTimestamp int64, modelName
 		}
 	}
 
+	for _, log := range logs {
+		if log.Type == LogTypeError || log.Type == LogTypeRefund {
+			log.Content = common.PublicErrorText(log.Content)
+		}
+		log.Other = common.PublicErrorFieldsJSON(log.Other)
+	}
 	return logs, total, err
 }
 

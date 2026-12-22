@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -791,7 +790,7 @@ func RelayMidjourney(c *gin.Context) {
 
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
-			"description": fmt.Sprintf("failed to generate relay info: %s", err.Error()),
+			"description": fmt.Sprintf("failed to generate relay info: %s", common.PublicErrorMessage(err)),
 			"type":        "upstream_error",
 			"code":        4,
 		})
@@ -812,7 +811,6 @@ func RelayMidjourney(c *gin.Context) {
 		mjErr = relay.RelayMidjourneySubmit(c, relayInfo)
 	}
 	//err = relayMidjourneySubmit(c, relayMode)
-	log.Println(mjErr)
 	if mjErr != nil {
 		statusCode := http.StatusBadRequest
 		if mjErr.Code == 30 {
@@ -822,7 +820,7 @@ func RelayMidjourney(c *gin.Context) {
 		// MJ 的 mjErr 大多是本站校验/流程错误（额度不足、参数缺失等），必须保留原文；
 		// 上游业务失败的原文替换在 RelayMidjourneySubmit 写响应体处按渠道配置处理。
 		c.JSON(statusCode, gin.H{
-			"description": fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result),
+			"description": common.PublicErrorText(fmt.Sprintf("%s %s", mjErr.Description, mjErr.Result)),
 			"type":        "upstream_error",
 			"code":        mjErr.Code,
 		})
@@ -860,7 +858,7 @@ func RelayTaskFetch(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, &taskdto.TaskError{
 			Code:       "gen_relay_info_failed",
-			Message:    err.Error(),
+			Message:    common.PublicErrorMessage(err),
 			StatusCode: http.StatusInternalServerError,
 		})
 		return
@@ -875,7 +873,7 @@ func RelayTask(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, &taskdto.TaskError{
 			Code:       "gen_relay_info_failed",
-			Message:    err.Error(),
+			Message:    common.PublicErrorMessage(err),
 			StatusCode: http.StatusInternalServerError,
 		})
 		return
@@ -1025,7 +1023,16 @@ func respondTaskError(c *gin.Context, taskErr *taskdto.TaskError) {
 		taskErr.Message = "当前分组上游负载已饱和，请稍后再试"
 	}
 	// 任务错误多为上游原文透传，可能含映射后的真实模型名，需替换为请求模型名
-	taskErr.Message = maskMappedModelName(c, taskErr.Message)
+	taskErr.Message = maskMappedModelName(c, common.PublicErrorText(taskErr.Message))
+	taskErr.Code = common.PublicErrorText(taskErr.Code)
+	if taskErr.Data != nil {
+		raw, err := common.Marshal(taskErr.Data)
+		if err != nil {
+			taskErr.Data = nil
+		} else {
+			taskErr.Data = json.RawMessage(common.PublicErrorFieldsJSON(string(raw)))
+		}
+	}
 	// 配置了统一错误信息时，最终展示给用户的文本以配置为准；
 	// code 字段同样可能暴露渠道架构（channel_not_found 等），一并中和
 	if taskErr.UserMessageOverride != "" {

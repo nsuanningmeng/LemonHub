@@ -16,7 +16,7 @@ import (
 func maskChannelRoutingError(c *gin.Context, message string) string {
 	overrideText, ok := service.ChannelErrorOverrideText(c)
 	if !ok {
-		return message
+		return common.PublicErrorText(message)
 	}
 	logger.LogError(c.Request.Context(), fmt.Sprintf("channel routing error (masked for user): %s", message))
 	return overrideText
@@ -25,7 +25,7 @@ func maskChannelRoutingError(c *gin.Context, message string) string {
 func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code ...types.ErrorCode) {
 	codeStr := ""
 	if len(code) > 0 {
-		codeStr = string(code[0])
+		codeStr = common.PublicErrorText(string(code[0]))
 	}
 	userId := c.GetInt("id")
 	c.JSON(statusCode, gin.H{
@@ -41,7 +41,7 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 
 func abortWithMidjourneyMessage(c *gin.Context, statusCode int, code int, description string) {
 	c.JSON(statusCode, gin.H{
-		"description": description,
+		"description": common.PublicErrorText(description),
 		"type":        "new_api_error",
 		"code":        code,
 	})

@@ -103,6 +103,7 @@ func channelForResponse(channel *model.Channel, canViewSecrets bool) channelResp
 	response.ParamOverrideConfigured = channel.ParamOverride != nil && strings.TrimSpace(*channel.ParamOverride) != ""
 	response.HeaderOverrideConfigured = channel.HeaderOverride != nil && strings.TrimSpace(*channel.HeaderOverride) != ""
 	response.Key = ""
+	response.OtherInfo = common.PublicErrorFieldsJSON(response.OtherInfo)
 	if !canViewSecrets {
 		response.ParamOverride = nil
 		response.HeaderOverride = nil
@@ -305,7 +306,7 @@ func FetchUpstreamModels(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("获取模型列表失败: %s", err.Error()),
+			"message": fmt.Sprintf("获取模型列表失败: %s", common.PublicErrorMessage(err)),
 		})
 		return
 	}
@@ -348,7 +349,7 @@ func SearchChannels(c *gin.Context) {
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicErrorMessage(err),
 			})
 			return
 		}
@@ -361,7 +362,7 @@ func SearchChannels(c *gin.Context) {
 				if err != nil {
 					c.JSON(http.StatusOK, gin.H{
 						"success": false,
-						"message": err.Error(),
+						"message": common.PublicErrorMessage(err),
 					})
 					return
 				}
@@ -373,7 +374,7 @@ func SearchChannels(c *gin.Context) {
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicErrorMessage(err),
 			})
 			return
 		}
@@ -695,7 +696,7 @@ func AddChannel(c *gin.Context) {
 	if err := validateChannel(addChannelRequest.Channel, true); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicErrorMessage(err),
 		})
 		return
 	}
@@ -716,7 +717,7 @@ func AddChannel(c *gin.Context) {
 			if err != nil {
 				c.JSON(http.StatusOK, gin.H{
 					"success": false,
-					"message": err.Error(),
+					"message": common.PublicErrorMessage(err),
 				})
 				return
 			}
@@ -744,7 +745,7 @@ func AddChannel(c *gin.Context) {
 			if err != nil {
 				c.JSON(http.StatusOK, gin.H{
 					"success": false,
-					"message": err.Error(),
+					"message": common.PublicErrorMessage(err),
 				})
 				return
 			}
@@ -1131,7 +1132,7 @@ func UpdateChannel(c *gin.Context) {
 	if err := validateChannel(&channel.Channel, false); err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicErrorMessage(err),
 		})
 		return
 	}
@@ -1184,7 +1185,7 @@ func UpdateChannel(c *gin.Context) {
 				if strings.HasPrefix(strings.TrimSpace(originChannel.Key), "[") {
 					// JSON数组格式
 					var arr []json.RawMessage
-					if err := json.Unmarshal([]byte(strings.TrimSpace(originChannel.Key)), &arr); err == nil {
+					if err := common.Unmarshal([]byte(strings.TrimSpace(originChannel.Key)), &arr); err == nil {
 						existingKeys = make([]string, len(arr))
 						for i, v := range arr {
 							existingKeys[i] = string(v)
@@ -1203,7 +1204,7 @@ func UpdateChannel(c *gin.Context) {
 						if err != nil {
 							c.JSON(http.StatusOK, gin.H{
 								"success": false,
-								"message": "追加密钥解析失败: " + err.Error(),
+								"message": "追加密钥解析失败: " + common.PublicErrorMessage(err),
 							})
 							return
 						}
@@ -1468,7 +1469,7 @@ func FetchModels(c *gin.Context) {
 		if err != nil {
 			c.JSON(http.StatusOK, gin.H{
 				"success": false,
-				"message": err.Error(),
+				"message": common.PublicErrorMessage(err),
 			})
 			return
 		}
@@ -1496,7 +1497,7 @@ func FetchModels(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("获取模型列表失败: %s", err.Error()),
+			"message": fmt.Sprintf("获取模型列表失败: %s", common.PublicErrorMessage(err)),
 		})
 		return
 	}
@@ -1548,7 +1549,7 @@ func GetTagModels(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": err.Error(),
+			"message": common.PublicErrorMessage(err),
 		})
 		return
 	}
@@ -1816,7 +1817,7 @@ func ManageMultiKeys(c *gin.Context) {
 					disabledTime = channel.ChannelInfo.MultiKeyDisabledTime[i]
 				}
 				if channel.ChannelInfo.MultiKeyDisabledReason != nil {
-					reason = channel.ChannelInfo.MultiKeyDisabledReason[i]
+					reason = common.PublicErrorText(channel.ChannelInfo.MultiKeyDisabledReason[i])
 				}
 			}
 
@@ -2238,7 +2239,7 @@ func OllamaPullModel(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("Failed to pull model: %s", err.Error()),
+			"message": fmt.Sprintf("Failed to pull model: %s", common.PublicErrorMessage(err)),
 		})
 		return
 	}
@@ -2306,7 +2307,7 @@ func OllamaPullModelStream(c *gin.Context) {
 
 	// 创建进度回调函数
 	progressCallback := func(progress ollama.OllamaPullResponse) {
-		data, _ := json.Marshal(progress)
+		data, _ := common.Marshal(progress)
 		fmt.Fprintf(c.Writer, "data: %s\n\n", string(data))
 		c.Writer.Flush()
 	}
@@ -2315,12 +2316,12 @@ func OllamaPullModelStream(c *gin.Context) {
 	err = ollama.PullOllamaModelStream(baseURL, key, req.ModelName, progressCallback)
 
 	if err != nil {
-		errorData, _ := json.Marshal(gin.H{
-			"error": err.Error(),
+		errorData, _ := common.Marshal(gin.H{
+			"error": common.PublicErrorMessage(err),
 		})
 		fmt.Fprintf(c.Writer, "data: %s\n\n", string(errorData))
 	} else {
-		successData, _ := json.Marshal(gin.H{
+		successData, _ := common.Marshal(gin.H{
 			"message": fmt.Sprintf("Model %s pulled successfully", req.ModelName),
 		})
 		fmt.Fprintf(c.Writer, "data: %s\n\n", string(successData))
@@ -2383,7 +2384,7 @@ func OllamaDeleteModel(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("Failed to delete model: %s", err.Error()),
+			"message": fmt.Sprintf("Failed to delete model: %s", common.PublicErrorMessage(err)),
 		})
 		return
 	}
@@ -2432,7 +2433,7 @@ func OllamaVersion(c *gin.Context) {
 	if err != nil {
 		c.JSON(http.StatusOK, gin.H{
 			"success": false,
-			"message": fmt.Sprintf("获取Ollama版本失败: %s", err.Error()),
+			"message": fmt.Sprintf("获取Ollama版本失败: %s", common.PublicErrorMessage(err)),
 		})
 		return
 	}

@@ -63,9 +63,12 @@ func (s *sanitizedLogWriter) Printf(format string, args ...interface{}) {
 	s.delegate.Printf(format, args...)
 }
 
-// 只收敛数据库服务端生成的驱动错误(消息可能内联数据值);网络/上下文等
-// 其它错误不含查询数据,原样保留以便排障。
+// 非调试模式下只保留驱动错误码，隐藏网络连接详情。
+// 其他错误仍保留原始类型，以便识别上下文取消等原因。
 func sanitizeDBError(err error) error {
+	if err == nil {
+		return nil
+	}
 	var mysqlErr *mysql.MySQLError
 	if errors.As(err, &mysqlErr) {
 		return fmt.Errorf("mysql error %d", mysqlErr.Number)
@@ -81,6 +84,9 @@ func sanitizeDBError(err error) error {
 	var sqliteErr *sqlitedriver.Error
 	if errors.As(err, &sqliteErr) {
 		return fmt.Errorf("sqlite error %d", sqliteErr.Code())
+	}
+	if msg := common.PublicErrorMessage(err); msg != err.Error() {
+		return errors.New(msg)
 	}
 	return err
 }

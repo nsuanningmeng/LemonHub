@@ -86,8 +86,8 @@ func tasksToDto(tasks []*model.Task, forAdmin bool) []*dto.TaskDto {
 		if forAdmin {
 			// Admin view keeps the actual upstream model for debugging.
 			result[i].Properties = task.Properties
-			result[i].Data = task.Data
-			result[i].FailReason = task.FailReason
+			result[i].Data = task.PublicData()
+			result[i].FailReason = task.PublicFailReason()
 		}
 	}
 	return result
