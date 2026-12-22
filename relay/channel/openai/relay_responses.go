@@ -324,7 +324,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				terminal.event = dto.ResponsesStreamResponse{Type: failure.Type}
 				terminal.data = string(wire)
 			}
-			if overrideText, ok := service.ErrorOverrideForChannelError(info.ChannelSetting, terminal.data); ok {
+			overrideText, override := service.ErrorOverrideForChannelError(info.ChannelSetting, terminal.data)
+			terminal.data = common.PublicErrorFieldsJSON(terminal.data)
+			if override {
 				logger.LogError(c, "responses stream error event (masked for user)")
 				terminal.data = maskResponsesErrorEvent(terminal.data, overrideText)
 			}
