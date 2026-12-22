@@ -224,11 +224,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 				return
 			}
 			newAPIError = service.NormalizeViolationFeeError(newAPIError)
+			if outcome.ResponseFailure == "" && service.ChargeViolationFeeIfNeeded(c, relayInfo, newAPIError) {
+				return
+			}
 			if relayInfo.Billing != nil {
 				relayInfo.Billing.Refund(c)
-			}
-			if outcome.ResponseFailure == "" {
-				service.ChargeViolationFeeIfNeeded(c, relayInfo, newAPIError)
 			}
 		}
 	}()

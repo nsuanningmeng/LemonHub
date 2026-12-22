@@ -2,6 +2,7 @@ package service
 
 import (
 	"fmt"
+	"math"
 	"strings"
 	"time"
 
@@ -91,14 +92,18 @@ func shouldChargeViolationFee(err *types.NewAPIError) bool {
 }
 
 func calcViolationFeeQuota(amount, groupRatio float64) (int, *common.QuotaClamp) {
-	if amount <= 0 {
-		return 0, nil
-	}
-	if groupRatio <= 0 {
-		return 0, nil
+	perUnit := common.QuotaPerUnit
+	for _, factor := range []float64{amount, groupRatio, perUnit} {
+		if math.IsNaN(factor) || math.IsInf(factor, 0) {
+			common.SysError("invalid non-finite violation fee factor")
+			return 0, nil
+		}
+		if factor <= 0 {
+			return 0, nil
+		}
 	}
 	quota, clamp := common.QuotaFromDecimalChecked(decimal.NewFromFloat(amount).
-		Mul(decimal.NewFromFloat(common.QuotaPerUnit)).
+		Mul(decimal.NewFromFloat(perUnit)).
 		Mul(decimal.NewFromFloat(groupRatio)))
 	if quota <= 0 {
 		return 0, clamp
@@ -106,15 +111,12 @@ func calcViolationFeeQuota(amount, groupRatio float64) (int, *common.QuotaClamp)
 	return quota, clamp
 }
 
-// ChargeViolationFeeIfNeeded charges an additional fee after the normal flow finishes (including refund).
-// It uses Grok fee settings as the fee policy.
+// ChargeViolationFeeIfNeeded settles the failed request at its fee. The caller
+// releases the hold through the normal refund path if no fee was committed.
 func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, apiErr *types.NewAPIError) bool {
 	if ctx == nil || relayInfo == nil || apiErr == nil {
 		return false
 	}
-	//if relayInfo.IsPlayground {
-	//	return false
-	//}
 	if !shouldChargeViolationFee(apiErr) {
 		return false
 	}
@@ -125,17 +127,43 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 	}
 
 	groupRatio := relayInfo.PriceData.GroupRatioInfo.GroupRatio
-	feeQuota, feeClamp := calcViolationFeeQuota(settings.ViolationDeductionAmount, groupRatio)
-	if feeQuota <= 0 {
+	amount := settings.ViolationDeductionAmount
+	feeQuota, feeClamp := calcViolationFeeQuota(amount, groupRatio)
+	if feeQuota <= 0 || !beginResponseSettlement(ctx, relayInfo) {
 		return false
 	}
 
-	// A failed request may still be refunding its hold asynchronously.
-	// Do not send a low-balance notice based on that temporary debit.
-	notify := relayInfo.Billing == nil || relayInfo.Billing.GetPreConsumedQuota() == 0
-	if err := PostConsumeQuota(relayInfo, feeQuota, 0, notify); err != nil {
+	// A zero-priced model may have skipped funding selection. Apply the user's
+	// billing preference to the fee before any wallet debit.
+	if relayInfo.Billing == nil && relayInfo.BillingSource == "" {
+		session, apiErr := NewBillingSession(ctx, relayInfo, feeQuota)
+		if apiErr != nil {
+			logger.LogError(ctx, "failed to reserve violation fee: "+apiErr.Error())
+			return false
+		}
+		relayInfo.Billing = session
+	}
+
+	// Refunding first can leave the subscription full or its token cache
+	// fenced while a separate fee races the refund. Reuse the original hold.
+	var err error
+	switch billing := relayInfo.Billing.(type) {
+	case *BillingSession:
+		err = billing.settle(feeQuota, true)
+	case nil:
+		err = PostConsumeQuota(relayInfo, feeQuota, 0, false)
+	default:
+		logger.LogError(ctx, "unsupported billing session for violation fee")
+		return false
+	}
+	if err != nil {
 		logger.LogError(ctx, fmt.Sprintf("failed to charge violation fee: %s", err.Error()))
 		return false
+	}
+	if relayInfo.BillingSource == BillingSourceSubscription {
+		checkAndSendSubscriptionQuotaNotify(relayInfo)
+	} else {
+		checkAndSendQuotaNotify(relayInfo)
 	}
 
 	model.UpdateUserUsedQuotaAndRequestCount(relayInfo.UserId, feeQuota)
@@ -149,13 +177,14 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		"violation_fee":        true,
 		"violation_fee_code":   string(types.ErrorCodeViolationFeeGrokCSAM),
 		"fee_quota":            feeQuota,
-		"base_amount":          settings.ViolationDeductionAmount,
+		"base_amount":          amount,
 		"group_ratio":          groupRatio,
 		"status_code":          apiErr.StatusCode,
 		"upstream_error_type":  oai.Type,
 		"upstream_error_code":  fmt.Sprintf("%v", oai.Code),
 		"violation_fee_marker": CSAMViolationMarker,
 	}
+	appendBillingInfo(relayInfo, other)
 	if feeClamp != nil {
 		attachQuotaSaturationToOther(other, feeClamp)
 		logger.LogWarn(ctx, fmt.Sprintf("quota saturation on violation fee: op=%s kind=%s original=%g clamped=%d user=%d",

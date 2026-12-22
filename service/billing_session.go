@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -84,12 +83,19 @@ func subscriptionQuotaDiagnostic(language string, cause error) error {
 // Settle 根据实际消耗额度进行结算。
 // 钱包及订阅均与令牌在同一事务内调整。退款与结算共用一次终态。
 func (s *BillingSession) Settle(actualQuota int) error {
+	return s.settle(actualQuota, false)
+}
+
+func (s *BillingSession) settle(actualQuota int, violationFee bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.refunded {
 		return errors.New("billing session has already been refunded")
 	}
 	if s.settled {
+		if violationFee {
+			return errors.New("cannot charge a violation fee after settlement")
+		}
 		if actualQuota == s.settledQuota {
 			return nil
 		}
@@ -105,7 +111,12 @@ func (s *BillingSession) Settle(actualQuota int) error {
 		return fmt.Errorf("actual quota out of range: %d", actualQuota)
 	}
 	if _, ok := s.funding.(*SubscriptionFunding); ok {
-		receipt, err := model.SettleSubscriptionBilling(s.subscriptionBillingParams(actualQuota))
+		params := s.subscriptionBillingParams(actualQuota)
+		if violationFee {
+			// A fee on a failed subscription request cannot spill into the wallet.
+			params.AllowWalletOverflow = false
+		}
+		receipt, err := model.SettleSubscriptionBilling(params)
 		if err != nil {
 			if errors.Is(err, model.ErrSubscriptionBillingUncertain) {
 				s.fundingUncertain = true
@@ -417,7 +428,7 @@ func (s *BillingSession) reserve(targetQuota int, requireAvailableQuota bool) er
 // ---------------------------------------------------------------------------
 
 // preConsume 执行预扣费：信任检查 -> 令牌预扣 -> 资金来源预扣。
-// 任一步骤失败时原子回滚已完成的步骤。
+// 资金预扣失败时退还令牌预扣，退款无法确认时禁止切换资金来源。
 func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIError {
 	if s.language == "" {
 		s.language = i18n.GetLangFromContext(c)
@@ -446,12 +457,12 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 		// 预扣费失败，回滚令牌额度
 		if s.tokenConsumed > 0 && !s.relayInfo.IsPlayground {
 			if rollbackErr := model.IncreaseTokenQuota(s.relayInfo.TokenId, s.relayInfo.TokenKey, s.tokenConsumed); rollbackErr != nil {
-				common.SysLog(fmt.Sprintf("error rolling back token quota (userId=%d, tokenId=%d, amount=%d, fundingErr=%s): %s",
-					s.relayInfo.UserId, s.relayInfo.TokenId, s.tokenConsumed, err.Error(), rollbackErr.Error()))
+				common.SysError(fmt.Sprintf("reconcile token reservation (request=%s, userId=%d, tokenId=%d, amount=%d, fundingErr=%s): %s",
+					s.relayInfo.RequestId, s.relayInfo.UserId, s.relayInfo.TokenId, s.tokenConsumed, err.Error(), rollbackErr.Error()))
+				return types.NewError(fmt.Errorf("token reservation rollback failed: %w", rollbackErr), types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())
 			}
 			s.tokenConsumed = 0
 		}
-		// TODO: model 层应定义哨兵错误（如 ErrNoActiveSubscription），用 errors.Is 替代字符串匹配
 		if errors.Is(err, ErrInsufficientWalletQuota) {
 			userQuota, quotaErr := model.GetUserQuota(s.relayInfo.UserId, false)
 			if quotaErr != nil {
@@ -462,8 +473,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 				types.ErrorCodeInsufficientUserQuota, http.StatusForbidden,
 				types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
-		errMsg := err.Error()
-		if strings.Contains(errMsg, "no active subscription") || strings.Contains(errMsg, "subscription quota insufficient") {
+		if errors.Is(err, model.ErrNoActiveSubscription) || errors.Is(err, model.ErrSubscriptionQuotaInsufficient) {
 			return types.NewErrorWithStatusCode(subscriptionQuotaDiagnostic(s.language, err), types.ErrorCodeInsufficientUserQuota, http.StatusForbidden, types.ErrOptionWithSkipRetry(), types.ErrOptionWithNoRecordErrorLog())
 		}
 		return types.NewError(err, types.ErrorCodeUpdateDataError, types.ErrOptionWithSkipRetry())

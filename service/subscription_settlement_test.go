@@ -309,3 +309,42 @@ func TestSubscriptionSessionReserveDatabaseErrorsRemainServerErrors(t *testing.T
 		})
 	}
 }
+
+func TestSubscriptionReservationFailureCannotSwitchToWallet(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		tokenCharged int
+	}{
+		{"subscription lock failed", 0},
+		{"token rollback not confirmed", 15},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newSubscriptionSessionFixture(t, "subscription_first", 60, false)
+			if tc.tokenCharged == 0 {
+				const callback = "test:subscription-lock-failure"
+				require.NoError(t, model.DB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+					if _, ok := tx.Statement.Dest.(*[]model.UserSubscription); ok {
+						tx.AddError(errors.New("subscription lookup failed"))
+					}
+				}))
+				t.Cleanup(func() { model.DB.Callback().Query().Remove(callback) })
+			} else {
+				require.NoError(t, model.DB.Exec(`CREATE TRIGGER reject_token_rollback BEFORE UPDATE ON tokens
+					WHEN NEW.remain_quota > OLD.remain_quota BEGIN SELECT RAISE(ABORT, 'rollback failed'); END;`).Error)
+				t.Cleanup(func() { require.NoError(t, model.DB.Exec("DROP TRIGGER reject_token_rollback").Error) })
+			}
+			info := &relaycommon.RelayInfo{
+				RequestId: common.GetUUID(), UserId: f.user.Id, UserSetting: f.info.UserSetting,
+				TokenId: f.token.Id, TokenKey: f.token.Key, OriginModelName: "test-model",
+			}
+			session, apiErr := NewBillingSession(f.ctx, info, 15)
+			assert.Nil(t, session)
+			require.NotNil(t, apiErr)
+			assert.Equal(t, types.ErrorCodeUpdateDataError, apiErr.GetErrorCode())
+			assert.True(t, types.IsSkipRetryError(apiErr))
+			// An unconfirmed refund requires reconciliation. A second reservation
+			// against the wallet would charge this same token a second time.
+			assertSubscriptionSessionBalances(t, f, 60, 1000, 940-tc.tokenCharged, 60+tc.tokenCharged)
+		})
+	}
+}
