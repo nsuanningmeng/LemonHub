@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -226,8 +227,19 @@ func main() {
 		IdleTimeout:       120 * time.Second,
 	}
 
+	// Bind first so a port conflict cannot consume the only local snapshot.
+	listener, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		common.FatalLog("failed to start HTTP server: " + err.Error())
+		return
+	}
+	affinityCacheDir := os.Getenv("CHANNEL_AFFINITY_CACHE_DIR")
+	if err := service.RestoreChannelAffinityCache(affinityCacheDir); err != nil {
+		common.SysError("failed to restore local channel affinity cache: " + err.Error())
+	}
+
 	go func() {
-		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		if err := srv.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.FatalLog("failed to start HTTP server: " + err.Error())
 		}
 	}()
@@ -255,6 +267,9 @@ func main() {
 	}
 	if err := riskgate.Shutdown(ctx); err != nil {
 		common.SysError("content review writes did not drain")
+	}
+	if err := service.SaveChannelAffinityCache(affinityCacheDir); err != nil {
+		common.SysError("failed to save local channel affinity cache: " + err.Error())
 	}
 	common.SysLog("server exited")
 }

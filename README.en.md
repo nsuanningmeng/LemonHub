@@ -136,6 +136,8 @@ LemonHub's referral system includes:
 
 ### Docker Compose (recommended)
 
+For an existing deployment, [check the current Redis volume and persistence settings](./README.md#keeping-gpt-channel-affinity-across-restarts) before recreating Redis.
+
 ```bash
 git clone https://github.com/nsuanningmeng/LemonHub.git
 cd LemonHub
@@ -155,14 +157,14 @@ docker compose up -d
 docker pull ghcr.io/nsuanningmeng/lemonhub:latest
 
 # SQLite (default — mount /data to persist)
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e TZ=Asia/Shanghai \
   -v ./data:/data \
   ghcr.io/nsuanningmeng/lemonhub:latest
 
 # Remote MySQL (replace the host and credentials; the host must be reachable from the container)
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e SQL_DSN="user:password@tcp(db.example.internal:3306)/lemonhub" \
   -e TZ=Asia/Shanghai \

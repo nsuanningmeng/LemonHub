@@ -138,6 +138,8 @@ LemonHub's referral system includes:
 
 ### Docker Compose (recommended)
 
+For an existing deployment, [check the current Redis volume and persistence settings](#keeping-gpt-channel-affinity-across-restarts) before recreating Redis.
+
 ```bash
 git clone https://github.com/nsuanningmeng/LemonHub.git
 cd LemonHub
@@ -157,14 +159,14 @@ docker compose up -d
 docker pull ghcr.io/nsuanningmeng/lemonhub:latest
 
 # SQLite (default — mount /data to persist)
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e TZ=Asia/Shanghai \
   -v ./data:/data \
   ghcr.io/nsuanningmeng/lemonhub:latest
 
 # Remote MySQL (replace the host and credentials; the host must be reachable from the container)
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e SQL_DSN="user:password@tcp(db.example.internal:3306)/lemonhub" \
   -e TZ=Asia/Shanghai \
@@ -262,6 +264,15 @@ For delegated site operations and survey rewards, see the [MCP setup guide (中�
 
 - Retry: `Settings → Operation Settings → Route Reliability` (failure retry count + auto-retry status-code ranges).
 - Cache: `REDIS_CONN_STRING` (recommended) or `MEMORY_CACHE_ENABLED`.
+
+#### Keeping GPT channel affinity across restarts
+
+For GPT requests to `/v1/responses`, the default `codex cli trace` rule uses the group and `prompt_cache_key` to reuse the last successful channel. Each success renews the default one-hour lifetime. Downtime counts toward expiry, and the gateway still checks channel eligibility. The upstream provider controls prompt caching. Changes to the prompt prefix or upstream account, including key rotation, and upstream expiry can still cause misses.
+
+- **With Redis**, keep the same Redis instance and logical database. Use `docker compose restart new-api` to restart the app alone. The supplied Compose files use a named Redis volume and AOF with one-second syncing. Keep the volume and avoid `docker compose down -v`.
+- **On one node without Redis**, the Docker image saves bindings to `/data/channel-affinity-v1.json` on graceful shutdown and consumes the file at startup. Mount persistent storage at `/data` and allow enough time for shutdown (e.g. `docker stop -t 130 lemonhub` with the defaults). Crashes and forced stops skip the snapshot. Outside Docker, set `CHANNEL_AFFINITY_CACHE_DIR` to an existing, writable, persistent directory exclusive to this instance. The snapshot stores a digest of the affinity value and excludes request bodies and hit statistics.
+
+**Before upgrading an existing Compose deployment**, check the current Redis `/data` mount. A new named volume starts empty. For app-only upgrades, use `docker compose up -d --no-deps new-api` to keep Redis running. To migrate Redis, verify a backup first. For RDB-only installations, follow the [Redis persistence guide](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) to enable AOF on the running instance and verify that the rewrite succeeded. Then stop writes and reuse or migrate the complete data directory. Starting directly in AOF mode with only `dump.rdb` can lose data.
 
 ## Built on new-api
 

@@ -37,5 +37,6 @@ RUN apt-get update \
 COPY --from=builder2 /build/new-api /
 COPY LICENSE NOTICE THIRD-PARTY-LICENSES.md /licenses/
 EXPOSE 3000
+ENV CHANNEL_AFFINITY_CACHE_DIR=/data
 WORKDIR /data
 ENTRYPOINT ["/new-api"]

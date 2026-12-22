@@ -136,6 +136,8 @@ LemonHub 的邀请返佣系统包括：
 
 ### Docker Compose（推荐）
 
+已有部署请先[确认原 Redis 数据卷和持久化设置](#重启后复用-gpt-渠道)，再决定是否重建 Redis。
+
 ```bash
 git clone https://github.com/nsuanningmeng/LemonHub.git
 cd LemonHub
@@ -155,14 +157,14 @@ docker compose up -d
 docker pull ghcr.io/nsuanningmeng/lemonhub:latest
 
 # SQLite（默认 —— 需挂载 /data 以持久化）
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e TZ=Asia/Shanghai \
   -v ./data:/data \
   ghcr.io/nsuanningmeng/lemonhub:latest
 
 # 远程 MySQL（请替换主机名与凭据；容器必须能访问该主机）
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e SQL_DSN="user:password@tcp(db.example.internal:3306)/lemonhub" \
   -e TZ=Asia/Shanghai \
@@ -260,6 +262,15 @@ LemonHub 保留 new-api 的网关能力，包括：
 
 - 重试：`设置 → 运营设置 → 路由可靠性`（失败重试次数 + 自动重试状态码区间）。
 - 缓存：`REDIS_CONN_STRING`（推荐）或 `MEMORY_CACHE_ENABLED`。
+
+#### 重启后复用 GPT 渠道
+
+默认的 `codex cli trace` 规则用请求分组和 `prompt_cache_key` 绑定 GPT `/v1/responses` 请求最后成功的渠道。每次成功后有效期默认续至一小时，停机时间也计入。重启后仍会检查渠道是否可用。GPT 提示词缓存由上游管理，前缀变化、切换上游账号（包括多密钥轮换）或上游缓存过期都可能导致未命中。
+
+- **使用 Redis** 时，保持同一 Redis 实例和逻辑库。只重启应用可用 `docker compose restart new-api`。随附的 Compose 为 Redis 使用独立命名卷和每秒同步的 AOF。请保留数据卷，避免执行 `docker compose down -v`。
+- **单实例未使用 Redis** 时，Docker 镜像在正常停机后将渠道绑定保存到 `/data/channel-affinity-v1.json`，下次启动读取后删除快照。请持久挂载 `/data`，给容器留足停机时间（默认配置可用 `docker stop -t 130 lemonhub`）。强制终止或崩溃时无法生成快照。源码部署可将 `CHANNEL_AFFINITY_CACHE_DIR` 设为该实例独占的可写持久化目录。快照使用亲和键摘要，不保存请求正文和缓存命中统计。
+
+**已有 Compose 部署升级前**，请确认 Redis 原有的 `/data` 挂载。新命名卷不会自动继承旧匿名卷的数据。仅更新应用时可用 `docker compose up -d --no-deps new-api` 保持原 Redis 运行。需要迁移 Redis 时，先备份并验证可恢复性。若原实例仅使用 RDB，按 [Redis 持久化指南](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) 在运行中的原实例启用 AOF 并确认重写成功，再停止写入并复用或完整迁移原数据目录。仅复制 `dump.rdb` 后直接以 AOF 模式启动可能丢失数据。
 
 ## 基于 new-api
 

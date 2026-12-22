@@ -78,7 +78,10 @@ services:
     image: redis:latest
     container_name: redis
     restart: always
-    command: ["redis-server", "--requirepass", "123456"]  # ⚠️ IMPORTANT: Change this password in production!
+    # Existing deployments: migrate the current Redis data and enable AOF before switching volumes.
+    command: ["redis-server", "--requirepass", "123456", "--appendonly", "yes", "--appendfsync", "everysec"]  # ⚠️ IMPORTANT: Change this password in production!
+    volumes:
+      - redis_data:/data
     networks:
       - new-api-network
 
@@ -129,6 +132,7 @@ services:
 #      - "9000:9000"  # Native interface used by the LOG_SQL_DSN example above
 
 volumes:
+  redis_data:
   pg_data:
 #  mysql_data:
 #  clickhouse_data:
