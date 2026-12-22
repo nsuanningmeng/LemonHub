@@ -130,7 +130,10 @@ func ChargeViolationFeeIfNeeded(ctx *gin.Context, relayInfo *relaycommon.RelayIn
 		return false
 	}
 
-	if err := PostConsumeQuota(relayInfo, feeQuota, 0, true); err != nil {
+	// A failed request may still be refunding its hold asynchronously.
+	// Do not send a low-balance notice based on that temporary debit.
+	notify := relayInfo.Billing == nil || relayInfo.Billing.GetPreConsumedQuota() == 0
+	if err := PostConsumeQuota(relayInfo, feeQuota, 0, notify); err != nil {
 		logger.LogError(ctx, fmt.Sprintf("failed to charge violation fee: %s", err.Error()))
 		return false
 	}

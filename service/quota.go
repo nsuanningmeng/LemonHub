@@ -403,104 +403,87 @@ func PreConsumeTokenQuota(relayInfo *relaycommon.RelayInfo, quota int) error {
 	return nil
 }
 
-type postConsumeQuotaResult struct {
-	FundingApplied bool
-	TokenApplied   bool
-}
-
-func PostConsumeQuota(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) error {
-	_, err := postConsumeQuotaWithResult(relayInfo, quota, preConsumedQuota, sendEmail)
-	return err
-}
-
-func postConsumeQuotaWithResult(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int, sendEmail bool) (result postConsumeQuotaResult, err error) {
-
-	// 1) Consume from wallet quota OR subscription item
-	if relayInfo != nil && relayInfo.BillingSource == BillingSourceSubscription {
-		if relayInfo.SubscriptionId == 0 {
-			return result, errors.New("subscription id is missing")
-		}
-		delta := int64(quota)
-		if delta != 0 {
-			if err := model.PostConsumeUserSubscriptionDelta(relayInfo.SubscriptionId, delta); err != nil {
-				return result, err
-			}
-			relayInfo.SubscriptionPostDelta += delta
-		}
-	} else {
-		// Wallet
-		if quota > 0 {
-			err = model.DecreaseUserQuota(relayInfo.UserId, quota, false)
+// PostConsumeQuota applies direct adjustments outside the regular receipt
+// settlement path, including realtime increments and violation fees.
+func PostConsumeQuota(info *relaycommon.RelayInfo, quota, preConsumedQuota int, sendEmail bool) error {
+	if info == nil || quota < -common.MaxQuota || quota > common.MaxQuota || preConsumedQuota < 0 || preConsumedQuota > common.MaxQuota {
+		return errors.New("invalid direct quota adjustment")
+	}
+	if quota < -preConsumedQuota {
+		return errors.New("refund exceeds pre-consumed quota")
+	}
+	subscription := info.BillingSource == BillingSourceSubscription
+	if subscription && quota < 0 {
+		return errors.New("subscription refunds require a settlement receipt")
+	}
+	var err error
+	switch {
+	case subscription && info.IsPlayground:
+		err = model.PostConsumeUserSubscriptionDelta(info.SubscriptionId, int64(quota))
+	case subscription:
+		err = model.SettleDirectSubscriptionCharge(info.RequestId, info.UserId, info.TokenId, info.TokenKey, info.SubscriptionId, quota)
+	case info.IsPlayground:
+		err = model.DeltaUpdateUserQuota(info.UserId, -quota)
+	default:
+		err = model.SettleWalletAndToken(info.RequestId, info.UserId, info.TokenId, info.TokenKey, quota)
+	}
+	if err != nil {
+		return err
+	}
+	if subscription {
+		info.SubscriptionPostDelta += int64(quota)
+	}
+	if sendEmail && quota+preConsumedQuota > 0 {
+		if subscription {
+			checkAndSendSubscriptionQuotaNotify(info)
 		} else {
-			err = model.IncreaseUserQuota(relayInfo.UserId, -quota, false)
-		}
-		if err != nil {
-			return result, err
+			checkAndSendQuotaNotify(info)
 		}
 	}
-	result.FundingApplied = true
-
-	if !relayInfo.IsPlayground {
-		if quota > 0 {
-			err = model.DecreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, quota)
-		} else {
-			err = model.IncreaseTokenQuota(relayInfo.TokenId, relayInfo.TokenKey, -quota)
-		}
-		if err != nil {
-			return result, err
-		}
-		result.TokenApplied = true
-	}
-
-	if sendEmail {
-		if (quota + preConsumedQuota) != 0 {
-			checkAndSendQuotaNotify(relayInfo, quota, preConsumedQuota)
-		}
-	}
-
-	return result, nil
+	return nil
 }
 
-func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo, quota int, preConsumedQuota int) {
+func checkAndSendQuotaNotify(relayInfo *relaycommon.RelayInfo) {
+	userID, email, userSetting := relayInfo.UserId, relayInfo.UserEmail, relayInfo.UserSetting
+	if !common.QuotaRemindEnabled || (userSetting.QuotaWarningEnabled != nil && !*userSetting.QuotaWarningEnabled) {
+		return
+	}
 	gopool.Go(func() {
-		userSetting := relayInfo.UserSetting
-		// UserQuota is the balance before this request; quota plus
-		// preConsumedQuota is what the request finally cost.
-		balanceAfter := relayInfo.UserQuota - (quota + preConsumedQuota)
-		if !quotaReminderDue(userSetting, int64(balanceAfter)) {
+		// Concurrent debits, refunds and top-ups invalidate the request snapshot.
+		// All wallet deltas here are durable before return, even in batch mode.
+		balanceAfter, err := model.GetUserQuota(userID, true)
+		if err != nil || !quotaReminderDue(userSetting, int64(balanceAfter)) {
 			return
 		}
 		lang := userSetting.Language
 		prompt := i18n.Translate(lang, i18n.MsgNotifyQuotaLowTitle)
 		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, logger.FormatQuota(balanceAfter))
-		err := NotifyUser(relayInfo.UserId, relayInfo.UserEmail, relayInfo.UserSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values))
+		err = NotifyUser(userID, email, userSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values))
 		if err != nil {
-			common.SysError(fmt.Sprintf("failed to send quota notify to user %d: %s", relayInfo.UserId, err.Error()))
+			common.SysError(fmt.Sprintf("failed to send quota notify to user %d: %s", userID, err.Error()))
 		}
 	})
 }
 
 func checkAndSendSubscriptionQuotaNotify(relayInfo *relaycommon.RelayInfo) {
+	if relayInfo == nil || relayInfo.SubscriptionId == 0 || relayInfo.SubscriptionAmountTotal <= 0 {
+		return
+	}
+	userID, email, userSetting := relayInfo.UserId, relayInfo.UserEmail, relayInfo.UserSetting
+	usedAfter := relayInfo.SubscriptionAmountUsedAfterPreConsume + relayInfo.SubscriptionPostDelta
+	if relayInfo.SubscriptionSettlementApplied {
+		usedAfter = relayInfo.SubscriptionAmountUsedAfterSettlement
+	}
+	remaining := relayInfo.SubscriptionAmountTotal - usedAfter
+	if !quotaReminderDue(userSetting, remaining) {
+		return
+	}
 	gopool.Go(func() {
-		if relayInfo == nil {
-			return
-		}
-		if relayInfo.SubscriptionId == 0 || relayInfo.SubscriptionAmountTotal <= 0 {
-			return
-		}
-
-		userSetting := relayInfo.UserSetting
-		usedAfter := relayInfo.SubscriptionAmountUsedAfterPreConsume + relayInfo.SubscriptionPostDelta
-		remaining := relayInfo.SubscriptionAmountTotal - usedAfter
-		if !quotaReminderDue(userSetting, remaining) {
-			return
-		}
-
 		lang := userSetting.Language
 		prompt := i18n.Translate(lang, i18n.MsgNotifySubscriptionQuotaLowTitle)
 		content, values := quotaNotifyContent(lang, userSetting.NotifyType, prompt, logger.FormatQuota(int(remaining)))
-		if err := NotifyUser(relayInfo.UserId, relayInfo.UserEmail, relayInfo.UserSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values)); err != nil {
-			common.SysError(fmt.Sprintf("failed to send subscription quota notify to user %d: %s", relayInfo.UserId, err.Error()))
+		if err := NotifyUser(userID, email, userSetting, dto.NewNotify(dto.NotifyTypeQuotaExceed, prompt, content, values)); err != nil {
+			common.SysError(fmt.Sprintf("failed to send subscription quota notify to user %d: %s", userID, err.Error()))
 		}
 	})
 }

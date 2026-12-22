@@ -2499,21 +2499,16 @@ func RefundSubscriptionPreConsume(requestId string) error {
 			Where("request_id = ?", requestId).First(&record).Error; err != nil {
 			return err
 		}
-		if record.Status == "refunded" {
-			return nil
-		}
-		if record.PreConsumed <= 0 {
-			record.Status = "refunded"
-			return tx.Save(&record).Error
-		}
-		if record.Status == "settled" {
+		if record.Status == "refunded" || record.Status == "settled" {
 			return nil
 		}
 		if record.TokenBound {
 			return errors.New("subscription billing receipt requires atomic token refund")
 		}
-		if err := postConsumeUserSubscriptionDeltaTx(tx, record.UserSubscriptionId, -record.PreConsumed); err != nil {
-			return err
+		if record.PreConsumed > 0 {
+			if err := postConsumeUserSubscriptionDeltaTx(tx, record.UserSubscriptionId, record.UserId, -record.PreConsumed); err != nil {
+				return err
+			}
 		}
 		record.Status = "refunded"
 		return tx.Save(&record).Error
@@ -2612,16 +2607,22 @@ func PostConsumeUserSubscriptionDelta(userSubscriptionId int, delta int64) error
 		return nil
 	}
 	return DB.Transaction(func(tx *gorm.DB) error {
-		return postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, delta)
+		return postConsumeUserSubscriptionDeltaTx(tx, userSubscriptionId, 0, delta)
 	})
 }
 
-func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId int, delta int64) error {
+func postConsumeUserSubscriptionDeltaTx(tx *gorm.DB, userSubscriptionId, ownerID int, delta int64) error {
 	var sub UserSubscription
 	if err := lockForUpdate(tx).
 		Where("id = ?", userSubscriptionId).
 		First(&sub).Error; err != nil {
 		return err
+	}
+	if ownerID > 0 && ownerID != sub.UserId {
+		return ErrSubscriptionBillingConflict
+	}
+	if sub.AmountUsed < 0 || (delta > 0 && sub.AmountUsed > math.MaxInt64-delta) {
+		return errors.New("subscription usage out of range")
 	}
 	newUsed := sub.AmountUsed + delta
 	if newUsed < 0 {

@@ -16,6 +16,19 @@ var ErrWalletSettlementUncertain = errors.New("wallet settlement requires reconc
 // Redis debits precede SQL and credits follow a confirmed commit, and a lost
 // acknowledgement leaves a fence for reconciliation instead of a second credit.
 func SettleWalletAndToken(requestID string, userID, tokenID int, tokenKey string, charge int) error {
+	return settleDirectCharge(requestID, userID, tokenID, tokenKey, 0, charge)
+}
+
+// SettleDirectSubscriptionCharge pairs an extra fee or realtime debit with
+// its token. Normal request settlement must use the pre-consumption receipt.
+func SettleDirectSubscriptionCharge(requestID string, userID, tokenID int, tokenKey string, subscriptionID, charge int) error {
+	if subscriptionID <= 0 || charge < 0 {
+		return errors.New("invalid direct subscription charge")
+	}
+	return settleDirectCharge(requestID, userID, tokenID, tokenKey, subscriptionID, charge)
+}
+
+func settleDirectCharge(requestID string, userID, tokenID int, tokenKey string, subscriptionID, charge int) error {
 	if userID <= 0 || tokenID <= 0 || tokenKey == "" || charge < -common.MaxQuota || charge > common.MaxQuota {
 		return errors.New("invalid wallet settlement")
 	}
@@ -29,7 +42,7 @@ func SettleWalletAndToken(requestID string, userID, tokenID int, tokenKey string
 	confirmed, committed := true, false
 	defer func() {
 		if !confirmed {
-			common.SysError(fmt.Sprintf("wallet settlement uncertain: request=%s user=%d token=%d charge=%d", requestID, userID, tokenID, charge))
+			common.SysError(fmt.Sprintf("direct settlement uncertain: request=%s user=%d token=%d subscription=%d charge=%d", requestID, userID, tokenID, subscriptionID, charge))
 			return
 		}
 		for _, mutation := range mutations {
@@ -42,9 +55,13 @@ func SettleWalletAndToken(requestID string, userID, tokenID int, tokenKey string
 		}
 		// Acquire Redis owners in the same order as task and subscription
 		// settlements so neither can hold one owner while waiting on the other.
-		targets := [...]taskBillingCacheMutation{
+		targets := []taskBillingCacheMutation{
 			{kind: taskBillingCacheUser, userId: userID, delta: -int64(charge)},
 			{kind: taskBillingCacheToken, tokenId: tokenID, tokenKey: tokenKey, delta: -int64(charge), tokenUsedDelta: int64(charge)},
+		}
+		if subscriptionID > 0 {
+			// Subscription usage lives only in SQL. Do not debit the wallet cache.
+			targets = targets[1:]
 		}
 		prepared := subscriptionBillingPreparedCaches{}
 		for _, target := range targets {
@@ -90,7 +107,7 @@ func SettleWalletAndToken(requestID string, userID, tokenID int, tokenKey string
 			tx.Rollback()
 		}
 	}()
-	if err := applyWalletSettlement(tx, userID, tokenID, tokenKey, charge, tokenDeleted); err != nil {
+	if err := applyDirectCharge(tx, userID, tokenID, tokenKey, subscriptionID, charge, tokenDeleted); err != nil {
 		if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
 			return errors.Join(ErrWalletSettlementUncertain, err, rollbackErr)
 		}
@@ -104,7 +121,7 @@ func SettleWalletAndToken(requestID string, userID, tokenID int, tokenKey string
 	return nil
 }
 
-func applyWalletSettlement(tx *gorm.DB, userID, tokenID int, tokenKey string, charge int, requireDeleted bool) error {
+func applyDirectCharge(tx *gorm.DB, userID, tokenID int, tokenKey string, subscriptionID, charge int, requireDeleted bool) error {
 	// Take the token before the wallet, matching the other billing transactions.
 	// A revoked token still owns its pre-consume. Update only its counters,
 	// never its deletion marker, status, owner or credentials.
@@ -113,6 +130,12 @@ func applyWalletSettlement(tx *gorm.DB, userID, tokenID int, tokenKey string, ch
 	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
 		if err := tx.Unscoped().Model(&Token{}).Where("id = ? AND user_id = ?", tokenID, userID).
 			UpdateColumn("status", gorm.Expr("status")).Error; err != nil {
+			return err
+		}
+	}
+	// Use the same subscription -> token lock order as receipt settlement.
+	if subscriptionID > 0 {
+		if err := postConsumeUserSubscriptionDeltaTx(tx, subscriptionID, userID, int64(charge)); err != nil {
 			return err
 		}
 	}
@@ -134,6 +157,10 @@ func applyWalletSettlement(tx *gorm.DB, userID, tokenID int, tokenKey string, ch
 	}
 	if update.RowsAffected != 1 {
 		return gorm.ErrRecordNotFound
+	}
+	if subscriptionID > 0 {
+		var owner User
+		return tx.Select("id").Where("id = ? AND site_id = ?", userID, token.SiteId).First(&owner).Error
 	}
 	wallet := tx.Model(&User{}).Where("id = ? AND site_id = ?", userID, token.SiteId)
 	if charge < 0 {
