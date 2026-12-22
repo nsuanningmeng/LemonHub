@@ -140,7 +140,8 @@ function sanitizeHtmlContent(
         'script',
       ],
       FORBID_ATTR: ['srcdoc'],
-    }) as HTMLHtmlElement
+    })
+    if (!documentRoot) return ''
 
     documentRoot.querySelectorAll('a[href], area[href]').forEach((link) => {
       const href = link.getAttribute('href')?.trim() ?? ''
@@ -174,6 +175,7 @@ function sanitizeHtmlContent(
       ADD_ATTR: ['target'],
       FORBID_TAGS: ['iframe', 'style'],
     })
+    if (!fragment) return ''
     fragment.querySelectorAll('[target]').forEach((link) => {
       if (!link.matches('a[target="_blank" i], area[target="_blank" i]')) {
         link.removeAttribute('target')
