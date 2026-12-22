@@ -4,7 +4,6 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
 
 	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -26,7 +25,8 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 	if err != nil {
 		return nil, types.NewError(err, types.ErrorCodeBadResponse)
 	}
-	claudeInfo := &ClaudeResponseInfo{ResponseId: helper.GetResponseID(c), Created: common.GetTimestamp(), Model: info.UpstreamModelName, ResponseText: strings.Builder{}, Usage: &dto.Usage{}}
+	output := NewStream(c, info)
+	claudeInfo, quality := output.parsed, &output.quality
 	var streamErr *types.NewAPIError
 	sawStart, sawStop := false, false
 	sendEvents := func(results []relayconvert.ResponseResult) bool {
@@ -81,7 +81,6 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			c.Set("relay_stream_error_emitted", true)
 		}
 	}
-	var quality claudeAnswerQuality
 	compatErr := scanClaudeStream(c, resp, info, claudeInfo, func(data string, sr *helper.StreamResult) {
 		if streamErr != nil {
 			sr.Stop(streamErr)
@@ -103,38 +102,21 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			sr.Stop(streamErr)
 			return
 		}
-		quality.observeStream(info, claudeInfo, &event, data)
-		if quality.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
+		if invalid := validateClaudeStreamEvent(&event); invalid != nil {
+			streamErr = invalid
+			sr.Stop(streamErr)
+			return
+		}
+		next := *quality
+		next.observeStream(info, claudeInfo, &event, data)
+		if next.tool && !info.IsChannelTest && toolcompat.NoDeclaredTools(info.Request) {
 			streamErr = info.MarkResponseFailure("invalid_tool", nil)
 			sr.Stop(streamErr)
 			return
 		}
 		if event.Type == "message_stop" {
-			if reason := quality.failure(); reason != "" {
+			if reason := next.failure(); reason != "" {
 				streamErr = info.MarkResponseFailure(reason, nil)
-				sr.Stop(streamErr)
-				return
-			}
-		}
-		if event.Type == "message_start" && event.Message == nil {
-			streamErr = types.NewOpenAIError(errors.New("invalid Claude message_start event"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
-			sr.Stop(streamErr)
-			return
-		}
-		if event.Type == "content_block_delta" {
-			invalid := event.Delta == nil
-			if event.Delta != nil {
-				switch event.Delta.Type {
-				case "input_json_delta":
-					invalid = event.Delta.PartialJson == nil
-				case "text_delta":
-					invalid = event.Delta.Text == nil
-				case "thinking_delta":
-					invalid = event.Delta.Thinking == nil
-				}
-			}
-			if invalid {
-				streamErr = types.NewOpenAIError(errors.New("invalid Claude content block delta"), types.ErrorCodeBadResponseBody, http.StatusBadGateway)
 				sr.Stop(streamErr)
 				return
 			}
@@ -143,8 +125,10 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		if event.Delta != nil && event.Delta.StopReason != nil {
 			maybeMarkClaudeRefusal(c, *event.Delta.StopReason)
 		}
-		FormatClaudeResponseInfo(&event, nil, claudeInfo)
-		countClaudeStreamBillableTools(c, info, &event)
+		content := event.Type == "content_block_start" || event.Type == "content_block_delta"
+		if !content {
+			FormatClaudeResponseInfo(&event, nil, claudeInfo)
+		}
 		switch event.Type {
 		case "message_start":
 			sawStart = true
@@ -157,6 +141,7 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 			event.Usage = buildMessageDeltaPatchUsage(&event, claudeInfo)
 		case "message_stop":
 			sawStop = true
+			*quality = next
 			sr.Done()
 			return
 		}
@@ -169,26 +154,23 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		}
 		if !sendEvents(results) {
 			sr.Stop(streamErr)
+			return
 		}
+		if content {
+			FormatClaudeResponseInfo(&event, nil, claudeInfo)
+		}
+		countClaudeStreamBillableTools(c, info, &event)
+		*quality = next
 	})
 	if streamErr == nil && c.Request.Context().Err() != nil && !info.StreamOutcome().UpstreamFailed {
-		info.MarkDownstreamCancelled()
-		if !quality.visible && !quality.tool && !quality.thinking && claudeInfo.Usage.CompletionTokens == 0 {
-			info.MarkCancelledWithoutBillableOutput()
-		} else {
-			quality.finalizeUsage(c, info, claudeInfo)
-		}
-		return claudeInfo.Usage, nil
+		return quality.cancelledUsage(c, info, claudeInfo), nil
 	}
 	if streamErr == nil && compatErr != nil {
 		quality.interrupt(c, info, claudeInfo, "invalid_tool")
 		streamErr = compatErr
 	}
 	if streamErr != nil {
-		original := streamErr
-		if helper.StreamDataWritten(c) {
-			quality.interrupt(c, info, claudeInfo, "stream_error")
-		}
+		original := quality.streamError(c, info, claudeInfo, streamErr)
 		abort()
 		return nil, original
 	}
@@ -203,14 +185,15 @@ func ClaudeResponsesStreamHandler(c *gin.Context, resp *http.Response, info *rel
 		abort()
 		return nil, quality.interrupt(c, info, claudeInfo, "abnormal_end")
 	}
-	quality.finishStream(c, info, claudeInfo)
+	quality.finalizeUsage(c, info, claudeInfo)
 	state.SetUsage(relayconvert.UsageFromClaudeUsage(claudeInfo.Usage))
 	results, err := relayconvert.FinalizeStreamResponse(c, info, state)
 	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeBadResponse)
+		return nil, quality.streamError(c, info, claudeInfo, types.NewError(err, types.ErrorCodeBadResponse))
 	}
 	if !sendEvents(results) {
-		return nil, streamErr
+		return nil, quality.streamError(c, info, claudeInfo, streamErr)
 	}
+	info.MarkUpstreamCompleted()
 	return claudeInfo.Usage, nil
 }

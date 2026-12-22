@@ -74,3 +74,20 @@ func TestClaudeStreamThinkingUsageIsCumulative(t *testing.T) {
 		assert.Equal(t, tc.want, info.Usage.CompletionTokenDetails.ReasoningTokens, tc.delta)
 	}
 }
+
+func TestClaudeStreamInitialBlockTokens(t *testing.T) {
+	state := &relayconvert.ClaudeResponseInfo{}
+	for _, block := range []dto.ClaudeMediaMessage{
+		{Type: "thinking", Thinking: kitutil.GetPointer("consider ")},
+		{Type: "text", Text: kitutil.GetPointer("answer")},
+	} {
+		event := &dto.ClaudeResponse{Type: "content_block_start", ContentBlock: &block}
+		chunk := relayconvert.StreamResponseClaude2OpenAI(event)
+		require.NotNil(t, chunk)
+		require.Len(t, chunk.Choices, 1)
+		require.True(t, relayconvert.FormatClaudeResponseInfo(event, chunk, state))
+		assert.Equal(t, block.Thinking, chunk.Choices[0].Delta.ReasoningContent)
+		assert.Equal(t, block.Text, chunk.Choices[0].Delta.Content)
+	}
+	assert.Equal(t, "consider answer", state.ResponseText.String())
+}

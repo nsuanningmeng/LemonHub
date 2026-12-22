@@ -14,7 +14,7 @@ func claudeIncomplete(reason string) bool {
 // Track output that can be delivered and billed across Claude messages and streams.
 type claudeAnswerQuality struct {
 	stopped, visible, thinking, allowed, tool bool
-	reportedToolOutput                        bool
+	reportedToolOutput, missingOutput         bool
 }
 
 func (s *claudeAnswerQuality) observeBlock(block *dto.ClaudeMediaMessage) {

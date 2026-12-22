@@ -49,6 +49,9 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 			if claudeResponse.ContentBlock.Type == "text" && claudeResponse.ContentBlock.Text != nil {
 				choice.Delta.SetContentString(*claudeResponse.ContentBlock.Text)
 			}
+			if claudeResponse.ContentBlock.Type == "thinking" {
+				choice.Delta.ReasoningContent = claudeResponse.ContentBlock.Thinking
+			}
 			if claudeResponse.ContentBlock.Type == "tool_use" {
 				tools = append(tools, dto.ToolCallResponse{
 					Index: kitutil.GetPointer(fcIdx),
@@ -68,6 +71,9 @@ func StreamResponseClaude2OpenAI(claudeResponse *dto.ClaudeResponse) *dto.ChatCo
 			choice.Delta.Content = claudeResponse.Delta.Text
 			switch claudeResponse.Delta.Type {
 			case "input_json_delta":
+				if claudeResponse.Delta.PartialJson == nil {
+					return nil
+				}
 				tools = append(tools, dto.ToolCallResponse{
 					Type:  "function",
 					Index: kitutil.GetPointer(fcIdx),
@@ -401,6 +407,17 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 
 		claudeInfo.Done = true
 	} else if claudeResponse.Type == "content_block_start" {
+		// A provider can put the first tokens on the block itself.
+		if block := claudeResponse.ContentBlock; block != nil {
+			switch block.Type {
+			case "text":
+				claudeInfo.ResponseText.WriteString(block.GetText())
+			case "thinking":
+				if block.Thinking != nil {
+					claudeInfo.ResponseText.WriteString(*block.Thinking)
+				}
+			}
+		}
 	} else {
 		return false
 	}

@@ -355,9 +355,13 @@ func TestAwsStreamHandlerUsesFinalUpstreamUsage(t *testing.T) {
 	recorder := httptest.NewRecorder()
 	c := newAwsTestContext(recorder, context.Background())
 
-	handlerErr, usage := awsStreamHandler(c, newAwsTestRelayInfo(), adaptor)
+	info := newAwsTestRelayInfo()
+	handlerErr, usage := awsStreamHandler(c, info, adaptor)
 
 	require.Nil(t, handlerErr)
+	require.NotNil(t, info.StreamStatus)
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+	assert.True(t, info.StreamOutcome().UpstreamCompleted)
 	require.NotNil(t, usage)
 	require.NotNil(t, usage.BillingUsage)
 	require.NotNil(t, usage.BillingUsage.ClaudeUsage)
@@ -1013,6 +1017,65 @@ func TestAWSApiKeyTypeInvokesThroughSDKWithBearerToken(t *testing.T) {
 			assert.Equal(t, "bedrock-runtime.us-east-1.amazonaws.com", seen.URL.Host)
 			assert.Equal(t, "/model/us."+awsTestModel+"/"+action, seen.URL.Path)
 			assert.Equal(t, "Bearer test-api-key", seen.Header.Get("Authorization"))
+		})
+	}
+}
+
+func TestAwsStreamInterruptionPreservesOnlyDeliveredOutput(t *testing.T) {
+	const start = `{"type":"message_start","message":{"id":"msg_test","type":"message","role":"assistant","model":"claude-test","content":[],"usage":{"input_tokens":100,"output_tokens":1}}}`
+	const text = `{"type":"content_block_start","index":0,"content_block":{"type":"text","text":"already delivered to client"}}`
+	const overload = `{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}`
+	for _, tc := range []struct {
+		name             string
+		events           []string
+		delivered, retry bool
+		reason           relaycommon.StreamEndReason
+	}{
+		{"before start", []string{overload}, false, true, relaycommon.StreamEndReasonHandlerStop},
+		{"metadata only", []string{start, overload}, false, false, relaycommon.StreamEndReasonHandlerStop},
+		{"missing terminal", []string{start, text}, true, false, relaycommon.StreamEndReasonEOF},
+		{"upstream failure", []string{start, text, overload}, true, false, relaycommon.StreamEndReasonHandlerStop},
+		{"truncated SDK frame", []string{start, text, overload}, true, false, relaycommon.StreamEndReasonScannerErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client := newAwsTestClient(awsHTTPClientFunc(func(req *http.Request) (*http.Response, error) {
+				var body bytes.Buffer
+				for _, event := range tc.events {
+					if err := writeAwsStreamEvent(&body, event); err != nil {
+						return nil, err
+					}
+				}
+				if tc.reason == relaycommon.StreamEndReasonScannerErr {
+					body.Truncate(body.Len() - 1)
+				}
+				return newAwsStreamResponse(req, io.NopCloser(bytes.NewReader(body.Bytes()))), nil
+			}))
+			w := httptest.NewRecorder()
+			info := newAwsTestRelayInfo()
+			apiErr, usage := awsStreamHandler(newAwsTestContext(w, context.Background()), info, &Adaptor{AwsClient: client, AwsReq: newAwsStreamInput()})
+			require.NotNil(t, apiErr)
+			assert.Nil(t, usage)
+			require.NotNil(t, info.StreamStatus)
+			assert.Equal(t, tc.reason, info.StreamStatus.EndReason)
+			assert.False(t, info.StreamOutcome().UpstreamCompleted)
+			assert.Equal(t, !tc.retry, relaytypes.IsSkipRetryError(apiErr))
+			assert.NotContains(t, w.Body.String(), "[DONE]")
+			if tc.retry {
+				assert.Empty(t, w.Body.String())
+				assert.Empty(t, info.StreamOutcome().ResponseFailure)
+			}
+			partial := info.StreamOutcome().PartialUsage
+			if !tc.delivered {
+				assert.Nil(t, partial)
+				return
+			}
+			require.NotNil(t, partial)
+			require.NotNil(t, partial.BillingUsage)
+			require.NotNil(t, partial.BillingUsage.ClaudeUsage)
+			assert.Equal(t, 100, partial.BillingUsage.ClaudeUsage.InputTokens)
+			assert.Equal(t, partial.CompletionTokens, partial.BillingUsage.ClaudeUsage.OutputTokens)
+			assert.Greater(t, partial.CompletionTokens, 1)
+			assert.Contains(t, w.Body.String(), "already delivered")
 		})
 	}
 }
