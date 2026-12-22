@@ -12,6 +12,7 @@ import (
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
@@ -144,6 +145,12 @@ func newResponseTools(info *relaycommon.RelayInfo, resp *http.Response, stream b
 			// also prevent replay after evidence of a generated turn.
 			info.ToolCompatibility = policy
 		}
+	} else if info.RelayFormat == types.RelayFormatOpenAI && info.ResponseDeclarations != nil && policy == nil {
+		// Chat via Responses validated the custom catalog before sending.
+		// Check the actual tool type, name, IDs and snapshots before delivery.
+		declarations = info.ResponseDeclarations
+		policy = &toolcompat.Policy{NativeOnly: true, Required: declarations.Required, Parallel: declarations.Parallel}
+		info.ToolCompatibility = policy
 	}
 	if policy == nil {
 		return nil

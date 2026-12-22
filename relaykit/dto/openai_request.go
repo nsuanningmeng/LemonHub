@@ -157,6 +157,11 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	for _, message := range r.Messages {
 		tokenCountMeta.MessagesCount++
 		texts = append(texts, message.Role)
+		for _, call := range message.ParseToolCalls() {
+			if call.Type == CustomType {
+				texts = append(texts, string(call.Custom))
+			}
+		}
 		if message.Content != nil {
 			if message.Name != nil {
 				tokenCountMeta.NameCount++
@@ -192,6 +197,10 @@ func (r *GeneralOpenAIRequest) GetTokenCountMeta() *types.TokenCountMeta {
 		openaiTools := r.Tools
 		for _, tool := range openaiTools {
 			tokenCountMeta.ToolsCount++
+			if tool.Type == CustomType && len(tool.Custom) > 0 {
+				texts = append(texts, string(tool.Custom))
+				continue
+			}
 			texts = append(texts, tool.Function.Name)
 			if tool.Function.Description != "" {
 				texts = append(texts, tool.Function.Description)
@@ -330,11 +339,51 @@ func (r *GeneralOpenAIRequest) GetSystemRoleName() string {
 
 const CustomType = "custom"
 
+func (r *GeneralOpenAIRequest) HasCustomTools() bool {
+	for _, tool := range r.Tools {
+		if tool.Type == CustomType {
+			return true
+		}
+	}
+	return false
+}
+
 type ToolCallRequest struct {
 	ID       string          `json:"id,omitempty"`
 	Type     string          `json:"type"`
-	Function FunctionRequest `json:"function,omitempty"`
+	Function FunctionRequest `json:"function,omitzero"`
 	Custom   json.RawMessage `json:"custom,omitempty"`
+}
+
+// Accept flat Responses-style custom tools too. Canonicalize only their
+// known fields before Chat's normal marshal/override/unmarshal cycle. A nested
+// custom payload always wins, including an explicitly empty or invalid one.
+func (t *ToolCallRequest) UnmarshalJSON(data []byte) error {
+	type plain ToolCallRequest
+	var decoded plain
+	if err := kitutil.Unmarshal(data, &decoded); err != nil {
+		return err
+	}
+	if decoded.Type == CustomType && len(decoded.Custom) == 0 {
+		var flat struct {
+			Name        json.RawMessage `json:"name,omitempty"`
+			Description json.RawMessage `json:"description,omitempty"`
+			Format      json.RawMessage `json:"format,omitempty"`
+			Input       json.RawMessage `json:"input,omitempty"`
+		}
+		if err := kitutil.Unmarshal(data, &flat); err != nil {
+			return err
+		}
+		if len(flat.Name) > 0 {
+			raw, err := kitutil.Marshal(flat)
+			if err != nil {
+				return err
+			}
+			decoded.Custom = raw
+		}
+	}
+	*t = ToolCallRequest(decoded)
+	return nil
 }
 
 type FunctionRequest struct {
@@ -619,7 +668,7 @@ func (m *Message) ParseToolCalls() []ToolCallRequest {
 		return nil
 	}
 	var toolCalls []ToolCallRequest
-	if err := json.Unmarshal(m.ToolCalls, &toolCalls); err == nil {
+	if err := kitutil.Unmarshal(m.ToolCalls, &toolCalls); err == nil {
 		return toolCalls
 	}
 	return toolCalls

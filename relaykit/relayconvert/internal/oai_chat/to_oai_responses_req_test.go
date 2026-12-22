@@ -210,3 +210,56 @@ func TestChatCompletionsRequestToResponsesRequestImageDetail(t *testing.T) {
 		})
 	}
 }
+
+func TestChatCustomToolsSurviveRoundTripAndConvertToResponses(t *testing.T) {
+	const flat = `{"type":"custom","name":"patch","description":"edit","format":{"type":"grammar","syntax":"lark","definition":"start: \"x\""}}`
+	const nested = `{"type":"custom","name":"ignored","custom":{"name":"patch","description":"edit","format":{"type":"grammar","grammar":{"syntax":"lark","definition":"start: \"x\""}}}}`
+	for _, tc := range []struct{ name, tool, choice string }{
+		{"flat", flat, `{"type":"custom","name":"patch"}`},
+		{"nested", nested, `{"type":"custom","name":"ignored","custom":{"name":"patch"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var req dto.GeneralOpenAIRequest
+			require.NoError(t, kitutil.UnmarshalJsonStr(`{
+				"model":"m","tools":[`+tc.tool+`],"tool_choice":`+tc.choice+`,"parallel_tool_calls":false,
+				"messages":[
+					{"role":"assistant","tool_calls":[{"type":"custom","id":"c","custom":{"name":"patch","input":"a\nb"}},{"type":"function","id":"f","function":{"name":"lookup","arguments":"{}"}}]},
+					{"role":"tool","tool_call_id":"f","content":"found"},
+					{"role":"tool","tool_call_id":"c","content":"applied"}
+				]}`, &req))
+			raw, err := kitutil.Marshal(req)
+			require.NoError(t, err)
+			assert.False(t, gjson.GetBytes(raw, "tools.0.function").Exists())
+			require.NoError(t, kitutil.Unmarshal(raw, &req))
+			got, err := ChatCompletionsRequestToResponsesRequest(&req)
+			require.NoError(t, err)
+			assert.JSONEq(t, "["+flat+"]", string(got.Tools))
+			assert.JSONEq(t, `{"type":"custom","name":"patch"}`, string(got.ToolChoice))
+			assert.JSONEq(t, `false`, string(got.ParallelToolCalls))
+			assert.JSONEq(t, `[{"role":"assistant","content":""},
+				{"type":"custom_tool_call","call_id":"c","name":"patch","input":"a\nb"},
+				{"type":"function_call","call_id":"f","name":"lookup","arguments":"{}"},
+				{"type":"function_call_output","call_id":"f","output":"found"},
+				{"type":"custom_tool_call_output","call_id":"c","output":"applied"}]`, string(got.Input))
+			assert.Contains(t, req.GetTokenCountMeta().CombineText, "start:")
+			assert.Contains(t, req.GetTokenCountMeta().CombineText, `a\nb`)
+		})
+	}
+}
+
+func TestChatCustomToolInvalidFieldsRejectConversion(t *testing.T) {
+	for _, fields := range []string{
+		`"tools":[{"type":"custom","name":123}]`,
+		`"tools":[{"type":"custom","name":"edit","custom":{}}]`,
+		`"tools":[{"type":"custom","name":"edit"}],"tool_choice":{"type":"custom","name":" "}`,
+		`"tools":[{"type":"custom","name":"edit"}],"tool_choice":{"type":"custom","name":"other"}`,
+		`"messages":[{"role":"assistant","tool_calls":[{"type":"custom","id":"call","custom":{"name":"edit","input":{}}}]}]`,
+		`"messages":[{"role":"assistant","tool_calls":[{"type":"function","id":"id","function":{"name":"f"}},{"type":"custom","id":"id","custom":{"name":"edit","input":"data"}}]}]`,
+		`"messages":[{"role":"assistant","tool_calls":[{"type":"custom","id":"id","custom":{"name":"edit","input":"data"}},{"type":"function","id":"id","function":{"name":"f"}}]}]`,
+	} {
+		var req dto.GeneralOpenAIRequest
+		require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"m",`+fields+`}`, &req))
+		_, err := ChatCompletionsRequestToResponsesRequest(&req)
+		require.Error(t, err, fields)
+	}
+}

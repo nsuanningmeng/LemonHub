@@ -188,6 +188,16 @@ func chatToolCallToResponsesOutput(toolCall dto.ToolCallRequest, responseID stri
 			Arguments: chatArgumentsRawMessage(toolCall.Function.Arguments),
 		}, nil
 	}
+	if toolCall.Type == dto.CustomType {
+		name, input, valid := chatCustomToolCall(toolCall.Custom)
+		if !valid {
+			return dto.ResponsesOutput{}, errors.New("invalid Chat custom tool call")
+		}
+		return dto.ResponsesOutput{
+			Type: "custom_tool_call", ID: callID, Status: status, CallId: callID,
+			Name: name, Input: chatArgumentsRawMessage(input),
+		}, nil
+	}
 	return dto.ResponsesOutput{
 		Type:      toolCall.Type,
 		ID:        callID,

@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"net/http"
@@ -12,7 +13,9 @@ import (
 	openaichannel "github.com/QuantumNous/new-api/relay/channel/openai"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
+	"github.com/QuantumNous/new-api/relay/toolcompat"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/relayconvert"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 
@@ -100,6 +103,24 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 	responsesReq, ok := result.Value.(*dto.OpenAIResponsesRequest)
 	if !ok {
 		return nil, types.NewError(fmt.Errorf("expected OpenAI responses request, got %T", result.Value), types.ErrorCodeConvertRequestFailed, types.ErrOptionWithSkipRetry())
+	}
+
+	// A custom tool has free-form input. It cannot use the function-only
+	// emulation policy. Keep the caller's selection and validate native calls
+	// against the same declaration set, including when overrides are applied.
+	if request.HasCustomTools() || overriddenChatReq.HasCustomTools() {
+		if info.RelayFormat != types.RelayFormatOpenAI {
+			return nil, types.NewErrorWithStatusCode(errors.New("custom tools require Chat Completions"), types.ErrorCodeInvalidRequest, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		}
+		if len(info.ParamOverride) > 0 {
+			original := *request
+			original.Messages = nil
+			before, err := relayconvert.ChatCompletionsRequestToResponsesRequest(&original)
+			if err != nil || !bytes.Equal(before.Tools, responsesReq.Tools) || !bytes.Equal(before.ToolChoice, responsesReq.ToolChoice) || !bytes.Equal(before.ParallelToolCalls, responsesReq.ParallelToolCalls) {
+				return nil, types.NewError(errors.New("cannot override the custom tool contract"), types.ErrorCodeChannelParamOverrideInvalid, types.ErrOptionWithSkipRetry())
+			}
+		}
+		info.ResponseDeclarations = toolcompat.ResponsesRequestTools(responsesReq)
 	}
 
 	savedRelayMode := info.RelayMode

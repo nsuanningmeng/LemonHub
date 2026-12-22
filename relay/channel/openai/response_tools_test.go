@@ -10,6 +10,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/relay/toolcompat"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -439,4 +440,57 @@ func TestResponsesNativeToolMalformedUsageIsTerminal(t *testing.T) {
 	assert.Equal(t, "invalid_tool", info.StreamOutcome().ResponseFailure)
 	assert.Nil(t, usage)
 	assert.Empty(t, w.Body.String())
+}
+
+func TestChatViaResponsesCustomChoiceAndInput(t *testing.T) {
+	const selection = `{"tools":[{"type":"custom","name":"patch"},{"type":"function","name":"other"}],"tool_choice":{"type":"custom","name":"patch"}}`
+	const call = `{"type":"custom_tool_call","status":"completed","id":"ct","call_id":"call_patch","name":"patch","input":"line 1\nline 2"}`
+	for _, mode := range []string{"json", "stream", "buffered", "outside choice", "conflicting input", "function only"} {
+		t.Run(mode, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			info.ResponseDeclarations = toolcompat.ResponsesWireTools([]byte(selection))
+			info.IsStream = mode == "stream" || mode == "conflicting input"
+			body := `{"status":"completed","output":[` + call + `]}`
+			handler := OaiResponsesToChatHandler
+			if mode == "function only" {
+				info.ResponseDeclarations = nil
+				info.Request = &dto.GeneralOpenAIRequest{Tools: []dto.ToolCallRequest{{Type: "function", Function: dto.FunctionRequest{Name: "patch"}}}}
+			} else if mode == "outside choice" {
+				body = strings.Replace(body, `"name":"patch"`, `"name":"other"`, 1)
+			} else if info.IsStream || mode == "buffered" {
+				handler = OaiResponsesToChatStreamHandler
+				if mode == "buffered" {
+					handler = OaiResponsesToChatBufferedStreamHandler
+				}
+				frames := []string{
+					`{"type":"response.output_item.added","output_index":0,"item":{"type":"custom_tool_call","id":"ct","call_id":"call_patch","name":"patch","input":""}}`,
+					`{"type":"response.custom_tool_call_input.delta","output_index":0,"item_id":"ct","delta":"line 1\nline 2"}`,
+					`{"type":"response.output_item.done","output_index":0,"item":` + call + `}`,
+					`{"type":"response.completed","response":` + body + `}`,
+				}
+				if mode == "conflicting input" {
+					frames[1] = strings.Replace(frames[1], "line 2", "conflict", 1)
+				}
+				body = "data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"
+			}
+			usage, apiErr := handler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			if mode == "outside choice" || mode == "conflicting input" || mode == "function only" {
+				require.NotNil(t, apiErr)
+				assert.Nil(t, usage)
+				assert.NotContains(t, w.Body.String(), "call_patch")
+				assert.NotContains(t, w.Body.String(), "[DONE]")
+				return
+			}
+			require.Nil(t, apiErr)
+			require.NotNil(t, usage)
+			assert.Equal(t, service.CountTextToken("line 1\nline 2", "test-model"), usage.CompletionTokens)
+			got := w.Body.String()
+			assert.Equal(t, 1, strings.Count(got, `"input":"line 1\nline 2"`), got)
+			assert.Equal(t, 1, strings.Count(got, `"name":"patch"`), got)
+			assert.Contains(t, got, `"type":"custom"`)
+			assert.NotContains(t, got, `"function":`)
+			assert.Contains(t, got, `"finish_reason":"tool_calls"`)
+		})
+	}
 }

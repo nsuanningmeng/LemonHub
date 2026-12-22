@@ -434,7 +434,7 @@ func DoApiRequest(a Adaptor, c *gin.Context, info *common.RelayInfo, requestBody
 	}
 	// Native catalogs can bypass function emulation. Keep the same replay
 	// protection when an HTTP error already contains a generated turn.
-	if !info.IsChannelTest && isNativeResponsesRequest(info) {
+	if !info.IsChannelTest && (isNativeResponsesRequest(info) || info.RelayMode == constant.RelayModeResponses && info.RelayFormat == types.RelayFormatOpenAI && info.ResponseDeclarations != nil) {
 		if source, ok := info.Request.(*dto.OpenAIResponsesRequest); ok && source != nil && info.ResponseDeclarations == nil {
 			// Passthrough without overrides has no separately serialized copy.
 			info.ResponseDeclarations = toolcompat.ResponsesRequestTools(source)

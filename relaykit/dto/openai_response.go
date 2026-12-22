@@ -121,10 +121,31 @@ func (c *ChatCompletionsStreamResponseChoiceDelta) SetReasoningContent(s string)
 
 type ToolCallResponse struct {
 	// Index is not nil only in chat completion chunk object
-	Index    *int             `json:"index,omitempty"`
-	ID       string           `json:"id,omitempty"`
-	Type     any              `json:"type"`
-	Function FunctionResponse `json:"function"`
+	Index    *int                    `json:"index,omitempty"`
+	ID       string                  `json:"id,omitempty"`
+	Type     any                     `json:"type"`
+	Function FunctionResponse        `json:"function"`
+	Custom   *CustomToolCallResponse `json:"custom,omitempty"`
+}
+
+type CustomToolCallResponse struct {
+	Name  string `json:"name,omitempty"`
+	Input string `json:"input"`
+}
+
+// A custom tool's free-form input replaces the function envelope. Ordinary
+// function deltas must retain even an empty arguments string.
+func (c ToolCallResponse) MarshalJSON() ([]byte, error) {
+	type plain ToolCallResponse
+	if c.Custom == nil || c.Function != (FunctionResponse{}) {
+		return kitutil.Marshal(plain(c))
+	}
+	return kitutil.Marshal(struct {
+		Index  *int                    `json:"index,omitempty"`
+		ID     string                  `json:"id,omitempty"`
+		Type   any                     `json:"type,omitempty"`
+		Custom *CustomToolCallResponse `json:"custom"`
+	}{c.Index, c.ID, c.Type, c.Custom})
 }
 
 func (c *ToolCallResponse) SetIndex(i int) {
@@ -180,6 +201,9 @@ func (c *ChatCompletionsStreamResponse) ClearToolCalls() {
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].ID = ""
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Type = nil
 			c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Function.Name = ""
+			if custom := c.Choices[choiceIdx].Delta.ToolCalls[callIdx].Custom; custom != nil {
+				custom.Name = ""
+			}
 		}
 	}
 }

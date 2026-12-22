@@ -81,6 +81,17 @@ func ResponsesResponseToChatCompletionsResponse(resp *dto.OpenAIResponsesRespons
 			if callId == "" {
 				callId = strings.TrimSpace(out.ID)
 			}
+			if out.Type == responsesOutputTypeCustomToolCall {
+				var input *string
+				if kitutil.Unmarshal(out.Input, &input) != nil || input == nil {
+					return nil, nil, errors.New("invalid custom tool input")
+				}
+				toolCalls = append(toolCalls, dto.ToolCallResponse{
+					ID: callId, Type: dto.CustomType,
+					Custom: &dto.CustomToolCallResponse{Name: name, Input: *input},
+				})
+				continue
+			}
 			toolCalls = append(toolCalls, dto.ToolCallResponse{
 				ID:   callId,
 				Type: "function",

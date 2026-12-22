@@ -79,6 +79,19 @@ func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) jso
 	return textRaw
 }
 
+// Custom tools use free-form strings, including "". Missing, null and
+// non-string input must not turn into a valid empty call in either direction.
+func chatCustomToolCall(raw json.RawMessage) (name, input string, ok bool) {
+	var call struct {
+		Name  string  `json:"name"`
+		Input *string `json:"input"`
+	}
+	if kitutil.Unmarshal(raw, &call) != nil || strings.TrimSpace(call.Name) == "" || call.Input == nil {
+		return "", "", false
+	}
+	return call.Name, *call.Input, true
+}
+
 func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*dto.OpenAIResponsesRequest, error) {
 	if req == nil {
 		return nil, errors.New("request is nil")
@@ -92,6 +105,9 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 
 	var instructionsParts []string
 	inputItems := make([]map[string]any, 0, len(req.Messages))
+	// Keep track of outstanding IDs so concurrent custom and function results
+	// can be returned in either order without crossing tool types.
+	customCalls := make(map[string]bool)
 
 	for _, msg := range req.Messages {
 		role := strings.TrimSpace(msg.Role)
@@ -123,8 +139,13 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 				continue
 			}
 
+			outputType := "function_call_output"
+			if customCalls[callID] {
+				outputType = "custom_tool_call_output"
+			}
+			delete(customCalls, callID)
 			inputItems = append(inputItems, map[string]any{
-				"type":    "function_call_output",
+				"type":    outputType,
 				"call_id": callID,
 				"output":  output,
 			})
@@ -164,119 +185,87 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 
 		if msg.Content == nil {
 			item["content"] = ""
-			inputItems = append(inputItems, item)
-
-			if role == "assistant" {
-				for _, tc := range msg.ParseToolCalls() {
-					if strings.TrimSpace(tc.ID) == "" {
-						continue
-					}
-					if tc.Type != "" && tc.Type != "function" {
-						continue
-					}
-					name := strings.TrimSpace(tc.Function.Name)
-					if name == "" {
-						continue
-					}
-					inputItems = append(inputItems, map[string]any{
-						"type":      "function_call",
-						"call_id":   tc.ID,
-						"name":      name,
-						"arguments": tc.Function.Arguments,
-					})
-				}
-			}
-			continue
-		}
-
-		if msg.IsStringContent() {
+		} else if msg.IsStringContent() {
 			item["content"] = msg.StringContent()
-			inputItems = append(inputItems, item)
-
-			if role == "assistant" {
-				for _, tc := range msg.ParseToolCalls() {
-					if strings.TrimSpace(tc.ID) == "" {
-						continue
+		} else {
+			parts := msg.ParseContent()
+			contentParts := make([]map[string]any, 0, len(parts))
+			for _, part := range parts {
+				switch part.Type {
+				case dto.ContentTypeText:
+					textType := "input_text"
+					if role == "assistant" {
+						textType = "output_text"
 					}
-					if tc.Type != "" && tc.Type != "function" {
-						continue
+					contentParts = append(contentParts, map[string]any{
+						"type": textType,
+						"text": part.Text,
+					})
+				case dto.ContentTypeImageURL:
+					sourceDetail := part.OriginalImageDetail()
+					contentParts = append(contentParts, map[string]any{
+						"type":      "input_image",
+						"image_url": normalizeChatImageURLToString(part.ImageUrl),
+						"detail":    relaymedia.ResponsesImageDetail(sourceDetail),
+					})
+				case dto.ContentTypeInputAudio:
+					contentParts = append(contentParts, map[string]any{
+						"type":        "input_audio",
+						"input_audio": part.InputAudio,
+					})
+				case dto.ContentTypeFile:
+					file := part.GetFile()
+					if file == nil {
+						return nil, types.NewErrorWithStatusCode(errors.New("messages.content.file: invalid file"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
 					}
-					name := strings.TrimSpace(tc.Function.Name)
-					if name == "" {
-						continue
+					if (file.FileData == "" && file.FileId == "") || (file.FileData != "" && file.FileId != "") {
+						return nil, types.NewErrorWithStatusCode(errors.New("messages.content.file: expected exactly one file source"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
 					}
-					inputItems = append(inputItems, map[string]any{
-						"type":      "function_call",
-						"call_id":   tc.ID,
-						"name":      name,
-						"arguments": tc.Function.Arguments,
+					item := map[string]any{"type": "input_file"}
+					if file.FileData != "" {
+						item["file_data"] = file.FileData
+					}
+					if file.FileName != "" {
+						item["filename"] = file.FileName
+					}
+					if file.FileId != "" {
+						item["file_id"] = file.FileId
+					}
+					contentParts = append(contentParts, item)
+				case dto.ContentTypeVideoUrl:
+					contentParts = append(contentParts, map[string]any{
+						"type":      "input_video",
+						"video_url": part.VideoUrl,
+					})
+				default:
+					contentParts = append(contentParts, map[string]any{
+						"type": part.Type,
 					})
 				}
 			}
-			continue
+			item["content"] = contentParts
 		}
-
-		parts := msg.ParseContent()
-		contentParts := make([]map[string]any, 0, len(parts))
-		for _, part := range parts {
-			switch part.Type {
-			case dto.ContentTypeText:
-				textType := "input_text"
-				if role == "assistant" {
-					textType = "output_text"
-				}
-				contentParts = append(contentParts, map[string]any{
-					"type": textType,
-					"text": part.Text,
-				})
-			case dto.ContentTypeImageURL:
-				sourceDetail := part.OriginalImageDetail()
-				contentParts = append(contentParts, map[string]any{
-					"type":      "input_image",
-					"image_url": normalizeChatImageURLToString(part.ImageUrl),
-					"detail":    relaymedia.ResponsesImageDetail(sourceDetail),
-				})
-			case dto.ContentTypeInputAudio:
-				contentParts = append(contentParts, map[string]any{
-					"type":        "input_audio",
-					"input_audio": part.InputAudio,
-				})
-			case dto.ContentTypeFile:
-				file := part.GetFile()
-				if file == nil {
-					return nil, types.NewErrorWithStatusCode(errors.New("messages.content.file: invalid file"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
-				}
-				if (file.FileData == "" && file.FileId == "") || (file.FileData != "" && file.FileId != "") {
-					return nil, types.NewErrorWithStatusCode(errors.New("messages.content.file: expected exactly one file source"), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
-				}
-				item := map[string]any{"type": "input_file"}
-				if file.FileData != "" {
-					item["file_data"] = file.FileData
-				}
-				if file.FileName != "" {
-					item["filename"] = file.FileName
-				}
-				if file.FileId != "" {
-					item["file_id"] = file.FileId
-				}
-				contentParts = append(contentParts, item)
-			case dto.ContentTypeVideoUrl:
-				contentParts = append(contentParts, map[string]any{
-					"type":      "input_video",
-					"video_url": part.VideoUrl,
-				})
-			default:
-				contentParts = append(contentParts, map[string]any{
-					"type": part.Type,
-				})
-			}
-		}
-		item["content"] = contentParts
 		inputItems = append(inputItems, item)
 
 		if role == "assistant" {
-			for _, tc := range msg.ParseToolCalls() {
-				if strings.TrimSpace(tc.ID) == "" {
+			var calls []dto.ToolCallRequest
+			if len(msg.ToolCalls) > 0 && kitutil.Unmarshal(msg.ToolCalls, &calls) != nil {
+				return nil, toolpolicy.Invalid("messages.tool_calls")
+			}
+			for _, tc := range calls {
+				callID := strings.TrimSpace(tc.ID)
+				if tc.Type == dto.CustomType {
+					name, input, valid := chatCustomToolCall(tc.Custom)
+					if _, pending := customCalls[callID]; callID == "" || pending || !valid {
+						return nil, toolpolicy.Invalid("messages.tool_calls.custom")
+					}
+					customCalls[callID] = true
+					inputItems = append(inputItems, map[string]any{
+						"type": "custom_tool_call", "call_id": callID, "name": name, "input": input,
+					})
+					continue
+				}
+				if callID == "" {
 					continue
 				}
 				if tc.Type != "" && tc.Type != "function" {
@@ -286,6 +275,10 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 				if name == "" {
 					continue
 				}
+				if customCalls[callID] {
+					return nil, toolpolicy.Invalid("messages.tool_calls.id")
+				}
+				customCalls[callID] = false
 				inputItems = append(inputItems, map[string]any{
 					"type":      "function_call",
 					"call_id":   tc.ID,
@@ -308,6 +301,7 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 	}
 
 	var toolsRaw json.RawMessage
+	customNames := make(map[string]bool)
 	if req.Tools != nil {
 		tools := make([]map[string]any, 0, len(req.Tools))
 		for _, tool := range req.Tools {
@@ -318,6 +312,28 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 					function["strict"] = *tool.Function.Strict
 				}
 				tools = append(tools, function)
+			case dto.CustomType:
+				var custom map[string]any
+				if err := kitutil.UnmarshalWithNumber(tool.Custom, &custom); err != nil {
+					return nil, toolpolicy.Invalid("tools.custom")
+				}
+				name, _ := custom["name"].(string)
+				if strings.TrimSpace(name) == "" || customNames[name] {
+					return nil, toolpolicy.Invalid("tools.custom.name")
+				}
+				customNames[name] = true
+				if format, ok := custom["format"].(map[string]any); ok && format["type"] == "grammar" {
+					if grammar, nested := format["grammar"]; nested {
+						flat, ok := grammar.(map[string]any)
+						if !ok {
+							return nil, toolpolicy.Invalid("tools.custom.format.grammar")
+						}
+						flat["type"] = "grammar"
+						custom["format"] = flat
+					}
+				}
+				custom["type"] = dto.CustomType
+				tools = append(tools, custom)
 			default:
 				// Best-effort: keep original tool shape for unknown types.
 				var m map[string]any
@@ -358,6 +374,16 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 					allowed = append(allowed, map[string]any{"type": "function", "name": name})
 				}
 				toolChoiceRaw, _ = kitutil.Marshal(map[string]any{"type": "allowed_tools", "mode": choice.Mode, "tools": allowed})
+			} else if m["type"] == dto.CustomType {
+				source := m
+				if nested, exists := m["custom"]; exists {
+					source, _ = nested.(map[string]any)
+				}
+				name, _ := source["name"].(string)
+				if !customNames[name] {
+					return nil, toolpolicy.Invalid("tool_choice.custom.name")
+				}
+				toolChoiceRaw, _ = kitutil.Marshal(map[string]string{"type": dto.CustomType, "name": name})
 			} else if t, _ := m["type"].(string); t == "function" {
 				// Chat: {"type":"function","function":{"name":"..."}}
 				// Responses: {"type":"function","name":"..."}

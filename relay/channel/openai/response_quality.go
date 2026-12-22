@@ -342,6 +342,10 @@ func responsesClientCall(item *dto.ResponsesOutput) bool {
 }
 
 func undeclaredResponseItem(info *relaycommon.RelayInfo, item *dto.ResponsesOutput) bool {
+	if item.Type == "custom_tool_call" && info.RelayFormat == types.RelayFormatOpenAI && (info.ChannelMeta == nil || info.ResponseDeclarations == nil) {
+		// A Chat function declaration does not authorize a free-form call.
+		return true
+	}
 	if responsesClientCall(item) {
 		return noFunctionTools(info)
 	}
@@ -353,7 +357,12 @@ func undeclaredResponseCall(info *relaycommon.RelayInfo, event *dto.ResponsesStr
 		return true
 	}
 	switch event.Type {
-	case "response.function_call_arguments.delta", "response.function_call_arguments.done", "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
+	case "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
+		if info.RelayFormat == types.RelayFormatOpenAI && (info.ChannelMeta == nil || info.ResponseDeclarations == nil) {
+			return true
+		}
+		fallthrough
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
 		if noFunctionTools(info) {
 			return true
 		}

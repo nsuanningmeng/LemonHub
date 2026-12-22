@@ -41,6 +41,7 @@ type responsesStreamTool struct {
 	Name       string
 	Arguments  string
 	Index      int
+	Custom     bool
 	Sent       bool
 	NameSent   bool
 	ArgsSentAt int
@@ -221,7 +222,11 @@ func (s *ResponsesToChatStreamState) toolItem(event *dto.ResponsesStreamResponse
 	if tool == nil {
 		return nil
 	}
+	tool.Custom = event.Item.Type == responsesOutputTypeCustomToolCall
 	args := event.Item.ArgumentsString()
+	if tool.Custom {
+		args = kitutil.JsonRawMessageToString(event.Item.Input)
+	}
 	if args != "" {
 		tool.Arguments = args
 	}
@@ -252,6 +257,12 @@ func (s *ResponsesToChatStreamState) flushPendingTool(event *dto.ResponsesStream
 	}
 	if tool == nil {
 		return nil
+	}
+	if event.Type == responsesEventCustomToolInputDone {
+		tool.Custom = true
+		if event.Input != nil && strings.HasPrefix(*event.Input, tool.Arguments) {
+			tool.Arguments = *event.Input
+		}
 	}
 	return s.toolDelta(tool, "")
 }
@@ -401,27 +412,25 @@ func (s *ResponsesToChatStreamState) toolDelta(tool *responsesStreamTool, explic
 	if callID == "" {
 		callID = tool.Key
 	}
-	responseTool := dto.ToolCallResponse{
-		ID:   callID,
-		Type: "function",
-		Function: dto.FunctionResponse{
-			Arguments: argsDelta,
-		},
-	}
-	responseTool.SetIndex(tool.Index)
+	var name string
 	if !tool.NameSent && tool.Name != "" {
-		responseTool.Function.Name = tool.Name
+		name = tool.Name
 		tool.NameSent = true
+		s.usageText.WriteString(name)
 	}
-	if !tool.Sent {
-		tool.Sent = true
+	responseTool := dto.ToolCallResponse{ID: callID}
+	responseTool.SetIndex(tool.Index)
+	if tool.Custom {
+		responseTool.Type = dto.CustomType
+		responseTool.Custom = &dto.CustomToolCallResponse{Name: name, Input: argsDelta}
+	} else {
+		responseTool.Type = "function"
+		responseTool.Function = dto.FunctionResponse{Name: name, Arguments: argsDelta}
 	}
+	tool.Sent = true
 	if argsDelta != "" {
 		tool.ArgsSentAt += len(argsDelta)
 		s.usageText.WriteString(argsDelta)
-	}
-	if responseTool.Function.Name != "" {
-		s.usageText.WriteString(responseTool.Function.Name)
 	}
 
 	chunks = append(chunks, s.makeChunk(dto.ChatCompletionsStreamResponseChoiceDelta{
@@ -564,6 +573,7 @@ type ResponsesBufferedAccumulator struct {
 }
 
 type responsesBufferedTool struct {
+	Custom    bool
 	CallID    string
 	ItemID    string
 	Name      string
@@ -591,9 +601,21 @@ func (a *ResponsesBufferedAccumulator) ProcessEvent(event *dto.ResponsesStreamRe
 	case responsesEventOutputItemAdded, responsesEventOutputItemDone:
 		if event.Item != nil && isResponsesToolOutputType(event.Item.Type) {
 			tool := a.ensureTool(event)
-			if args := event.Item.ArgumentsString(); args != "" {
+			tool.Custom = event.Item.Type == responsesOutputTypeCustomToolCall
+			args := event.Item.ArgumentsString()
+			if tool.Custom {
+				args = kitutil.JsonRawMessageToString(event.Item.Input)
+			}
+			if args != "" {
 				tool.Arguments.Reset()
 				tool.Arguments.WriteString(args)
+			}
+		}
+	case responsesEventCustomToolInputDone:
+		if idx, ok := a.findToolIndex(event); ok && event.Input != nil {
+			tool := a.tools[idx]
+			if tool.Custom && strings.HasPrefix(*event.Input, tool.Arguments.String()) {
+				tool.Arguments.WriteString((*event.Input)[tool.Arguments.Len():])
 			}
 		}
 	case responsesEventFunctionArgsDelta, responsesEventCustomToolInputDelta:
@@ -643,13 +665,13 @@ func (a *ResponsesBufferedAccumulator) BuildOutput() []dto.ResponsesOutput {
 			continue
 		}
 		argsRaw, _ := kitutil.Marshal(tool.Arguments.String())
-		out = append(out, dto.ResponsesOutput{
-			Type:      responsesOutputTypeFunctionCall,
-			ID:        tool.ItemID,
-			CallId:    tool.CallID,
-			Name:      tool.Name,
-			Arguments: argsRaw,
-		})
+		item := dto.ResponsesOutput{ID: tool.ItemID, CallId: tool.CallID, Name: tool.Name}
+		if tool.Custom {
+			item.Type, item.Input = responsesOutputTypeCustomToolCall, argsRaw
+		} else {
+			item.Type, item.Arguments = responsesOutputTypeFunctionCall, argsRaw
+		}
+		out = append(out, item)
 	}
 	return out
 }

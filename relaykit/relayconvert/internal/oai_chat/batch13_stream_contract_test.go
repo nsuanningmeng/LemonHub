@@ -101,13 +101,14 @@ func TestB13NamedToolPublicationPreservesArgumentsAndIndexes(t *testing.T) {
 }
 func TestB13NonstreamBlankToolsAndCompleteOutputDetails(t *testing.T) {
 	var chat dto.OpenAITextResponse
-	require.NoError(t, kitutil.Unmarshal([]byte(`{"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"\u2003"}},{"type":"function","function":{"name":"lookup","arguments":"{}"}},{"type":"custom","custom":{"input":"custom"}}]}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"reasoning_tokens":7,"completion_tokens_details":{"reasoning_tokens":0,"audio_tokens":2}}}`), &chat))
+	require.NoError(t, kitutil.Unmarshal([]byte(`{"choices":[{"message":{"tool_calls":[{"type":"function","function":{"name":"\u2003"}},{"type":"function","function":{"name":"lookup","arguments":"{}"}},{"type":"vendor","custom":{"input":"custom"}}]}}],"usage":{"prompt_tokens":0,"completion_tokens":0,"reasoning_tokens":7,"completion_tokens_details":{"reasoning_tokens":0,"audio_tokens":2}}}`), &chat))
 	result, e := relayconvert.ConvertResponse(context.Background(), nil, types.RelayFormatOpenAIResponses, &chat)
 	require.NoError(t, e)
 	response := result.Value.(*dto.OpenAIResponsesResponse)
 	require.Len(t, response.Output, 2)
 	assert.Equal(t, "lookup", response.Output[0].Name)
-	assert.Equal(t, "custom", response.Output[1].Type)
+	assert.Equal(t, "vendor", response.Output[1].Type)
+	assert.JSONEq(t, `{"input":"custom"}`, string(response.Output[1].Arguments))
 	require.NotNil(t, response.Usage.OutputTokensDetails)
 	assert.Zero(t, response.Usage.OutputTokensDetails.ReasoningTokens)
 	assert.Equal(t, 2, response.Usage.OutputTokensDetails.AudioTokens)
@@ -184,4 +185,32 @@ func TestB13ReasoningSummaryWireAndChatRoundTrip(t *testing.T) {
 	back, err := relayconvert.ConvertResponse(context.Background(), nil, types.RelayFormatOpenAI, legacy)
 	require.NoError(t, err)
 	assert.Equal(t, "legacy", back.Value.(*dto.OpenAITextResponse).Choices[0].Message.GetReasoningContent())
+}
+
+func TestChatCustomResponseRequiresStringInput(t *testing.T) {
+	for _, tc := range []struct{ payload, input string }{
+		{`{"name":"edit","input":""}`, `""`},
+		{`{"name":"edit","input":"a\nb"}`, `"a\nb"`},
+		{`{"input":"text"}`, ""},
+		{`{"name":" ","input":"text"}`, ""},
+		{`{"name":"edit"}`, ""},
+		{`{"name":"edit","input":null}`, ""},
+		{`{"name":"edit","input":{"invalid":true}}`, ""},
+	} {
+		var chat dto.OpenAITextResponse
+		require.NoError(t, kitutil.UnmarshalJsonStr(`{"choices":[{"message":{"tool_calls":[{"type":"custom","id":"call1","custom":`+tc.payload+`}]}}]}`, &chat))
+		result, err := relayconvert.ConvertResponse(context.Background(), nil, types.RelayFormatOpenAIResponses, &chat)
+		if tc.input == "" {
+			assert.Error(t, err, tc.payload)
+			continue
+		}
+		require.NoError(t, err)
+		out := result.Value.(*dto.OpenAIResponsesResponse).Output
+		require.Len(t, out, 1)
+		assert.Equal(t, "custom_tool_call", out[0].Type)
+		assert.Equal(t, "edit", out[0].Name)
+		assert.Equal(t, "call1", out[0].CallId)
+		assert.JSONEq(t, tc.input, string(out[0].Input))
+		assert.Empty(t, out[0].Arguments)
+	}
 }

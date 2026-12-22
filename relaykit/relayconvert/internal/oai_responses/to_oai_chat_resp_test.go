@@ -240,8 +240,14 @@ func TestResponsesStreamEventToChatChunksCustomToolAndReasoning(t *testing.T) {
 
 	require.Len(t, chunks, 5)
 	assert.Equal(t, "thinking", chunks[1].Choices[0].Delta.GetReasoningContent())
-	assert.Equal(t, "apply_patch", chunks[2].Choices[0].Delta.ToolCalls[0].Function.Name)
-	assert.Equal(t, "patch body", chunks[3].Choices[0].Delta.ToolCalls[0].Function.Arguments)
+	start := chunks[2].Choices[0].Delta.ToolCalls[0]
+	require.NotNil(t, start.Custom)
+	assert.Equal(t, "custom", start.Type)
+	assert.Equal(t, "apply_patch", start.Custom.Name)
+	delta := chunks[3].Choices[0].Delta.ToolCalls[0]
+	require.NotNil(t, delta.Custom)
+	assert.Equal(t, "patch body", delta.Custom.Input)
+	assert.Empty(t, delta.Custom.Name)
 	require.NotNil(t, chunks[4].Choices[0].FinishReason)
 	assert.Equal(t, "content_filter", *chunks[4].Choices[0].FinishReason)
 }
@@ -458,4 +464,30 @@ func TestResponsesToChatPreservesDetachedCacheWriteLifetime(t *testing.T) {
 	source.InputTokensDetails.CacheWriteTokensDetails.TTL12hTokens = 1
 	assert.Equal(t, 200, usage.PromptTokensDetails.CacheWrite12hTokens())
 	assert.Equal(t, 200, usage.BillingUsage.OpenAIUsage.InputTokensDetails.CacheWrite12hTokens())
+}
+
+func TestCustomToolSnapshotAndBufferedDeltasUseFreeFormInput(t *testing.T) {
+	const expected = `[{"type":"custom","id":"call_patch","custom":{"name":"patch","input":"line 1\nline 2"}}]`
+	input := "line 1\nline 2"
+	item := dto.ResponsesOutput{Type: "custom_tool_call", Name: "patch", CallId: "call_patch", ID: "ct", Input: []byte(`"line 1\nline 2"`)}
+	response := &dto.OpenAIResponsesResponse{Output: []dto.ResponsesOutput{item}}
+	chat, _, err := ResponsesResponseToChatCompletionsResponse(response, "msg")
+	require.NoError(t, err)
+	assert.JSONEq(t, expected, string(chat.Choices[0].Message.ToolCalls))
+	item.Input = nil
+	buffer := NewResponsesBufferedAccumulator()
+	state := newTestResponsesStreamState()
+	for _, e := range []dto.ResponsesStreamResponse{
+		{Type: responsesEventOutputItemAdded, Item: &item},
+		{Type: responsesEventCustomToolInputDelta, ItemID: "ct", Delta: "line 1"},
+		{Type: responsesEventCustomToolInputDone, ItemID: "ct", Input: &input},
+		{Type: responsesEventCompleted, Response: response},
+	} {
+		buffer.ProcessEvent(&e)
+		mustStreamChunks(t, state, &e)
+	}
+	assert.Equal(t, "patch"+input, state.UsageText())
+	buffered, _, err := ResponsesResponseToChatCompletionsResponse(&dto.OpenAIResponsesResponse{Output: buffer.BuildOutput()}, "msg")
+	require.NoError(t, err)
+	assert.JSONEq(t, expected, string(buffered.Choices[0].Message.ToolCalls))
 }
