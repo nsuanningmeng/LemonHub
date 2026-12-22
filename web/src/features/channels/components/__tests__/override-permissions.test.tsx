@@ -31,7 +31,9 @@ import {
   waitFor,
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { CanceledError } from 'axios'
 import { useState } from 'react'
+import { toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -398,6 +400,74 @@ describe('restricted channel override editing', { timeout: 20000 }, () => {
     expect(put.mock.calls[0]?.[1]).toMatchObject({ name: 'Renamed channel' })
     expect(put.mock.calls[0]?.[1]).not.toHaveProperty('param_override')
     expect(put.mock.calls[0]?.[1]).not.toHaveProperty('header_override')
+  })
+
+  test('a pending mapping confirmation closes when sensitive write permission is revoked', async () => {
+    channel.model_mapping = '{"custom-model":"mapped"}'
+    const put = vi.spyOn(api, 'put')
+    render(<EditingHarness />)
+    await screen.findByDisplayValue('Existing channel')
+    fireEvent.change(await screen.findByPlaceholderText('gpt-3.5-turbo'), {
+      target: { value: 'missing-model' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Update Channel' }))
+    const confirm = await screen.findByText('Add and submit')
+    const { auth } = useAuthStore.getState()
+    await act(async () => {
+      useAuthStore.setState({
+        auth: {
+          ...auth,
+          user: {
+            id: 2,
+            username: 'writer',
+            role: ROLE.ADMIN,
+            permissions: {
+              admin_permissions: {
+                channel: { read: true, write: true, sensitive_write: false },
+              },
+            },
+          },
+        },
+      })
+    })
+    await waitFor(() => expect(confirm).not.toBeInTheDocument())
+    expect(put).not.toHaveBeenCalled()
+  })
+
+  test('canceling an update keeps the draft and retries without replacing hidden overrides', async () => {
+    let cancel!: (error: Error) => void
+    const pending = new Promise<never>((_, reject) => {
+      cancel = reject
+    })
+    const put = vi
+      .spyOn(api, 'put')
+      .mockReturnValueOnce(pending)
+      .mockResolvedValueOnce({
+        data: { success: false, message: 'Update denied' },
+      })
+      .mockResolvedValue({ data: { success: true } })
+    const showError = vi.spyOn(toast, 'error')
+    render(<EditingHarness />)
+    const name = await screen.findByDisplayValue('Existing channel')
+    fireEvent.change(name, { target: { value: 'Draft name' } })
+    const submit = screen.getByRole('button', { name: 'Update Channel' })
+    fireEvent.click(submit)
+    await waitFor(() => expect(submit).toBeDisabled())
+    await act(async () => cancel(new CanceledError('Update canceled')))
+    await waitFor(() => expect(submit).toBeEnabled())
+    expect(showError).not.toHaveBeenCalled()
+    expect(put).toHaveBeenCalledOnce()
+
+    fireEvent.click(submit)
+    await waitFor(() => expect(showError).toHaveBeenCalledWith('Update denied'))
+    await waitFor(() => expect(submit).toBeEnabled())
+    expect(name).toHaveValue('Draft name')
+    fireEvent.click(submit)
+    await waitFor(() => expect(put).toHaveBeenCalledTimes(3))
+    const retry = put.mock.calls[2]?.[1]
+    expect(retry).toMatchObject({ name: 'Draft name' })
+    expect(retry).not.toHaveProperty('param_override')
+    expect(retry).not.toHaveProperty('header_override')
   })
 
   test('explicit Clear on a hidden empty field submits only that override', async () => {

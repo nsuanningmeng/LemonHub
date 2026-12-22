@@ -636,6 +636,12 @@ export function ChannelMutateDrawer({
   const queryClient = useQueryClient()
   const { setOpen } = useChannels()
   const currentUser = useAuthStore((s) => s.auth.user)
+  const sessionId = useAuthStore((s) => s.auth.session?.sid)
+  const canWrite = hasPermission(
+    currentUser,
+    ADMIN_PERMISSION_RESOURCES.CHANNEL,
+    ADMIN_PERMISSION_ACTIONS.WRITE
+  )
   const canEditSensitive = hasPermission(
     currentUser,
     ADMIN_PERMISSION_RESOURCES.CHANNEL,
@@ -691,18 +697,31 @@ export function ChannelMutateDrawer({
   const isEditing = Boolean(currentRow)
   const channelId = currentRow?.id ?? null
   const sensitiveLocked = isEditing && !canEditSensitive
-  const keyOwner = useMemo(
+  const editorOwner = useMemo(
     () => ({
       open,
       channelId,
       userId: currentUser?.id,
+      sessionId,
+      canWrite,
+      canEditSensitive,
       canRevealChannelKey,
       canViewSecrets,
     }),
-    [open, channelId, currentUser?.id, canRevealChannelKey, canViewSecrets]
+    [
+      open,
+      channelId,
+      currentUser?.id,
+      sessionId,
+      canWrite,
+      canEditSensitive,
+      canRevealChannelKey,
+      canViewSecrets,
+    ]
   )
-  const keyOwnerRef = useRef<object | null>(keyOwner)
-  const channelKey = revealedKey?.owner === keyOwner ? revealedKey.value : null
+  const editorOwnerRef = useRef<object | null>(editorOwner)
+  const channelKey =
+    revealedKey?.owner === editorOwner ? revealedKey.value : null
 
   // Fetch channel details if editing
   const { data: channelData, isLoading: isChannelLoading } = useQuery({
@@ -747,14 +766,14 @@ export function ChannelMutateDrawer({
   } = useSecureVerification()
 
   useEffect(() => {
-    keyOwnerRef.current = keyOwner
+    editorOwnerRef.current = editorOwner
     setRevealedKey(null)
     setIsChannelKeyLoading(false)
     cancelVerification()
     return () => {
-      keyOwnerRef.current = null
+      editorOwnerRef.current = null
     }
-  }, [keyOwner, cancelVerification])
+  }, [editorOwner, cancelVerification])
 
   // Check if this is a multi-key channel
   const isMultiKeyChannel =
@@ -1477,7 +1496,7 @@ export function ChannelMutateDrawer({
         !channelId ||
         !open ||
         !canRevealChannelKey ||
-        keyOwnerRef.current !== keyOwner
+        editorOwnerRef.current !== editorOwner
       ) {
         return
       }
@@ -1485,22 +1504,24 @@ export function ChannelMutateDrawer({
       setIsChannelKeyLoading(true)
       try {
         const res = await getChannelKey(channelId, proofToken)
-        if (keyOwnerRef.current !== keyOwner) return
+        if (editorOwnerRef.current !== editorOwner) return
         if (!res.success) {
           throw new Error(res.message || t('Failed to fetch channel key'))
         }
 
         const keyValue = res.data?.key ?? ''
-        setRevealedKey({ owner: keyOwner, value: keyValue })
+        setRevealedKey({ owner: editorOwner, value: keyValue })
         toast.success(t('Channel key unlocked'))
         return res
       } catch (error) {
-        if (keyOwnerRef.current === keyOwner) throw error
+        if (editorOwnerRef.current === editorOwner) throw error
       } finally {
-        if (keyOwnerRef.current === keyOwner) setIsChannelKeyLoading(false)
+        if (editorOwnerRef.current === editorOwner) {
+          setIsChannelKeyLoading(false)
+        }
       }
     },
-    [channelId, t, keyOwner, open, canRevealChannelKey]
+    [channelId, t, editorOwner, open, canRevealChannelKey]
   )
 
   const handleRevealKey = useCallback(async () => {
@@ -1748,12 +1769,11 @@ export function ChannelMutateDrawer({
 
   useEffect(() => {
     return () => {
-      if (statusCodeRiskResolveRef.current) {
-        statusCodeRiskResolveRef.current(false)
-        statusCodeRiskResolveRef.current = null
-      }
+      // A confirmation belongs to the original channel and authorization scope.
+      if (statusCodeRiskResolveRef.current) handleStatusCodeRiskAction(false)
+      if (missingModelsResolveRef.current) handleMissingModelsAction('cancel')
     }
-  }, [])
+  }, [editorOwner, handleStatusCodeRiskAction, handleMissingModelsAction])
 
   const channelMutation = useChannelMutateForm({
     currentRow,
@@ -1769,6 +1789,7 @@ export function ChannelMutateDrawer({
   // Submit handler
   const onSubmit = useCallback(
     async (data: ChannelFormValues) => {
+      if (!open || editorOwnerRef.current !== editorOwner) return
       if (isEditing && !channelData?.data) return
       // Validate key is required when creating
       if (!isEditing && !data.key?.trim()) {
@@ -1814,7 +1835,7 @@ export function ChannelMutateDrawer({
         )
         if (riskyRedirects.length > 0) {
           const confirmed = await confirmStatusCodeRisk(riskyRedirects)
-          if (!confirmed) return
+          if (!confirmed || editorOwnerRef.current !== editorOwner) return
         }
       }
 
@@ -1853,7 +1874,10 @@ export function ChannelMutateDrawer({
 
         if (shouldPromptMissing) {
           const confirmAction = await confirmMissingModelMappings(missingModels)
-          if (confirmAction === 'cancel') {
+          if (
+            confirmAction === 'cancel' ||
+            editorOwnerRef.current !== editorOwner
+          ) {
             return
           }
           if (confirmAction === 'add') {
@@ -1866,9 +1890,11 @@ export function ChannelMutateDrawer({
         }
       }
 
-      await channelMutation.mutateAsync(data)
+      channelMutation.mutate(data)
     },
     [
+      open,
+      editorOwner,
       isEditing,
       channelData?.data,
       sensitiveLocked,
