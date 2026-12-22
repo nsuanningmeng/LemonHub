@@ -66,6 +66,7 @@ const (
 type responseNativeCall struct {
 	itemAdded      bool
 	itemDone       bool
+	inputEnd       int // one past the last buffered function or custom input frame
 	implicit       bool
 	outputIndex    *int
 	tool           toolcompat.ResponseTool
@@ -102,8 +103,9 @@ func (call *responseNativeCall) matchesInput(before, after string) bool {
 }
 
 type responseToolEvent struct {
-	event dto.ResponsesStreamResponse
-	data  string
+	event      dto.ResponsesStreamResponse
+	data       string
+	finalInput *responseNativeCall
 }
 
 type responseFunction struct {
@@ -532,6 +534,9 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 	}
 	if len(delta) > toolcompat.MaxCallBytes-args.deltas.Len() || len(snapshot) > toolcompat.MaxCallBytes {
 		return toolcompat.ErrResponseTooLarge
+	}
+	if phase == callArguments && args.itemAdded && (kind == "function" || kind == "custom") && (delta != "" || snapshot != "") {
+		args.inputEnd = len(t.held) + 1
 	}
 	if delta != "" {
 		if args.snapshot != "" && kind != "tool_search" {
@@ -1193,6 +1198,15 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 		if len(t.calls) > 0 {
 			t.held = nil
 			return t.callEvents(frame)
+		}
+		// Some providers finish with only added + input + completed.
+		// Only the validated batch identifies which input was complete.
+		if len(frame.event.Response.Output) == 0 {
+			for _, call := range t.native {
+				if !call.itemDone && call.inputEnd > 0 {
+					t.held[call.inputEnd-1].finalInput = call
+				}
+			}
 		}
 	} else if err := t.checkNativeSnapshot(frame.event.Response, otherTerminal); err != nil {
 		return nil, err

@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"net/http"
@@ -430,8 +431,15 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			} else {
 				quality.observeEvent(&streamResponse)
+				if call := frame.finalInput; call != nil {
+					quality.tool, quality.finished = true, true
+					if accumulator.usage == nil {
+						delivered.output(call.outputIndex, call.itemID, call.callID).snapshot = cmp.Or(call.snapshot, call.deltas.String())
+						delivered.generated = true
+					}
+				}
 				if pendingItems > 0 {
-					if streamResponse.Type == dto.ResponsesOutputTypeItemDone && streamResponse.Item != nil && responsesClientCall(streamResponse.Item) {
+					if frame.finalInput != nil || streamResponse.Type == dto.ResponsesOutputTypeItemDone && streamResponse.Item != nil && responsesClientCall(streamResponse.Item) {
 						pendingItems--
 					}
 					// Actual usage applies once there is usable output. With
@@ -452,8 +460,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 						switch streamResponse.Type {
 						case "response.function_call_arguments.delta", "response.function_call_arguments.done",
 							"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
-							// A fragment cannot be executed. The delivered item.done
-							// carries the complete input for partial settlement.
+							// Count only item.done or the final input identified above.
 						default:
 							delivered.observe(&streamResponse, tools)
 						}

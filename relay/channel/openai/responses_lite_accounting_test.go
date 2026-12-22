@@ -1,6 +1,7 @@
 package openai
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,51 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func TestResponsesLiteDeliveryWithoutItemDone(t *testing.T) {
+	const added = `{"type":"response.output_item.added","output_index":0,"item":{"type":"custom_tool_call","namespace":"functions","name":"exec","id":"ct","call_id":"call_test_2","input":""}}`
+	const first = `{"type":"response.custom_tool_call_input.delta","output_index":0,"delta":"text("}`
+	const last = `{"type":"response.custom_tool_call_input.delta","item_id":"ct","delta":"1)"}`
+	const inputDone = `{"type":"response.custom_tool_call_input.done","item_id":"ct","input":"text(1)"}`
+	const itemDone = `{"type":"response.output_item.done","output_index":0,"item":` + liteCustom + `}`
+	const parallel = `{"type":"response.output_item.done","output_index":1,"item":` + liteCall + `}`
+	const completed = `{"type":"response.completed","response":{"status":"completed"}}`
+	for _, tc := range []struct {
+		name, cancelAfter string
+		events            []string
+		delivered         bool
+	}{
+		{"partial input", `"delta":"text("`, []string{first, last}, false},
+		{"last fragment", `"delta":"1)"`, []string{first, last}, true},
+		{"only input done", `"input":"text(1)"`, []string{inputDone}, true},
+		{"explicit item still pending", `"delta":"1)"`, []string{first, last, itemDone}, false},
+		{"parallel item withheld", `"delta":"1)"`, []string{first, last, parallel}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			w := &responsesCancelOnFlushWriter{ResponseRecorder: httptest.NewRecorder(), cancel: cancel, match: tc.cancelAfter}
+			c, info := streamFrameFixture(t, w)
+			c.Request = c.Request.WithContext(ctx)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr("{"+liteInput+"}", &req))
+			info.Request, info.RelayFormat, info.RelayMode = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
+			frames := append([]string{added}, tc.events...)
+			body := "data: " + strings.Join(append(frames, completed), "\n\ndata: ") + "\n\n"
+			usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			require.Contains(t, w.Body.String(), tc.cancelAfter)
+			assert.NotContains(t, w.Body.String(), "response.completed")
+			assert.NotContains(t, w.Body.String(), "response.output_item.done")
+			if tc.delivered {
+				assert.Equal(t, service.CountTextToken("text(1)", info.UpstreamModelName), usage.CompletionTokens)
+			} else {
+				assert.Zero(t, usage.TotalTokens)
+			}
+		})
+	}
+}
 
 func TestResponsesLiteCustomUsageWithoutUpstreamTotals(t *testing.T) {
 	const added = `{"type":"response.output_item.added","output_index":0,"item":{"type":"custom_tool_call","namespace":"functions","name":"exec","id":"ct","call_id":"call_test_2","input":""}}`
