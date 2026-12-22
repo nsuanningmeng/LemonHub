@@ -25,17 +25,23 @@ func TestResponsesLiteDeliveryWithoutItemDone(t *testing.T) {
 	const inputDone = `{"type":"response.custom_tool_call_input.done","item_id":"ct","input":"text(1)"}`
 	const itemDone = `{"type":"response.output_item.done","output_index":0,"item":` + liteCustom + `}`
 	const parallel = `{"type":"response.output_item.done","output_index":1,"item":` + liteCall + `}`
+	const trailing = `{"type":"response.output_text.delta","output_index":1,"item_id":"msg","delta":"Undelivered text after the tool"}`
+	const progress = `{"type":"response.in_progress","response":{"status":"in_progress","output":[` + liteCustom + `]}}`
 	const completed = `{"type":"response.completed","response":{"status":"completed"}}`
 	for _, tc := range []struct {
 		name, cancelAfter string
 		events            []string
 		delivered         bool
 	}{
-		{"partial input", `"delta":"text("`, []string{first, last}, false},
-		{"last fragment", `"delta":"1)"`, []string{first, last}, true},
-		{"only input done", `"input":"text(1)"`, []string{inputDone}, true},
-		{"explicit item still pending", `"delta":"1)"`, []string{first, last, itemDone}, false},
-		{"parallel item withheld", `"delta":"1)"`, []string{first, last, parallel}, true},
+		{"partial input", `"delta":"text("`, []string{added, first, last}, false},
+		{"last fragment", `"delta":"1)"`, []string{added, first, last}, true},
+		{"only input done", `"input":"text(1)"`, []string{added, inputDone}, true},
+		{"explicit item still pending", `"delta":"1)"`, []string{added, first, last, itemDone}, false},
+		{"parallel item withheld", `"delta":"1)"`, []string{added, first, last, parallel}, true},
+		{"text withheld after last fragment", `"delta":"1)"`, []string{added, first, last, trailing}, true},
+		{"text withheld after item done", "response.output_item.done", []string{added, first, last, itemDone, trailing}, true},
+		{"identity not delivered", `"delta":"1)"`, []string{strings.Replace(added, `"call_id":"call_test_2",`, "", 1), first, last, progress}, false},
+		{"name not delivered", `"delta":"1)"`, []string{strings.Replace(added, `"name":"exec",`, "", 1), first, last, progress}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
@@ -46,14 +52,18 @@ func TestResponsesLiteDeliveryWithoutItemDone(t *testing.T) {
 			var req dto.OpenAIResponsesRequest
 			require.NoError(t, common.UnmarshalJsonStr("{"+liteInput+"}", &req))
 			info.Request, info.RelayFormat, info.RelayMode = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
-			frames := append([]string{added}, tc.events...)
-			body := "data: " + strings.Join(append(frames, completed), "\n\ndata: ") + "\n\n"
+			body := "data: " + strings.Join(append(tc.events, completed), "\n\ndata: ") + "\n\n"
 			usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
 			require.Nil(t, err)
 			require.NotNil(t, usage)
 			require.Contains(t, w.Body.String(), tc.cancelAfter)
 			assert.NotContains(t, w.Body.String(), "response.completed")
-			assert.NotContains(t, w.Body.String(), "response.output_item.done")
+			assert.NotContains(t, w.Body.String(), "Undelivered text")
+			assert.NotContains(t, w.Body.String(), "response.in_progress")
+			assert.NotContains(t, w.Body.String(), "call_test_1")
+			if tc.cancelAfter != "response.output_item.done" {
+				assert.NotContains(t, w.Body.String(), "response.output_item.done")
+			}
 			if tc.delivered {
 				assert.Equal(t, service.CountTextToken("text(1)", info.UpstreamModelName), usage.CompletionTokens)
 			} else {

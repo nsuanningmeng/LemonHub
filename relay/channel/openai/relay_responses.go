@@ -423,6 +423,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			}
 			if err := helper.ResponseChunkData(c, streamResponse, string(publicData)); err != nil {
 				sr.Stop(nil)
+				// Even after the last tool, queued text can still be withheld.
+				if tools != nil && len(tools.native) > 0 {
+					tools.abortedBatch = true
+				}
 				if c.Request.Context().Err() != nil {
 					info.MarkDownstreamCancelled()
 				} else if pendingItems > 0 {
@@ -434,7 +438,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				if call := frame.finalInput; call != nil {
 					quality.tool, quality.finished = true, true
 					if accumulator.usage == nil {
-						delivered.output(call.outputIndex, call.itemID, call.callID).snapshot = cmp.Or(call.snapshot, call.deltas.String())
+						delivered.output(call.outputIndex, call.itemID, call.callID).snapshot = cmp.Or(call.deltas.String(), call.snapshot)
 						delivered.generated = true
 					}
 				}

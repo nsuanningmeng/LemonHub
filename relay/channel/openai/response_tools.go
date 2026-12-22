@@ -535,7 +535,10 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 	if len(delta) > toolcompat.MaxCallBytes-args.deltas.Len() || len(snapshot) > toolcompat.MaxCallBytes {
 		return toolcompat.ErrResponseTooLarge
 	}
-	if phase == callArguments && args.itemAdded && (kind == "function" || kind == "custom") && (delta != "" || snapshot != "") {
+	// A later progress snapshot can supply a missing name or call ID.
+	// It cannot make an earlier input independently usable on disconnect.
+	if phase == callArguments && args.itemAdded && args.callID != "" && key.Name != "" &&
+		(kind == "function" || kind == "custom") && (delta != "" || snapshot != "") {
 		args.inputEnd = len(t.held) + 1
 	}
 	if delta != "" {
