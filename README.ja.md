@@ -136,6 +136,8 @@ LemonHub の紹介報酬システムには、以下の機能があります:
 
 ### Docker Compose を使う（推奨）
 
+既存の環境では、Redis を再作成する前に[現在のデータボリュームと永続化設定](./README.md#keeping-gpt-channel-affinity-across-restarts)を確認してください。
+
 ```bash
 git clone https://github.com/nsuanningmeng/LemonHub.git
 cd LemonHub
@@ -155,14 +157,14 @@ docker compose up -d
 docker pull ghcr.io/nsuanningmeng/lemonhub:latest
 
 # SQLite（デフォルト。データを永続化するため /data をマウントします）
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e TZ=Asia/Shanghai \
   -v ./data:/data \
   ghcr.io/nsuanningmeng/lemonhub:latest
 
 # リモート MySQL（ホストと認証情報を変更してください。コンテナから到達できるホストが必要です）
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e SQL_DSN="user:password@tcp(db.example.internal:3306)/lemonhub" \
   -e TZ=Asia/Shanghai \

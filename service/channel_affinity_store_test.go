@@ -77,6 +77,7 @@ func TestChannelAffinityAcrossLocalRestart(t *testing.T) {
 
 	useFreshAffinityStore(t, nil)
 	require.NoError(t, RestoreChannelAffinityCache(dir))
+	assert.NoFileExists(t, path, "a crash must not leave a replayable snapshot")
 	_, found = GetPreferredChannelByAffinity(codexAffinityRequest(t), "gpt-5", "other")
 	assert.False(t, found)
 	restored := codexAffinityRequest(t)
@@ -99,18 +100,21 @@ func TestChannelAffinityRestartPreservesOriginalExpiry(t *testing.T) {
 	dir := t.TempDir()
 	useFreshAffinityStore(t, nil)
 	rule := operation_setting.GetChannelAffinitySetting().Rules[0]
-	suffix := buildChannelAffinityCacheKeySuffix(rule, "gpt-5", "default", "private-session-value")
-	key := getChannelAffinityCache().FullKey(suffix)
+	cache := getChannelAffinityCache()
+	key := cache.FullKey(buildChannelAffinityCacheKeySuffix(rule, "gpt-5", "default", "private-session-value"))
+	expiredKey := cache.FullKey(buildChannelAffinityCacheKeySuffix(rule, "gpt-5", "other", "private-session-value"))
 	expires := time.Now().Add(5 * time.Minute).UnixMilli()
 	data, err := common.Marshal(map[string]channelBinding{
-		key:             {ChannelID: 23, ExpiresAt: expires},
-		key + "expired": {ChannelID: 24, ExpiresAt: 1},
+		key:        {ChannelID: 23, ExpiresAt: expires},
+		expiredKey: {ChannelID: 24, ExpiresAt: 1},
 	})
 	require.NoError(t, err)
 	path := filepath.Join(dir, channelAffinitySnapshot)
 	require.NoError(t, os.WriteFile(path, data, 0600))
 	require.NoError(t, RestoreChannelAffinityCache(dir))
 	assert.Equal(t, 1, GetChannelAffinityCacheStats().Total)
+	_, found := GetPreferredChannelByAffinity(codexAffinityRequest(t), "gpt-5", "other")
+	assert.False(t, found, "a binding that expired while offline cannot be reused")
 	id, found := GetPreferredChannelByAffinity(codexAffinityRequest(t), "gpt-5", "default")
 	require.True(t, found)
 	assert.Equal(t, 23, id)
@@ -120,6 +124,24 @@ func TestChannelAffinityRestartPreservesOriginalExpiry(t *testing.T) {
 	var saved map[string]channelBinding
 	require.NoError(t, common.Unmarshal(data, &saved))
 	assert.Equal(t, expires, saved[key].ExpiresAt, "a restart must not renew the TTL")
+}
+
+func TestChannelAffinityCorruptSnapshotDoesNotBlockNewBindings(t *testing.T) {
+	dir := t.TempDir()
+	useFreshAffinityStore(t, nil)
+	path := filepath.Join(dir, channelAffinitySnapshot)
+	require.NoError(t, os.WriteFile(path, []byte(`{"partial":`), 0600))
+	require.Error(t, RestoreChannelAffinityCache(dir))
+	ctx := codexAffinityRequest(t)
+	_, found := GetPreferredChannelByAffinity(ctx, "gpt-5", "default")
+	require.False(t, found)
+	RecordChannelAffinity(ctx, 51)
+	require.NoError(t, SaveChannelAffinityCache(dir))
+	useFreshAffinityStore(t, nil)
+	require.NoError(t, RestoreChannelAffinityCache(dir))
+	id, found := GetPreferredChannelByAffinity(codexAffinityRequest(t), "gpt-5", "default")
+	require.True(t, found)
+	assert.Equal(t, 51, id)
 }
 
 func TestChannelAffinityRestartWithExistingRedis(t *testing.T) {

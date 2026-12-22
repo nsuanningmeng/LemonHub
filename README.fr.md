@@ -136,6 +136,8 @@ Le système de parrainage de LemonHub comprend :
 
 ### Docker Compose (recommandé)
 
+Pour une installation existante, [vérifiez le volume et les paramètres de persistance de Redis](./README.md#keeping-gpt-channel-affinity-across-restarts) avant de recréer son conteneur.
+
 ```bash
 git clone https://github.com/nsuanningmeng/LemonHub.git
 cd LemonHub
@@ -155,7 +157,7 @@ docker compose up -d
 docker pull ghcr.io/nsuanningmeng/lemonhub:latest
 
 # SQLite par défaut : montez /data pour conserver les données.
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e TZ=Asia/Shanghai \
   -v ./data:/data \
@@ -163,7 +165,7 @@ docker run --name lemonhub -d --restart always \
 
 # MySQL distant : remplacez l'hôte et les identifiants ; l'hôte doit être
 # accessible depuis le conteneur.
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e SQL_DSN="user:password@tcp(db.example.internal:3306)/lemonhub" \
   -e TZ=Asia/Shanghai \

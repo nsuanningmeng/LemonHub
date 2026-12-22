@@ -136,6 +136,8 @@ LemonHub 的邀請返佣系統包括：
 
 ### Docker Compose（推薦）
 
+已有部署請先[確認原有 Redis 資料卷和持久化設定](./README.zh_CN.md#重启后复用-gpt-渠道)，再決定是否重建 Redis。
+
 ```bash
 git clone https://github.com/nsuanningmeng/LemonHub.git
 cd LemonHub
@@ -155,14 +157,14 @@ docker compose up -d
 docker pull ghcr.io/nsuanningmeng/lemonhub:latest
 
 # SQLite（預設 —— 須掛載 /data 才能持續保存資料）
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e TZ=Asia/Shanghai \
   -v ./data:/data \
   ghcr.io/nsuanningmeng/lemonhub:latest
 
 # 遠端 MySQL（請替換主機名稱與憑證；容器必須能連線至該主機）
-docker run --name lemonhub -d --restart always \
+docker run --name lemonhub -d --restart always --stop-timeout 130 \
   -p 3000:3000 \
   -e SQL_DSN="user:password@tcp(db.example.internal:3306)/lemonhub" \
   -e TZ=Asia/Shanghai \

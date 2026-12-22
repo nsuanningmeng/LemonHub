@@ -268,9 +268,13 @@ LemonHub 保留 new-api 的网关能力，包括：
 默认的 `codex cli trace` 规则用请求分组和 `prompt_cache_key` 绑定 GPT `/v1/responses` 请求最后成功的渠道。每次成功后有效期默认续至一小时，停机时间也计入。重启后仍会检查渠道是否可用。GPT 提示词缓存由上游管理，前缀变化、切换上游账号（包括多密钥轮换）或上游缓存过期都可能导致未命中。
 
 - **使用 Redis** 时，保持同一 Redis 实例和逻辑库。只重启应用可用 `docker compose restart new-api`。随附的 Compose 为 Redis 使用独立命名卷和每秒同步的 AOF。请保留数据卷，避免执行 `docker compose down -v`。
-- **单实例未使用 Redis** 时，Docker 镜像在正常停机后将渠道绑定保存到 `/data/channel-affinity-v1.json`，下次启动读取后删除快照。请持久挂载 `/data`，给容器留足停机时间（默认配置可用 `docker stop -t 130 lemonhub`）。强制终止或崩溃时无法生成快照。源码部署可将 `CHANNEL_AFFINITY_CACHE_DIR` 设为该实例独占的可写持久化目录。快照使用亲和键摘要，不保存请求正文和缓存命中统计。
+- **单实例未使用 Redis** 时，Docker 镜像在正常停机时将渠道绑定保存到 `/data/channel-affinity-v1.json`，下次启动读取后删除快照。请持久挂载 `/data`，给容器留足停机时间（默认配置可用 `docker stop -t 130 lemonhub`）。旧版仅存在内存中的绑定、强制终止或崩溃时未保存的绑定无法恢复。快照使用亲和键摘要，不保存请求正文和缓存命中统计。
 
-**已有 Compose 部署升级前**，请确认 Redis 原有的 `/data` 挂载。新命名卷不会自动继承旧匿名卷的数据。仅更新应用时可用 `docker compose up -d --no-deps new-api` 保持原 Redis 运行。需要迁移 Redis 时，先备份并验证可恢复性。若原实例仅使用 RDB，按 [Redis 持久化指南](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) 在运行中的原实例启用 AOF 并确认重写成功，再停止写入并复用或完整迁移原数据目录。仅复制 `dump.rdb` 后直接以 AOF 模式启动可能丢失数据。
+`CHANNEL_AFFINITY_CACHE_DIR` 必须指向实例独占、已存在且可写的持久化目录。Docker 镜像默认使用 `/data`，源码部署默认关闭。多副本应共用 Redis。若多个容器共用 `/data`，请指定独立目录或设置 `CHANNEL_AFFINITY_CACHE_DIR=` 关闭本地快照。
+
+**已有 Compose 部署升级前**，请确认 Redis 原有的 `/data` 挂载。新命名卷不会自动继承旧匿名卷的数据。仅更新应用时，在原 Compose 配置指定目标镜像，执行 `docker compose pull new-api` 和 `docker compose up -d --no-deps new-api`，保持原 Redis 运行。
+
+如需迁移 Redis，先备份并验证可恢复性。若原实例仅使用 RDB，按 [Redis 持久化指南](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/) 在运行中的原实例启用 AOF 并确认重写成功。停止写入并正常关闭 Redis 后，复用或完整迁移原数据目录，保留原 Redis 版本。仅复制 `dump.rdb` 后直接以 AOF 模式启动可能丢失数据。
 
 ## 基于 new-api
 
