@@ -321,8 +321,15 @@ func TestStripeCheckoutBindsNewOrdersAndPreservesLegacyPayments(t *testing.T) {
 	for _, ref := range []string{legacy, stripeTradeNo("cs_current")} {
 		event := map[string]any{"id": "cs_elsewhere", "client_reference_id": ref, "payment_link": "plink_external", "status": "complete", "payment_status": "paid", "payment_intent": "pi_elsewhere", "amount_total": 100}
 		assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", event))
+		event["metadata"] = map[string]any{"lemonhub_order": "session_v1"}
+		event["id"] = "cs_current"
+		assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", event))
 	}
-	event := map[string]any{"id": "cs_current", "client_reference_id": stripeTradeNo("cs_elsewhere"), "status": "complete", "payment_status": "paid", "payment_intent": "pi_current", "amount_total": 100}
+	event := map[string]any{
+		"id": "cs_current", "metadata": map[string]any{"lemonhub_order": "session_v1"},
+		"client_reference_id": legacy, "status": "complete", "payment_status": "paid",
+		"payment_intent": "pi_current", "amount_total": 100,
+	}
 	require.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", event))
 	current, err := model.FindTopUpByTradeNo(stripeTradeNo("cs_current"))
 	require.NoError(t, err)
@@ -332,6 +339,7 @@ func TestStripeCheckoutBindsNewOrdersAndPreservesLegacyPayments(t *testing.T) {
 	require.NoError(t, err)
 	require.NotNil(t, previous)
 	assert.Equal(t, common.TopUpStatusPending, previous.Status)
+	delete(event, "metadata")
 	event["client_reference_id"], event["id"], event["payment_intent"] = legacy, "cs_previous", "pi_previous"
 	for range 2 {
 		require.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", event))
