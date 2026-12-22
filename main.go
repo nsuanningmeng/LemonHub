@@ -268,6 +268,9 @@ func main() {
 	if err := riskgate.Shutdown(ctx); err != nil {
 		common.SysError("content review writes did not drain")
 	}
+	if err := controller.WaitForAccountEmails(ctx); err != nil {
+		common.SysError("account email deliveries did not drain")
+	}
 	if err := service.SaveChannelAffinityCache(affinityCacheDir); err != nil {
 		common.SysError("failed to save local channel affinity cache: " + err.Error())
 	}

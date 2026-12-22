@@ -46,7 +46,7 @@ func sendResendEmail(apiKey, from, subject, receiver, content string) error {
 	apiKey = strings.TrimSpace(apiKey)
 	sender, _ := mail.ParseAddress(strings.TrimSpace(from))
 	if sender.Name == "" {
-		sender.Name = SystemName
+		sender.Name = EmailSystemName()
 	}
 	if strings.ContainsAny(receiver, "\r\n\x00") || strings.ContainsAny(subject, "\r\n\x00") || strings.ContainsAny(sender.Name, "\r\n\x00") {
 		return errors.New("Invalid email header value")

@@ -1271,8 +1271,18 @@ func (user *User) fillByExternalIdentity(column, subject string, siteId int) err
 // ever exist (no unique index on these columns), the identifier must still
 // report taken instead of silently allowing more duplicates.
 func IsEmailAlreadyTaken(email string, siteId int) bool {
+	taken, _ := EmailAlreadyTaken(email, siteId)
+	return taken
+}
+
+// EmailAlreadyTaken lets mail delivery fail closed on a lookup error.
+func EmailAlreadyTaken(email string, siteId int) (bool, error) {
 	email = NormalizeEmail(email)
-	return email != "" && emailQuery(DB, email, siteId).Limit(1).Find(&User{}).RowsAffected > 0
+	if email == "" {
+		return false, nil
+	}
+	result := emailQuery(DB, email, siteId).Select("id").Limit(1).Find(&User{})
+	return result.RowsAffected > 0, result.Error
 }
 
 // BindUserEmail sets the user's email after re-verifying same-site uniqueness

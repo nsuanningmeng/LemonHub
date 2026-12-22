@@ -37,11 +37,14 @@ func setupSharedVerification(t *testing.T) (*gorm.DB, *miniredis.Miniredis) {
 	previousClient := common.RDB
 	common.RDB = redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
 	common.RedisEnabled = true
+	previousLogin := common.PasswordLoginEnabled
+	common.PasswordLoginEnabled = true
 	previousRegister, previousPassword, previousVerify := common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled
 	previousGift, previousToken := common.QuotaForNewUser, constant.GenerateDefaultToken
 	common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled = true, true, true
 	common.QuotaForNewUser, constant.GenerateDefaultToken = 0, false
 	t.Cleanup(func() {
+		common.PasswordLoginEnabled = previousLogin
 		common.RDB.Close()
 		common.RDB = previousClient
 		common.RegisterEnabled, common.PasswordRegisterEnabled, common.EmailVerificationEnabled = previousRegister, previousPassword, previousVerify
@@ -171,6 +174,7 @@ func TestSharedVerificationRegistrationAndEmailBinding(t *testing.T) {
 		common.EmailDomainRestrictionEnabled, common.EmailDomainWhitelist = previousRestricted, previousDomains
 	})
 	response := verificationRequest(SendEmailVerification, 7, 0, "/verify?email=New%40Example.TEST", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
 	require.Equal(t, true, verificationResponse(t, response)["success"])
 	message := <-smtp.messages
 	match := regexp.MustCompile(`<strong>([^<]+)</strong>`).FindStringSubmatch(message)
@@ -216,6 +220,7 @@ func TestSharedVerificationResetIsSiteScopedAndConsumedBeforeBusinessFailure(t *
 	}
 	key := passwordResetVerificationKey("reset@example.test", 7)
 	response := verificationRequest(SendPasswordResetEmail, 7, 0, "/reset/send?email=Reset%40Example.TEST", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
 	require.Equal(t, true, verificationResponse(t, response)["success"])
 	message := <-smtp.messages
 	link := regexp.MustCompile(`href='([^']+)'`).FindStringSubmatch(message)
@@ -231,6 +236,14 @@ func TestSharedVerificationResetIsSiteScopedAndConsumedBeforeBusinessFailure(t *
 	require.NoError(t, err)
 	assert.False(t, verified, "a rolling upgrade must not let an older node redeem a bound reset")
 	body := fmt.Sprintf(`{"email":"Reset@Example.TEST","token":%q}`, code)
+	common.PasswordLoginEnabled = false
+	blocked := verificationRequest(SendPasswordResetEmail, 7, 0, "/reset/send?email=reset@example.test", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
+	assert.Equal(t, false, verificationResponse(t, blocked)["success"])
+	assert.Empty(t, smtp.messages)
+	blocked = verificationRequest(ResetPassword, 7, 0, "/reset", body)
+	assert.Equal(t, false, verificationResponse(t, blocked)["success"])
+	common.PasswordLoginEnabled = true
 	response = verificationRequest(ResetPassword, 8, 0, "/reset", body)
 	assert.Equal(t, false, verificationResponse(t, response)["success"])
 	response = verificationRequest(ResetPassword, 7, 0, "/reset", body)
@@ -303,10 +316,13 @@ func TestSharedVerificationStorageFailurePreventsMailAndAccountMutation(t *testi
 	require.NoError(t, db.Create(&user).Error)
 	server.SetError("ERR forced storage failure")
 	response := verificationRequest(SendEmailVerification, 7, 0, "/verify?email=new@example.test", "")
-	assert.Equal(t, false, verificationResponse(t, response)["success"])
-	assert.Contains(t, response.Body.String(), common.ErrVerificationStoreUnavailable.Error())
+	require.NoError(t, WaitForAccountEmails(t.Context()))
+	assert.Equal(t, true, verificationResponse(t, response)["success"])
+	assert.NotContains(t, response.Body.String(), common.ErrVerificationStoreUnavailable.Error())
 	known := verificationRequest(SendPasswordResetEmail, 7, 0, "/reset/send?email=existing@example.test", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
 	unknown := verificationRequest(SendPasswordResetEmail, 7, 0, "/reset/send?email=absent@example.test", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
 	assert.Equal(t, known.Body.String(), unknown.Body.String(), "storage errors must not reveal account existence")
 	assert.Equal(t, true, verificationResponse(t, known)["success"])
 	assert.Zero(t, smtp.accepts.Load(), "unconfirmed code storage must never initiate delivery")
@@ -319,15 +335,15 @@ func TestSharedVerificationStorageFailurePreventsMailAndAccountMutation(t *testi
 func TestSharedVerificationFailedOlderDeliveryPreservesResend(t *testing.T) {
 	setupSharedVerification(t)
 	smtp := startVerificationSMTP(t, true)
-	firstResult := make(chan *httptest.ResponseRecorder, 1)
 	target := "/verify?email=" + url.QueryEscape("resend@example.test")
-	go func() { firstResult <- verificationRequest(SendEmailVerification, 7, 0, target, "") }()
+	first := verificationRequest(SendEmailVerification, 7, 0, target, "")
 	firstMessage := <-smtp.messages
 	response := verificationRequest(SendEmailVerification, 7, 0, target, "")
 	require.Equal(t, true, verificationResponse(t, response)["success"])
 	secondMessage := <-smtp.messages
 	close(smtp.gate)
-	assert.Equal(t, false, verificationResponse(t, <-firstResult)["success"])
+	require.NoError(t, WaitForAccountEmails(t.Context()))
+	assert.Equal(t, first.Body.String(), response.Body.String(), "SMTP outcome must not be observable")
 	codePattern := regexp.MustCompile(`<strong>([^<]+)</strong>`)
 	oldCode, newCode := codePattern.FindStringSubmatch(firstMessage), codePattern.FindStringSubmatch(secondMessage)
 	require.Len(t, oldCode, 2)
@@ -348,6 +364,7 @@ func TestResetDeliveryUsesUniqueStoredAddressAndRejectsMalformedBody(t *testing.
 	const path = "/reset/send?email=user%2Btag%40example.test"
 	require.NoError(t, db.Create(&model.User{Username: "old", Email: email, SiteId: 7, Password: "old", AffCode: "one"}).Error)
 	sent := verificationRequest(SendPasswordResetEmail, 7, 0, path, "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
 	require.Equal(t, true, verificationResponse(t, sent)["success"])
 	require.Len(t, smtp.messages, 1)
 	message := <-smtp.messages
@@ -368,6 +385,7 @@ func TestResetDeliveryUsesUniqueStoredAddressAndRejectsMalformedBody(t *testing.
 
 	require.NoError(t, db.Create(&model.User{Username: "duplicate", Email: strings.ToLower(email), SiteId: 7, AffCode: "two"}).Error)
 	resp := verificationRequest(SendPasswordResetEmail, 7, 0, path, "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
 	assert.JSONEq(t, sent.Body.String(), resp.Body.String())
 	assert.Empty(t, smtp.messages, "ambiguous emails must not receive a reset link")
 }
@@ -375,6 +393,7 @@ func TestResetDeliveryUsesUniqueStoredAddressAndRejectsMalformedBody(t *testing.
 func issueResetRequest(t *testing.T, smtp *verificationSMTP, siteID int, email string) string {
 	t.Helper()
 	response := verificationRequest(SendPasswordResetEmail, siteID, 0, "/reset/send?email="+url.QueryEscape(email), "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
 	require.Equal(t, true, verificationResponse(t, response)["success"])
 	require.Len(t, smtp.messages, 1)
 	link := regexp.MustCompile(`href='([^']+)'`).FindStringSubmatch(<-smtp.messages)
@@ -473,4 +492,28 @@ func TestPasswordResetFailedDeliveryRevokesBoundToken(t *testing.T) {
 	require.NoError(t, db.First(&current, user.Id).Error)
 	assert.Equal(t, user.Password, current.Password)
 	assert.Equal(t, user.AuthVersion, current.AuthVersion)
+}
+
+func TestVerificationDeliveryHidesTakenAddressesAndKeepsAuthenticatedBinding(t *testing.T) {
+	db, _ := setupSharedVerification(t)
+	smtp := startVerificationSMTP(t, false)
+	u := model.User{Username: "registered", SiteId: 7, Email: "taken@example.test"}
+	require.NoError(t, db.Create(&u).Error)
+	taken := verificationRequest(SendEmailVerification, 7, 0, "/verify?email=taken@example.test", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
+	assert.Zero(t, smtp.accepts.Load())
+	otherSite := verificationRequest(SendEmailVerification, 8, 0, "/verify?email=taken@example.test", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
+	assert.Equal(t, taken.Body.String(), otherSite.Body.String())
+	require.Len(t, smtp.messages, 1)
+
+	common.RegisterEnabled = false
+	closed := verificationRequest(SendEmailVerification, 7, 0, "/verify?email=new@example.test", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
+	assert.Equal(t, false, verificationResponse(t, closed)["success"])
+	require.Len(t, smtp.messages, 1)
+	binding := verificationRequest(SendEmailVerification, 7, u.Id, "/verify?email=new@example.test", "")
+	require.NoError(t, WaitForAccountEmails(t.Context()))
+	assert.Equal(t, true, verificationResponse(t, binding)["success"])
+	require.Len(t, smtp.messages, 2)
 }

@@ -37,8 +37,14 @@ type LoginRequest struct {
 	Password string `json:"password"`
 }
 
+func passwordLoginEnabled() bool {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return common.PasswordLoginEnabled
+}
+
 func Login(c *gin.Context) {
-	if !common.PasswordLoginEnabled {
+	if !passwordLoginEnabled() {
 		common.ApiErrorI18n(c, i18n.MsgUserPasswordLoginDisabled)
 		return
 	}

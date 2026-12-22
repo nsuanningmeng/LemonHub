@@ -207,6 +207,7 @@ func IsPermanentRecipientRejection(err error) bool {
 // per-user notifications) through the selected delivery provider.
 func SendEmail(subject string, receiver string, content string) error {
 	OptionMapRWMutex.RLock()
+	smtpConfig := mainSMTPConfig()
 	provider, key, from := OptionMap["EmailProvider"], OptionMap["ResendApiKey"], OptionMap["ResendFrom"]
 	OptionMapRWMutex.RUnlock()
 	// Never retry via a second provider: a timeout does not prove non-delivery.
@@ -217,7 +218,7 @@ func SendEmail(subject string, receiver string, content string) error {
 	default:
 		return errors.New("Email sending method must be SMTP or Resend")
 	}
-	return sendEmailWithConfig(mainSMTPConfig(), subject, receiver, content, nil)
+	return sendEmailWithConfig(smtpConfig, subject, receiver, content, nil)
 }
 
 // SendMarketingEmail sends marketing/bulk mail through the dedicated marketing
@@ -228,14 +229,21 @@ func SendMarketingEmail(subject string, receiver string, content string, extraHe
 	return sendEmailWithConfig(marketingSMTPConfig(), subject, receiver, content, extraHeaders)
 }
 
+func EmailSystemName() string {
+	OptionMapRWMutex.RLock()
+	defer OptionMapRWMutex.RUnlock()
+	return SystemName
+}
+
 func sendEmailWithConfig(cfg SMTPConfig, subject string, receiver string, content string, extraHeaders []string) error {
+	systemName := EmailSystemName()
 	if cfg.From == "" { // for compatibility
 		cfg.From = cfg.Account
 	}
 	// Defense-in-depth against SMTP header injection: the receiver and From values
 	// are written verbatim into raw mail headers below, so reject any CR/LF before
 	// they can inject additional headers (e.g. a smuggled Bcc).
-	if strings.ContainsAny(receiver, "\r\n") || strings.ContainsAny(cfg.From, "\r\n") || strings.ContainsAny(SystemName, "\r\n") {
+	if strings.ContainsAny(receiver, "\r\n") || strings.ContainsAny(cfg.From, "\r\n") || strings.ContainsAny(systemName, "\r\n") {
 		return fmt.Errorf("invalid email header value")
 	}
 	id, err2 := generateMessageID(cfg.From)
@@ -262,7 +270,7 @@ func sendEmailWithConfig(cfg SMTPConfig, subject string, receiver string, conten
 		"Message-ID: %s\r\n"+ // 添加 Message-ID 头
 		"%s"+
 		"Content-Type: text/html; charset=UTF-8\r\n\r\n%s\r\n",
-		receiver, SystemName, cfg.From, encodedSubject, time.Now().Format(time.RFC1123Z), id, extraHeaderBlock, content))
+		receiver, systemName, cfg.From, encodedSubject, time.Now().Format(time.RFC1123Z), id, extraHeaderBlock, content))
 	auth := AutoSMTPAuth(cfg)
 	addr := fmt.Sprintf("%s:%d", cfg.Server, cfg.Port)
 	to := strings.Split(receiver, ";")

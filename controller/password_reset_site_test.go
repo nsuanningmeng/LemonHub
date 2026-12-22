@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -25,7 +26,7 @@ func TestPasswordResetLinkReturnsToTrustedRequestSite(t *testing.T) {
 	c.Request.Host = "tenant.example.com"
 	c.Request.Header.Set("X-Forwarded-Proto", "https")
 
-	link := passwordResetLink(c, " User+tag@Example.COM ", "token/value")
+	link := passwordResetLink(service.GetRequestBaseURL(c), " User+tag@Example.COM ", "token/value")
 	parsed, err := url.Parse(link)
 	require.NoError(t, err)
 	assert.Equal(t, "https", parsed.Scheme)
