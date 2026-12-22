@@ -60,6 +60,11 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	var data string
 	if tools != nil {
 		data = string(responseBody)
+		defer func() {
+			if source := c.GetString(service.ResponseFailureSourceKey); source != "" && source != "empty_response" {
+				tools.diagnoseToolFailure(c, source, data, false)
+			}
+		}()
 		if err := tools.validate(data, false); err != nil {
 			c.Set(service.ResponseFailureSourceKey, responseValidationSource(err, "response_parse"))
 			info.MarkResponseFailure("invalid_tool", nil)
@@ -92,13 +97,8 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		if err == nil {
 			err = tools.complete(&responsesResponse, false)
 		}
-		// As in SSE, a completed item inside an aborted search does not
-		// authorize execution. Preserve any other deliverable output.
-		if err == nil && tools.searchBatch && !responsesTruncated(&responsesResponse) {
-			switch strings.ToLower(strings.TrimSpace(responseStatus)) {
-			case "cancelled", "canceled", "incomplete":
-				data, err = tools.filterSnapshotCalls(&responsesResponse, data, "", true)
-			}
+		if err == nil {
+			data, err = tools.discardAbortedCalls(&responsesResponse, data, "")
 		}
 		if err != nil {
 			c.Set(service.ResponseFailureSourceKey, responseValidationSource(err, "tool_lifecycle"))
@@ -115,6 +115,10 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 			return nil, toolcompat.ResponseError(err)
 		}
 		responseBody = common.StringToByteSlice(data)
+		if tools.abortedBatch && accumulator.usage == nil {
+			accumulator = responsesUsageAccumulator{info: info}
+			accumulator.observeResponse(&responsesResponse)
+		}
 	}
 	if apiErr := checkResponsesAnswer(info, &responsesResponse, false); apiErr != nil {
 		switch info.StreamOutcome().ResponseFailure {
@@ -168,6 +172,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	defer service.CloseResponseBodyGracefully(resp)
 
 	accumulator := responsesUsageAccumulator{info: info}
+	delivered := responsesUsageAccumulator{info: info}
 	imageCounter := &relaycommon.ImageGenerationCallCounter{}
 	var quality answerQuality
 	var failureReason, failureSource string
@@ -182,10 +187,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
 
-		failCompatibility := func(err error) {
+		failCompatibility := func(err error, frame string) {
 			failureReason = "invalid_tool"
 			if failureSource == "" {
 				failureSource = responseValidationSource(err, "tool_lifecycle")
+			}
+			if failureSource != "upstream_error" {
+				tools.diagnoseToolFailure(c, failureSource, frame, true)
 			}
 			compatErr = toolcompat.ResponseError(err)
 			info.MarkUpstreamFailureStatus(compatErr.StatusCode)
@@ -196,7 +204,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if err := tools.decodeEvent(data, &streamResponse); err != nil {
 			failureSource = responseValidationSource(err, "sse_parse")
 			if tools != nil {
-				failCompatibility(err)
+				failCompatibility(err, data)
 				return
 			}
 			info.MarkUpstreamFailureStatus(http.StatusBadGateway)
@@ -207,6 +215,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		completed, otherTerminal, failed := responsesStreamTerminal(&streamResponse, data, sr.ErrorEvent)
 		if failed {
 			failureSource = "upstream_error"
+			// A bare upstream error may follow an unfinished client call.
+			// Capture its shape before the failed batch is discarded.
+			tools.diagnoseToolFailure(c, failureSource, data, true)
 		}
 		if streamResponse.Response != nil {
 			if streamResponse.Response.ID != "" {
@@ -223,10 +234,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			info.MarkDownstreamCancelled()
 			return
 		}
-		accumulator.observe(&streamResponse, tools)
 		frames := []responseToolEvent{{event: streamResponse, data: data}}
 		var originalOutput []dto.ResponsesOutput
 		if tools != nil {
+			accumulator.observe(&streamResponse, tools)
 			// The filter compacts these snapshots in place. Preserve upstream
 			// indexes so a hosted search still matches its earlier item.done.
 			if response := streamResponse.Response; response != nil && (failed || otherTerminal || completed && response.IncompleteDetails != nil) {
@@ -238,9 +249,13 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			var err error
 			frames, err = tools.events(frames[0], completed, otherTerminal, failed)
 			if err != nil {
-				failCompatibility(err)
+				failCompatibility(err, data)
 				return
 			}
+		} else if response := streamResponse.Response; (completed || otherTerminal || failed) && response != nil && response.Usage != nil {
+			// Keep authoritative usage even when the terminal output itself
+			// is rejected by the undeclared-call or answer quality check.
+			accumulator.observeResponse(&dto.OpenAIResponsesResponse{Usage: response.Usage})
 		}
 		if !failed {
 			// Inspect only frames actually released by the compatibility filter.
@@ -254,7 +269,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				event := &frames[i].event
 				next.observeEvent(event)
 				if undeclaredResponseCall(info, event) {
-					failCompatibility(toolcompat.ErrToolChoiceViolation)
+					failCompatibility(toolcompat.ErrToolChoiceViolation, frames[i].data)
 					return
 				}
 			}
@@ -264,11 +279,17 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 					failureSource = "empty_response"
 					if reason == "invalid_tool" {
 						failureSource = "tool_lifecycle"
+						tools.diagnoseToolFailure(c, failureSource, data, true)
 					}
 					sr.Stop(nil)
 					return
 				}
 			}
+		}
+		// Without a compatibility buffer each validated event is ready for
+		// delivery. Don't estimate a rejected call as part of earlier text.
+		if tools == nil && accumulator.usage == nil && (!failed || !undeclaredResponseCall(info, &streamResponse)) {
+			accumulator.observe(&streamResponse, nil)
 		}
 		if completed || otherTerminal || failed {
 			sourceTerminal = true
@@ -293,7 +314,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				terminal.data = string(wire)
 			}
 			if overrideText, ok := service.ErrorOverrideForChannelError(info.ChannelSetting, terminal.data); ok {
-				logger.LogError(c, "responses stream error event (masked for user): "+common.LocalLogPreview(terminal.data))
+				logger.LogError(c, "responses stream error event (masked for user)")
 				terminal.data = maskResponsesErrorEvent(terminal.data, overrideText)
 			}
 		} else if completed {
@@ -391,6 +412,21 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				return
 			} else {
 				quality.observeEvent(&streamResponse)
+				// A later tool failure can discard an entire buffered batch.
+				// Estimate a partial answer only from successfully written frames.
+				if tools != nil && accumulator.usage == nil {
+					if !sourceTerminal || i < len(frames)-1 {
+						delivered.observe(&streamResponse, tools)
+					} else if (failed || tools.abortedBatch) && streamResponse.Response != nil {
+						// Filtering reindexes the terminal output. Match text
+						// deltas by their original index when there is no item ID.
+						for j := range originalOutput {
+							if !responsesClientCall(&originalOutput[j]) {
+								delivered.observeItem(&originalOutput[j], &j)
+							}
+						}
+					}
+				}
 				if item := streamResponse.Item; streamResponse.Type == dto.ResponsesOutputTypeItemDone && item != nil && item.Type == dto.BuildInCallFunctionCall {
 					if name, ok := pendingFunctions[item.CallId]; ok {
 						info.CountBillableToolCall(item.Type, name)
@@ -428,6 +464,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	})
 	if tools != nil && info.StreamStatus != nil && errors.Is(info.StreamStatus.EndError, toolcompat.ErrResponseTooLarge) {
 		failureSource = "tool_limit"
+		if compatErr == nil {
+			tools.diagnoseToolFailure(c, failureSource, "", true)
+		}
 		compatErr = toolcompat.ResponseError(toolcompat.ErrResponseTooLarge)
 		info.MarkUpstreamFailureStatus(compatErr.StatusCode)
 	}
@@ -456,6 +495,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		default:
 			failureSource = "upstream_disconnect"
 		}
+	}
+	if tools != nil && len(tools.native) > 0 && c.Request.Context().Err() == nil && (failureSource == "upstream_timeout" || failureSource == "upstream_disconnect") {
+		tools.diagnoseToolFailure(c, failureSource, "", true)
 	}
 	if compatErr != nil && !forwardedSemantic {
 		c.Set(service.ResponseFailureSourceKey, failureSource)
@@ -497,7 +539,11 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		var partial *dto.Usage
 		if quality.visible || quality.tool && quality.finished {
-			partial = accumulator.finish()
+			if tools != nil && accumulator.usage == nil {
+				partial = delivered.finish()
+			} else {
+				partial = accumulator.finish()
+			}
 		}
 		failure := info.MarkResponseFailure(failureReason, partial)
 		if partial == nil {
@@ -506,6 +552,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		// Native Responses already sent a single failure event. Preserve its
 		// partial settlement via the existing successful-handler path.
 		return partial, nil
+	}
+	if tools != nil && tools.abortedBatch && accumulator.usage == nil {
+		return delivered.finish(), nil
 	}
 	return accumulator.finish(), nil
 }

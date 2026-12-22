@@ -22,6 +22,9 @@ func TestRelayResponsesClientToolSearchRoundTrip(t *testing.T) {
 	const modelName = "gpt-6.3-astra"
 	const search = `{"type":"tool_search","execution":"client","description":"Find a tool for the named task.","parameters":{"type":"object","properties":{"query":{"type":"string"}},"required":["query"],"additionalProperties":false}}`
 	const start = `{"type":"tool_search_call","id":"tsc_1","status":"in_progress","arguments":null}`
+	// The initial, empty search may have a provisional call_id. Only
+	// item.done and response.completed name the call answered next turn.
+	const provisional = `{"type":"tool_search_call","id":"tsc_1","status":"in_progress","execution":"client","call_id":"pending-1","arguments":{}}`
 	const call = `{"type":"tool_search_call","id":"tsc_1","status":"completed","execution":"client","call_id":"search-1","arguments":{"query":"fixture fix_add"}}`
 	const loaded = `{"type":"namespace","name":"mcp__fixture","description":"Tools in the mcp__fixture namespace.","tools":[{"type":"function","name":"fix_add","description":"Use the fixture fix_add operator.","strict":false,"defer_loading":true,"parameters":{"type":"object","properties":{"operator":{"type":"string","enum":["+","-"]}},"required":["operator"],"additionalProperties":false}}]}`
 	const result = `{"type":"tool_search_output","id":"tso_1","call_id":"search-1","execution":"client","status":"completed","tools":[` + loaded + `]}`
@@ -42,11 +45,14 @@ func TestRelayResponsesClientToolSearchRoundTrip(t *testing.T) {
 	for _, tc := range []struct {
 		name         string
 		lite, stream bool
+		added        string
 	}{
-		{"standard JSON", false, false},
-		{"standard SSE", false, true},
-		{"Lite JSON", true, false},
-		{"Lite SSE", true, true},
+		{"standard JSON", false, false, ""},
+		{"standard SSE", false, true, start},
+		{"standard SSE provisional search ID", false, true, provisional},
+		{"Lite JSON", true, false, ""},
+		{"Lite SSE", true, true, start},
+		{"Lite SSE provisional search ID", true, true, provisional},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db, user, token, sub := cancellationHostFixture(t, "responses")
@@ -70,7 +76,7 @@ func TestRelayResponsesClientToolSearchRoundTrip(t *testing.T) {
 				if tc.stream {
 					frames := []string{fmt.Sprintf(`{"type":"response.created","response":{"id":"resp_%d","status":"in_progress"}}`, i)}
 					if i == 0 {
-						frames = append(frames, `{"type":"response.output_item.added","output_index":0,"item":`+start+`}`)
+						frames = append(frames, `{"type":"response.output_item.added","output_index":0,"item":`+tc.added+`}`)
 					}
 					frames = append(frames, `{"type":"response.output_item.done","output_index":0,"item":`+item+`}`, `{"type":"response.completed","response":`+reply+`}`)
 					reply = "data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"

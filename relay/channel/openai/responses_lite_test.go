@@ -112,6 +112,12 @@ func TestResponsesNativeToolStreamIntegrity(t *testing.T) {
 	const inputDone = `{"type":"response.custom_tool_call_input.done","item_id":"ct","call_id":"call_test_2","name":"exec","input":"text(1)"}`
 	const functionStart = `{"type":"response.output_item.added","item":{"type":"function_call","id":"fc","name":"echo_word","arguments":""}}`
 	const functionSnapshot = `{"type":"response.completed","response":{"status":"completed","output":[` + liteCall + `]}}`
+	const svgDelta = `{"type":"response.function_call_arguments.delta","item_id":"fc","delta":"{\"word\":\"<svg>鹈鹕 &amp; 自行车</svg>\"}"}`
+	const svg = `<svg>鹈鹕 &amp; 自行车</svg>`
+	const escapedSVG = `\\u003csvg\\u003e鹈鹕 \\u0026amp; 自行车\\u003c/svg\\u003e`
+	svgArgs := strings.Replace(argsDone, "lemon", svg, 1)
+	svgDone := strings.Replace(done, "lemon", escapedSVG, 1)
+	svgSnapshot := strings.Replace(functionSnapshot, "lemon", svg, 1)
 	const searchStart = `{"type":"response.output_item.added","output_index":0,"item":{"type":"tool_search_call","status":"in_progress","execution":"client","arguments":{"query":"add"}}}`
 	parallelSearch := []string{
 		searchStart,
@@ -126,11 +132,32 @@ func TestResponsesNativeToolStreamIntegrity(t *testing.T) {
 	second := strings.NewReplacer(`"output_index":0`, `"output_index":1`, `"fc"`, `"fc2"`, "call_test_1", "call_test_2").Replace(done)
 	sameIndex := `{"type":"response.output_item.done","output_index":0,"item":` + responsesToolMessage(t, "Answer") + `}`
 	sameID := `{"type":"response.output_item.done","output_index":1,"item":` + strings.Replace(responsesToolMessage(t, "Answer"), "msg_1", "fc", 1) + `}`
+	const provisional = `{"type":"response.output_item.added","output_index":0,"item":{"id":"ts","type":"tool_search_call","execution":"client","call_id":"pending","arguments":{}}}`
+	searchItem := strings.Replace(liteSearchCall, `"type":`, `"id":"ts","type":`, 1)
+	finalized := strings.Replace(clientSearch, liteSearchCall, searchItem, 1)
+	mixedSnapshot := `{"type":"response.completed","response":{"status":"completed","output":[` + searchItem + `,` + liteCall + `]}}`
+	otherFunction := strings.Replace(done, `"output_index":0`, `"output_index":1`, 1)
 	for _, tc := range []struct {
 		name, fields  string
 		policy, valid bool
 		frames        []string
 	}{
+		{"parallel function and provisional search", liteInput, false, true, []string{provisional, otherFunction, finalized, mixedSnapshot}},
+		{"parallel function cannot reuse provisional search ID", liteInput, false, false, []string{
+			provisional, finalized, strings.Replace(otherFunction, "call_test_1", "pending", 1), strings.Replace(mixedSnapshot, "call_test_1", "pending", 1),
+		}},
+		{"search cannot take a completed function ID", liteInput, false, false, []string{
+			provisional, otherFunction, strings.Replace(finalized, "call_test_3", "call_test_1", 1), strings.Replace(mixedSnapshot, "call_test_3", "call_test_1", 1),
+		}},
+		{"ordinary function ID cannot change", liteInput, false, false, []string{
+			strings.NewReplacer("item.done", "item.added", "call_test_1", "pending").Replace(done), done, functionSnapshot,
+		}},
+		{"ordinary function cannot take an object argument event", liteInput, false, false, []string{
+			functionStart, strings.Replace(argsDone, `"{\"word\":\"lemon\"}"`, `{"word":"lemon"}`, 1), done, functionSnapshot,
+		}},
+		{"search fragment cannot complete an ordinary function", liteInput, false, false, []string{
+			functionStart, strings.Replace(argsDone, "function_call_arguments", "tool_search_call_arguments", 1), done, functionSnapshot,
+		}},
 		{"pure function policy repeats completion", `"tools":[` + liteEcho + `]`, true, false, []string{done, done, terminal}},
 		{"pure function policy sparse single call", single, true, true, []string{functionStart, indexedCompletion, functionSnapshot}},
 		{"pure function policy still forbids parallel", single, true, false, []string{done, second, terminal}},
@@ -146,6 +173,21 @@ func TestResponsesNativeToolStreamIntegrity(t *testing.T) {
 		{"custom input without an output item", liteInput, false, false, []string{inputDone, terminal}},
 		{"arguments linked to a completed item", required, false, true, []string{argsDone, done, terminal}},
 		{"snapshot links function item to indexed completion", required, false, true, []string{functionStart, indexedCompletion, functionSnapshot}},
+		{"standard function escapes SVG at item done", `"tools":[` + liteEcho + `]`, false, true, []string{functionStart, svgDelta, svgArgs, svgDone, svgSnapshot}},
+		{"lite function escapes SVG after deltas", liteInput, false, true, []string{functionStart, svgDelta, strings.Replace(svgArgs, svg, escapedSVG, 1), svgDone, svgSnapshot}},
+		{"function changed content", liteInput, false, false, []string{functionStart, svgDelta, svgDone, strings.Replace(svgSnapshot, "自行车", "汽车", 1)}},
+		{"function duplicate input keys", liteInput, false, false, []string{functionStart, strings.Replace(svgDelta, `\"word\":`, `\"word\":\"other\",\"word\":`, 1), svgDone, svgSnapshot}},
+		{"function changed integer ID", liteInput, false, false, []string{
+			strings.Replace(svgArgs, `\"word\":`, `\"id\":9007199254740992,\"word\":`, 1),
+			strings.Replace(svgDone, `\"word\":`, `\"id\":9007199254740993,\"word\":`, 1), terminal,
+		}},
+		{"equivalent function objects must match schema", liteInput, false, false, []string{
+			strings.Replace(svgArgs, `\"word\"`, `\"other\"`, 1), strings.Replace(svgDone, `\"word\"`, `\"other\"`, 1), terminal,
+		}},
+		{"custom input preserves literal escapes", liteInput, false, false, []string{
+			strings.Replace(inputDone, "text(1)", `{\"word\":\"<svg>\"}`, 1),
+			`{"type":"response.output_item.done","item":` + strings.Replace(liteCustom, "text(1)", `{\"word\":\"\\u003csvg\\u003e\"}`, 1) + `}`, terminal,
+		}},
 		{"link cannot conceal a duplicate completion", required, false, false, []string{functionStart, indexedCompletion, done, functionSnapshot}},
 		{"link cannot change the completed index", required, false, false, []string{functionStart, strings.Replace(indexedCompletion, `"output_index":0`, `"output_index":1`, 1), functionSnapshot}},
 		{"shell repeats completion", `"tools":[{"type":"shell"}]`, false, false, []string{shellDone, shellDone, terminal}},
@@ -207,12 +249,49 @@ func TestResponsesClientSearchStreamIdentity(t *testing.T) {
 	const terminal = `{"type":"response.completed","response":{"id":"resp_1"}}`
 	withoutCallID := strings.Replace(added, `"call_id":"call_test_3"`, `"call_id":null`, 1)
 	skeleton := strings.Replace(withoutCallID, `"execution":"client","call_id":null,"arguments":{}`, `"arguments":null`, 1)
+	provisional := strings.Replace(added, "call_test_3", "provisional", 1)
+	completedStart := strings.Replace(added, "in_progress", "completed", 1)
+	const delta = `{"type":"response.function_call_arguments.delta","item_id":"ts_1","output_index":0,"delta":"{\"query\": \"add\"}"}`
+	const argsDone = `{"type":"response.function_call_arguments.done","item_id":"ts_1","output_index":0,"arguments":"{\"query\":\"add\"}"}`
+	searchDelta := strings.Replace(delta, "function_call_arguments", "tool_search_call_arguments", 1)
+	searchArgsDone := strings.Replace(argsDone, "function_call_arguments", "tool_search_call_arguments", 1)
+	searchObject := strings.Replace(searchArgsDone, `"{\"query\":\"add\"}"`, `{"query":"add"}`, 1)
 	for _, tc := range []struct {
 		name    string
 		frames  []string
 		failure string
 	}{
 		{"only call ID", []string{minimal, terminal}, ""},
+		{"provisional search ID confirmed by snapshot", []string{provisional, done, snapshot}, ""},
+		{"empty placeholder despite completed added status", []string{completedStart, done, snapshot}, ""},
+		{"completed added item with provisional ID", []string{
+			strings.NewReplacer("call_test_3", "pending", `"arguments":{}`, `"arguments":{"query":"add"}`).Replace(completedStart), done, snapshot,
+		}, ""},
+		{"provisional ID does not relax arguments", []string{
+			strings.Replace(provisional, `"arguments":{}`, `"arguments":{"query":"other"}`, 1), done, snapshot,
+		}, "invalid_tool"},
+		{"provisional ID needs stable index", []string{provisional, strings.Replace(done, `"output_index":0,`, "", 1), snapshot}, "invalid_tool"},
+		{"provisional ID needs stable item", []string{provisional, strings.Replace(done, `"id":"ts_1",`, "", 1), snapshot}, "invalid_tool"},
+		{"no change by snapshot alone", []string{provisional, snapshot}, "invalid_tool"},
+		{"no return to provisional ID", []string{provisional, done, strings.Replace(snapshot, "call_test_3", "provisional", 1)}, "invalid_tool"},
+		{"no unconfirmed final ID", []string{provisional, done, strings.Replace(snapshot, `"call_id":"call_test_3",`, "", 1)}, "invalid_tool"},
+		{"sparse repeated snapshot", []string{added, done, `{"type":"response.completed","response":{"status":"completed","output":[{"type":"tool_search_call","id":"ts_1","status":"completed"}]}}`}, ""},
+		{"search with generic argument frames", []string{added, delta, argsDone, done, snapshot}, ""},
+		{"search with object argument event", []string{added, searchDelta, searchObject, done, snapshot}, ""},
+		{"search with object delta", []string{added, strings.NewReplacer(".done", ".delta", `"arguments":`, `"delta":`).Replace(searchObject), searchArgsDone, done, snapshot}, ""},
+		{"search argument delta conflicts", []string{added, strings.Replace(searchDelta, "add", "wrong", 1), searchObject, done, snapshot}, "invalid_tool"},
+		{"search argument completion conflicts", []string{added, strings.Replace(searchArgsDone, "add", "wrong", 1), done, snapshot}, "invalid_tool"},
+		{"search fragment must match the item", []string{added, strings.Replace(searchArgsDone, "ts_1", "ts_2", 1), done, snapshot}, "invalid_tool"},
+		{"search delta cannot hide duplicate keys", []string{
+			added, strings.Replace(delta, `\"query\":`, `\"query\":\"other\",\"query\":`, 1), argsDone, done, snapshot,
+		}, "invalid_tool"},
+		{"object done on a generic argument event", []string{added, strings.Replace(searchObject, "tool_search_call_arguments", "function_call_arguments", 1), done, snapshot}, ""},
+		{"only added can supply provisional ID", []string{
+			withoutCallID, strings.Replace(argsDone, `"item_id":`, `"call_id":"pending","item_id":`, 1), done, snapshot,
+		}, "invalid_tool"},
+		{"search argument event after done", []string{added, done, searchArgsDone, snapshot}, "invalid_tool"},
+		{"search arguments cannot finish call", []string{added, searchArgsDone, terminal}, "invalid_tool"},
+		{"generic arguments cannot name a different tool", []string{added, strings.Replace(delta, `"item_id"`, `"name":"echo_word","item_id"`, 1), done, snapshot}, "invalid_tool"},
 		{"early skeleton", []string{skeleton, done, snapshot}, ""},
 		{"placeholder input", []string{strings.Replace(added, `"arguments":{}`, `"arguments":""`, 1), done, snapshot}, ""},
 		{"query prefix", []string{strings.Replace(added, `"arguments":{}`, `"arguments":{"query":"ad"}`, 1), done, snapshot}, ""},
@@ -441,4 +520,79 @@ func TestResponsesLiteParallelStream(t *testing.T) {
 			assert.Equal(t, tc.events, got)
 		})
 	}
+}
+
+func TestResponsesInterruptedNativeCalls(t *testing.T) {
+	operation_setting.SetToolPriceForTest("echo_word", 1)
+	t.Cleanup(func() { operation_setting.DeleteToolPriceForTest("echo_word") })
+	const message = `{"type":"message","role":"assistant","status":"completed","content":[{"type":"output_text","text":"Partial answer"}]}`
+	// The text has only its upstream index. Removing the preceding tool
+	// from the snapshot must not count the same text a second time.
+	const partial = `{"type":"response.output_text.delta","output_index":1,"delta":"Partial answer"}`
+	const standard = `"tools":[` + liteEcho + `,` + liteExec + `]`
+	const continuation = `,"incomplete_details":{"reason":"interrupted"}`
+	const measured = `,"usage":{"input_tokens":8,"output_tokens":9,"total_tokens":17}`
+	for _, tc := range []struct {
+		name, request, item, status, details string
+		stream, keep                         bool
+	}{
+		{"standard failed", standard, liteCall, "failed", `,"error":{"code":"server_error","message":"generation failed"}`, true, false},
+		{"standard cancelled", standard, liteCall, "cancelled", "", true, false},
+		{"lite canceled exec", liteInput, liteCustom, "canceled", measured, true, false},
+		{"standard incomplete", standard, liteCall, "incomplete", "", false, false},
+		{"lite cancelled JSON", liteInput, liteCustom, "cancelled", "", false, false},
+		{"lite incomplete exec", liteInput, liteCustom, "incomplete", "", true, false},
+		{"explicit cancellation wins", standard, liteCall, "cancelled", continuation, true, false},
+		{"Codex continuation", liteInput, liteCustom, "incomplete", continuation, true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			c, info := streamFrameFixture(t, w)
+			var req dto.OpenAIResponsesRequest
+			require.NoError(t, common.UnmarshalJsonStr("{"+tc.request+"}", &req))
+			info.Request, info.RelayFormat, info.RelayMode, info.IsStream = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses, tc.stream
+			snapshot := `{"status":"` + tc.status + `","output":[` + tc.item + "," + message + "]" + tc.details + "}"
+			handler, body := OaiResponsesHandler, snapshot
+			if tc.stream {
+				handler = OaiResponsesStreamHandler
+				done := `{"type":"response.output_item.done","output_index":0,"item":` + tc.item + `}`
+				terminal := `{"type":"response.` + tc.status + `","response":` + snapshot + "}"
+				body = "data: " + strings.Join([]string{partial, done, terminal}, "\n\ndata: ") + "\n\n"
+			}
+			usage, err := handler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+			require.Nil(t, err)
+			require.NotNil(t, usage)
+			wire := w.Body.String()
+			assert.Contains(t, wire, "Partial answer")
+			assert.Contains(t, wire, `"status":"`+tc.status+`"`)
+			if tc.keep {
+				assert.Equal(t, 1, strings.Count(wire, "event: response.output_item.done"))
+				assert.Contains(t, wire, tc.item)
+				return
+			}
+			assert.NotContains(t, wire, "event: response.output_item.done")
+			assert.NotContains(t, wire, "call_id")
+			if info.ResponsesUsageInfo != nil {
+				assert.NotContains(t, info.BuiltInTools, "echo_word")
+			}
+			if tc.details == measured {
+				assert.Equal(t, 17, usage.TotalTokens)
+			} else {
+				assert.Equal(t, service.CountTextToken("Partial answer", info.UpstreamModelName), usage.CompletionTokens)
+			}
+		})
+	}
+}
+func TestResponsesPartialUsageIncludesReleasedText(t *testing.T) {
+	const text = `{"type":"response.output_text.delta","output_index":0,"delta":"<tool_calls> unfinished generated content"}`
+	const fail = `{"type":"response.failed","response":{"status":"failed","error":{"code":"server_error","message":"failed"}}}`
+	w := httptest.NewRecorder()
+	c, info := streamFrameFixture(t, w)
+	info.ToolCompatibility = &toolcompat.Policy{Allowed: map[string]bool{"weather": true}}
+	body := "data: " + text + "\n\ndata: " + fail + "\n\n"
+	usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(body))})
+	require.Nil(t, err)
+	require.NotNil(t, usage)
+	require.Contains(t, w.Body.String(), "unfinished generated content")
+	assert.Equal(t, service.CountTextToken("<tool_calls> unfinished generated content", info.UpstreamModelName), usage.CompletionTokens)
 }

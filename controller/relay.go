@@ -277,6 +277,7 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		addUsedChannel(c, channel.Id)
 		if relayInfo.RetryIndex > 0 {
 			c.Set(service.ResponseFailureSourceKey, "")
+			c.Set(service.ResponseToolDiagnosticKey, nil)
 			riskgate.Retry(c)
 		}
 		if billingErr := service.PrepareTieredBillingForSelectedGroup(c, relayInfo); billingErr != nil {

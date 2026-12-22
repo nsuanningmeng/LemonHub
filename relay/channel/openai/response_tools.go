@@ -26,6 +26,9 @@ type responseTools struct {
 	declarations  *toolcompat.ResponseDeclarations
 	history       []byte
 	searchBatch   bool
+	abortedBatch  bool
+	failureDetail string
+	failureItem   *dto.ResponsesOutput
 
 	policy     *toolcompat.Policy
 	body       *toolcompat.ResponseBody
@@ -51,22 +54,51 @@ type responseTools struct {
 	calls      []responseFunction
 }
 
+type responseCallPhase uint8
+
+const (
+	callAdded responseCallPhase = iota
+	callProgress
+	callArguments
+	callCompleted
+)
+
 type responseNativeCall struct {
-	itemAdded     bool
-	itemDone      bool
-	implicit      bool
-	outputIndex   *int
-	tool          toolcompat.ResponseTool
-	itemID        string
-	callID        string
-	deltas        strings.Builder
-	snapshot      string
-	partialSearch bool
+	itemAdded      bool
+	itemDone       bool
+	implicit       bool
+	outputIndex    *int
+	tool           toolcompat.ResponseTool
+	itemID         string
+	callID         string
+	addedSearchID  string
+	deltas         strings.Builder
+	snapshot       string
+	progress       string
+	partialSearch  bool
+	searchArgsDone bool
 }
 
-func (call *responseNativeCall) matchesInput(input string) bool {
-	return call.snapshot == input || call.tool.Type == "tool_search" &&
-		toolcompat.SearchArgumentsMatch(call.snapshot, input, call.partialSearch)
+func (t *responseTools) invalidCall(reason string) error {
+	t.failureDetail = reason
+	return t.policy.InvalidCall()
+}
+
+func (call *responseNativeCall) searchIDChanged() bool {
+	return call.addedSearchID != "" && call.addedSearchID != call.callID
+}
+
+func (call *responseNativeCall) matchesInput(before, after string) bool {
+	if before == after {
+		return true
+	}
+	switch call.tool.Type {
+	case "function":
+		return toolcompat.EquivalentFunctionArguments(before, after)
+	case "tool_search":
+		return toolcompat.SearchArgumentsMatch(before, after, call.partialSearch)
+	}
+	return false
 }
 
 type responseToolEvent struct {
@@ -250,9 +282,15 @@ func (t *responseTools) decodeEvent(data string, event *dto.ResponsesStreamRespo
 		return err
 	}
 	if err := common.UnmarshalJsonStr(data, event); err != nil {
-		return errToolResponseInvalid
+		// The shared DTO uses strings for function arguments. A search
+		// argument event can instead carry the JSON object itself.
+		if t.declarations == nil || !t.decodeSearchObject(data, event) {
+			t.failureDetail = "invalid_event_shape"
+			return errToolResponseInvalid
+		}
 	}
 	if strings.ContainsAny(event.Type, "\r\n") || event.OutputIndex != nil && (*event.OutputIndex < 0 || *event.OutputIndex >= maxChatToolChoices) {
+		t.failureDetail = "invalid_event_type_or_index"
 		return errToolResponseInvalid
 	}
 	if event.ItemID != "" {
@@ -326,19 +364,19 @@ func (t *responseTools) reserveNonClient(index *int, item *dto.ResponsesOutput) 
 	const nonClient = -1
 	if index != nil {
 		if slot, ok := t.indexes[*index]; ok && slot != nonClient {
-			return t.policy.InvalidCall()
+			return t.invalidCall("non_client_index_conflict")
 		}
 		t.indexes[*index] = nonClient
 	}
 	if item.ID != "" {
 		if slot, ok := t.ids[item.ID]; ok && slot != nonClient {
-			return t.policy.InvalidCall()
+			return t.invalidCall("non_client_item_id_conflict")
 		}
 		t.ids[item.ID] = nonClient
 	}
 	if item.Type == "tool_search_call" && item.CallId != "" {
 		if slot, ok := t.callIDs[item.CallId]; ok && slot != nonClient {
-			return t.policy.InvalidCall()
+			return t.invalidCall("non_client_call_id_conflict")
 		}
 		t.callIDs[item.CallId] = nonClient
 	}
@@ -351,6 +389,18 @@ func (t *responseTools) reserveNonClient(index *int, item *dto.ResponsesOutput) 
 func (t *responseTools) bindCallIdentity(i int, index *int, item *dto.ResponsesOutput, completion string) error {
 	args := t.native[i]
 	id, callID := item.ID, item.CallId
+	if callID != "" && args.callID != "" && args.callID != callID {
+		// OpenAI can assign a provisional call_id in output_item.added.
+		// Only a search with both stable item identifiers may replace it,
+		// once. Keep the first ID reserved until the batch is released.
+		if args.tool.Type != "tool_search" {
+			return t.invalidCall("call_id_conflict")
+		}
+		if args.addedSearchID != args.callID || args.itemDone || completion == "" ||
+			id == "" || id != args.itemID || index == nil || args.outputIndex == nil || *index != *args.outputIndex {
+			return t.invalidCall("search_call_id_conflict")
+		}
+	}
 	// A complete snapshot may be the first frame to associate an
 	// item-only start with a call-only completion. Never join two
 	// starts, two completions, or conflicting identities and inputs.
@@ -359,12 +409,12 @@ func (t *responseTools) bindCallIdentity(i int, index *int, item *dto.ResponsesO
 			completed := t.native[end]
 			if !args.itemAdded || args.itemDone || args.itemID != id || args.callID != "" ||
 				completed == nil || completed.itemAdded || !completed.itemDone || completed.itemID != "" ||
-				completed.tool != args.tool || !completed.matchesInput(completion) {
-				return t.policy.InvalidCall()
+				completed.tool != args.tool || !completed.matchesInput(completed.snapshot, completion) {
+				return t.invalidCall("ambiguous_call_identity")
 			}
 			if prev := completed.outputIndex; prev != nil {
 				if index == nil || *prev != *index {
-					return t.policy.InvalidCall()
+					return t.invalidCall("output_index_conflict")
 				}
 				t.indexes[*prev] = i
 			}
@@ -376,22 +426,22 @@ func (t *responseTools) bindCallIdentity(i int, index *int, item *dto.ResponsesO
 	}
 	if index != nil {
 		if known, ok := t.indexes[*index]; ok && known != i || args.outputIndex != nil && *args.outputIndex != *index {
-			return t.policy.InvalidCall()
+			return t.invalidCall("output_index_conflict")
 		}
 		t.indexes[*index], args.outputIndex = i, index
 	}
 	if id != "" {
 		if known, ok := t.ids[id]; ok && known != i || args.itemID != "" && args.itemID != id {
-			return t.policy.InvalidCall()
+			return t.invalidCall("item_id_conflict")
 		}
 		t.ids[id], args.itemID = i, id
 	}
 	if callID != "" {
-		if strings.TrimSpace(callID) == "" || len(callID) > 512 || strings.HasPrefix(callID, toolcompat.EmulatedCallIDPrefix) || args.callID != "" && args.callID != callID {
-			return t.policy.InvalidCall()
+		if strings.TrimSpace(callID) == "" || len(callID) > 512 || strings.HasPrefix(callID, toolcompat.EmulatedCallIDPrefix) {
+			return t.invalidCall("invalid_call_id")
 		}
 		if known, ok := t.callIDs[callID]; ok && known != i {
-			return t.policy.InvalidCall()
+			return t.invalidCall("call_id_collision")
 		}
 		t.callIDs[callID], args.callID = i, callID
 	}
@@ -400,10 +450,12 @@ func (t *responseTools) bindCallIdentity(i int, index *int, item *dto.ResponsesO
 
 // Keep client calls buffered until their identities and inputs agree,
 // without interpreting a custom tool's free-form input as JSON.
-func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta, snapshot string, done bool) error {
+func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta, snapshot string, phase responseCallPhase) error {
+	done := phase == callCompleted
 	callID := item.CallId
 	i := t.callSlot(index, item)
 	if i < 0 || i >= maxChatToolChoices {
+		t.failureDetail = "invalid_call_slot"
 		return errToolResponseInvalid
 	}
 	kind := strings.TrimSuffix(item.Type, "_call")
@@ -416,6 +468,7 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 		// differently. Resolve each independently against the selected tools.
 		declared, ok := t.declarations.Resolve(toolcompat.ResponseTool{Type: kind, Namespace: namespace, Name: item.Name})
 		if !ok {
+			t.failureDetail = "tool_not_selected"
 			return toolcompat.ErrToolChoiceViolation
 		}
 		namespace = declared.Namespace
@@ -430,7 +483,7 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 	if done && t.declarations != nil && args.itemAdded && key.Name != "" && key.Namespace != namespace {
 		added, ok := t.declarations.Resolve(*key)
 		if ok && added.Namespace != namespace {
-			return t.policy.InvalidCall()
+			return t.invalidCall("namespace_conflict")
 		}
 		args.implicit = args.implicit || ok && added.Namespace != key.Namespace
 	}
@@ -438,25 +491,29 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 		item.Name != "" && key.Name != "" && key.Name != item.Name ||
 		namespace != "" && key.Namespace != "" && key.Namespace != namespace ||
 		done && args.itemDone && key.Namespace != namespace {
-		return t.policy.InvalidCall()
+		return t.invalidCall("tool_identity_conflict")
 	}
 	key.Name = cmp.Or(item.Name, key.Name)
 	key.Namespace = cmp.Or(namespace, key.Namespace)
 	if (kind == "function" || kind == "custom") && done && strings.TrimSpace(key.Name) == "" {
-		return t.policy.InvalidCall()
+		return t.invalidCall("missing_name")
 	}
 	t.plain = true
 	if t.declarations != nil {
 		hasInput := kind == "function" || kind == "custom" || kind == "tool_search"
-		if done && (namespace != key.Namespace || item.Name != key.Name || callID == "") {
-			return t.policy.InvalidCall()
+		if done && callID == "" {
+			return t.invalidCall("missing_call_id")
+		}
+		if done && (namespace != key.Namespace || item.Name != key.Name) {
+			return t.invalidCall("tool_identity_conflict")
 		}
 		if done && hasInput && snapshot == "" {
+			t.failureDetail = "missing_arguments"
 			return errResponseToolArguments
 		}
 	} else {
 		if key.Namespace != "" && t.functionsOnly {
-			return t.policy.InvalidCall()
+			return t.invalidCall("unexpected_namespace")
 		}
 		// Reject unauthorized names as soon as they arrive. The final
 		// batch size is only known once the snapshot links sparse items.
@@ -477,29 +534,65 @@ func (t *responseTools) observeCall(index *int, item *dto.ResponsesOutput, delta
 		return toolcompat.ErrResponseTooLarge
 	}
 	if delta != "" {
-		if args.snapshot != "" {
-			return t.policy.InvalidCall()
+		if args.snapshot != "" && kind != "tool_search" {
+			return t.invalidCall("delta_after_arguments")
 		}
 		args.deltas.WriteString(delta)
 	}
-	if snapshot != "" {
-		if args.snapshot != "" && !args.matchesInput(snapshot) || args.deltas.Len() > 0 && args.deltas.String() != snapshot {
-			return t.policy.InvalidCall()
-		}
-		args.snapshot = snapshot
-		// A later progress snapshot cannot reopen completed search input.
-		args.partialSearch = args.partialSearch && !done && item.Status != "completed"
+	if snapshot == "" {
+		return nil
 	}
+	if kind == "tool_search" {
+		if args.snapshot != "" && !args.matchesInput(args.snapshot, snapshot) {
+			return t.invalidCall("search_arguments_conflict")
+		}
+		// A progress snapshot can land between fragments. Keep accumulating
+		// them until a complete input is available, then check exactly once.
+		if (done || phase == callArguments) && args.deltas.Len() > 0 {
+			input := args.deltas.String()
+			var fields map[string]json.RawMessage
+			if common.UnmarshalUniqueObject(common.StringToByteSlice(input), &fields) != nil ||
+				!toolcompat.SearchArgumentsMatch(input, snapshot, false) {
+				return t.invalidCall("search_arguments_conflict")
+			}
+			args.deltas.Reset()
+		}
+		args.partialSearch = args.partialSearch && !done && phase != callArguments && item.Status != "completed"
+	} else {
+		if args.progress != "" && !strings.HasPrefix(snapshot, args.progress) && !args.matchesInput(args.progress, snapshot) {
+			return t.invalidCall("arguments_conflict")
+		}
+		if phase == callProgress && item.Status != "completed" && args.snapshot == "" {
+			args.progress = snapshot
+			return nil
+		}
+		if args.snapshot != "" && !args.matchesInput(args.snapshot, snapshot) ||
+			args.deltas.Len() > 0 && !args.matchesInput(args.deltas.String(), snapshot) {
+			return t.invalidCall("arguments_conflict")
+		}
+		args.progress = ""
+	}
+	args.snapshot = snapshot
 	return nil
 }
 
-func (t *responseTools) validateCalls(hasSnapshot bool) error {
+func (t *responseTools) validateCalls(output []dto.ResponsesOutput) error {
+	hasSnapshot := len(output) > 0
 	seen := make(map[string]bool, len(t.native))
 	for _, call := range t.native {
+		// A populated terminal snapshot must account for every buffered
+		// call, including those that originally had no output index.
+		if hasSnapshot {
+			idx := call.outputIndex
+			if idx == nil || *idx >= len(output) || !responsesClientCall(&output[*idx]) {
+				return t.invalidCall("unmatched_snapshot_item")
+			}
+			t.failureItem = &output[*idx]
+		}
 		// A call_id on an argument event only identifies the fragment.
 		// Without an output item it cannot authorize a call or a charge.
 		if !hasSnapshot && !call.itemAdded && !call.itemDone {
-			return t.policy.InvalidCall()
+			return t.invalidCall("missing_output_item")
 		}
 		switch call.tool.Type {
 		case "function", "custom":
@@ -510,22 +603,33 @@ func (t *responseTools) validateCalls(hasSnapshot bool) error {
 		default:
 			// Only functions and custom tools can finish via input deltas.
 			if !call.itemDone && !hasSnapshot {
-				return t.policy.InvalidCall()
+				return t.invalidCall("missing_item_done")
 			}
 		}
+		if call.searchIDChanged() {
+			if !call.itemDone || !hasSnapshot || output[*call.outputIndex].ID != call.itemID {
+				return t.invalidCall("search_call_id_unconfirmed")
+			}
+			seen[call.addedSearchID] = true
+		}
 		if call.callID == "" || seen[call.callID] {
-			return t.policy.InvalidCall()
+			return t.invalidCall("missing_or_duplicate_call_id")
 		}
 		seen[call.callID] = true
 		args := cmp.Or(call.snapshot, call.deltas.String())
+		if call.progress != "" && !strings.HasPrefix(args, call.progress) && !call.matchesInput(call.progress, args) {
+			return t.invalidCall("arguments_conflict")
+		}
 		if t.declarations != nil {
 			// A snapshot can be the first frame linking a partial item
 			// to its completion. Check the final batch before releasing it.
 			if len(t.native) > 1 && !t.declarations.AllowsParallel(call.tool, call.implicit) {
+				t.failureDetail = "parallel_calls_forbidden"
 				return toolcompat.ErrToolChoiceViolation
 			}
 			if err := t.declarations.CheckArguments(call.tool, args); err != nil {
 				if err == toolcompat.ErrInvalidCall {
+					t.failureDetail = "argument_schema_mismatch"
 					return errResponseToolArguments
 				}
 				return err
@@ -539,9 +643,10 @@ func (t *responseTools) validateCalls(hasSnapshot bool) error {
 			}
 			return err
 		}
+		t.failureItem = nil
 	}
 	if t.searchBatch && toolcompat.RepeatsResponsesCall(t.history, seen) {
-		return t.policy.InvalidCall()
+		return t.invalidCall("repeated_call_id")
 	}
 	return nil
 }
@@ -601,6 +706,36 @@ func responsesTruncated(resp *dto.OpenAIResponsesResponse) bool {
 		(resp.IncompleteDetails.Reason == "max_output_tokens" || resp.IncompleteDetails.Reason == "content_filter")
 }
 
+// Codex dispatches item.done immediately. Even a fully validated batch must
+// stay private when the turn was cancelled. An explicit interrupted event
+// can request continuation of an ordinary turn without ending it.
+func (t *responseTools) discardAbortedCalls(resp *dto.OpenAIResponsesResponse, data, event string) (string, error) {
+	if len(t.native) == 0 {
+		return data, nil
+	}
+	var status string
+	if resp != nil {
+		status = strings.ToLower(strings.TrimSpace(gjson.ParseBytes(resp.Status).Str))
+	}
+	cancelled := status == "cancelled" || status == "canceled" || event == "response.cancelled" || event == "response.canceled"
+	if !cancelled {
+		if status != "incomplete" && event != "response.incomplete" || responsesTruncated(resp) {
+			return data, nil
+		}
+		if !t.searchBatch && event == "response.incomplete" && resp != nil && resp.IncompleteDetails != nil && resp.IncompleteDetails.Reason == "interrupted" {
+			return data, nil
+		}
+	}
+	t.held = nil
+	clear(t.native)
+	t.abortedBatch = true
+	prefix := ""
+	if event != "" {
+		prefix = "response."
+	}
+	return t.filterSnapshotCalls(resp, data, prefix, true)
+}
+
 // A length or safety terminal may interrupt function arguments. Discard
 // unfinished calls and validate only completed items in the final snapshot.
 // Missing fragments under these conditions are not a tool failure signal.
@@ -658,54 +793,32 @@ func (t *responseTools) filterSnapshotCalls(resp *dto.OpenAIResponsesResponse, d
 	return sjson.SetRaw(data, prefix+"output", "["+strings.Join(output, ",")+"]")
 }
 
-func (t *responseTools) observeClientItem(index *int, item *dto.ResponsesOutput, done bool) error {
+func (t *responseTools) observeClientItem(index *int, item *dto.ResponsesOutput, phase responseCallPhase) error {
+	done := phase == callCompleted
 	if item.Type != dto.BuildInCallFunctionCall && t.declarations == nil {
 		if t.functionsOnly {
-			return t.policy.InvalidCall()
+			return t.invalidCall("unsupported_call_type")
 		}
 		return nil
 	}
 	if done && t.declarations != nil && item.Status != "" && item.Status != "completed" {
-		return t.policy.InvalidCall()
+		return t.invalidCall("incomplete_item_status")
 	}
 	switch item.Type {
 	case dto.BuildInCallFunctionCall:
-		return t.observeCall(index, item, "", item.ArgumentsString(), done)
+		return t.observeCall(index, item, "", item.ArgumentsString(), phase)
 	case "tool_search_call":
-		if len(item.Arguments) > toolcompat.MaxCallBytes {
-			return toolcompat.ErrResponseTooLarge
-		}
-		// An added search can be just an ID and a status. The client
-		// dispatches on item.done, which must stand on its own even if
-		// a later response.completed contains a fuller snapshot.
-		pending := !done && (item.Status == "" || item.Status == "in_progress")
-		if item.Name != "" || item.Namespace != "" || !done && !pending && item.Status != "completed" {
-			return t.policy.InvalidCall()
-		}
-		if item.Execution != "client" && !(pending && item.Execution == "") {
-			return t.policy.InvalidCall()
-		}
-		if pending && (len(item.Arguments) == 0 || string(item.Arguments) == "null" || string(item.Arguments) == `""`) {
-			return t.observeCall(index, item, "", "", false)
-		}
-		var fields map[string]json.RawMessage
-		if err := common.UnmarshalUniqueObject(item.Arguments, &fields); err != nil {
-			return errResponseToolArguments
-		}
-		if pending && len(fields) == 0 {
-			return t.observeCall(index, item, "", "", false)
-		}
-		return t.observeCall(index, item, "", string(item.Arguments), done)
+		return t.observeSearchItem(index, item, phase)
 	case "custom_tool_call":
 		input := gjson.ParseBytes(item.Input)
 		if input.Type != gjson.String && (done || input.Type != gjson.Null) {
 			return errResponseToolArguments
 		}
-		return t.observeCall(index, item, "", input.Str, done)
+		return t.observeCall(index, item, "", input.Str, phase)
 	default:
 		// Built-ins such as shell and computer carry actions instead of
 		// arguments. Their IDs, type and parallel limit still apply.
-		return t.observeCall(index, item, "", "", done)
+		return t.observeCall(index, item, "", "", phase)
 	}
 }
 
@@ -713,13 +826,22 @@ func (t *responseTools) observeClientItem(index *int, item *dto.ResponsesOutput,
 // of tokens later. Check those independently of eligibility for text parsing.
 func (t *responseTools) checkNativeSnapshot(resp *dto.OpenAIResponsesResponse, terminal bool) error {
 	if resp != nil {
+		phase := callProgress
+		if terminal {
+			phase = callCompleted
+		}
 		for i := range resp.Output {
 			item := &resp.Output[i]
 			if responsesClientCall(item) {
-				if err := t.observeClientItem(&i, item, terminal); err != nil {
+				if terminal && item.Type == "tool_search_call" {
+					item = t.searchSnapshot(i, item)
+				}
+				if err := t.observeClientItem(&i, item, phase); err != nil {
+					t.failureItem = &resp.Output[i]
 					return err
 				}
 			} else if err := t.reserveNonClient(&i, item); err != nil {
+				t.failureItem = item
 				return err
 			} else if terminal && t.declarations != nil && (item.Status == "" || item.Status == "completed") && t.declarations.AllowsHostedCall(item.Type) {
 				t.hostedDone = true
@@ -727,17 +849,10 @@ func (t *responseTools) checkNativeSnapshot(resp *dto.OpenAIResponsesResponse, t
 		}
 	}
 	if terminal && len(t.native) > 0 {
-		// A populated terminal snapshot must account for every buffered
-		// call, including those that originally had no output index.
-		if resp != nil && len(resp.Output) > 0 {
-			for _, call := range t.native {
-				idx := call.outputIndex
-				if idx == nil || *idx >= len(resp.Output) || !responsesClientCall(&resp.Output[*idx]) {
-					return t.policy.InvalidCall()
-				}
-			}
+		if resp == nil {
+			return t.validateCalls(nil)
 		}
-		return t.validateCalls(resp != nil && len(resp.Output) > 0)
+		return t.validateCalls(resp.Output)
 	}
 	return nil
 }
@@ -746,6 +861,7 @@ func (t *responseTools) checkNativeSnapshot(resp *dto.OpenAIResponsesResponse, t
 // A completed terminal may omit output when all deltas were sent separately.
 func (t *responseTools) complete(resp *dto.OpenAIResponsesResponse, stream bool) error {
 	if resp == nil {
+		t.failureDetail = "missing_terminal_response"
 		return errToolResponseInvalid
 	}
 	if err := t.checkNativeSnapshot(resp, true); err != nil {
@@ -909,19 +1025,30 @@ func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error
 	case dto.ResponsesOutputTypeItemAdded, dto.ResponsesOutputTypeItemDone:
 		item := event.Item
 		if item == nil {
+			t.failureDetail = "missing_item"
 			return false, errToolResponseInvalid
 		}
 		done := event.Type == dto.ResponsesOutputTypeItemDone
 		if responsesClientCall(item) {
-			if err := t.observeClientItem(event.OutputIndex, item, done); err != nil {
+			phase := callAdded
+			if done {
+				phase = callCompleted
+			}
+			if err := t.observeClientItem(event.OutputIndex, item, phase); err != nil {
 				return false, err
 			}
 			// A terminal snapshot may repeat an item, a second lifecycle
 			// event would deliver the executable call to the client twice.
 			i := t.callSlot(event.OutputIndex, item)
 			if call := t.native[i]; call != nil {
-				if call.itemDone || !done && call.itemAdded {
-					return false, t.policy.InvalidCall()
+				if call.itemDone {
+					return false, t.invalidCall("duplicate_item_done")
+				}
+				if !done && call.itemAdded {
+					return false, t.invalidCall("duplicate_item_added")
+				}
+				if !done && item.Type == "tool_search_call" && event.OutputIndex != nil && strings.TrimSpace(item.ID) != "" {
+					call.addedSearchID = item.CallId
 				}
 				call.itemAdded, call.itemDone = !done, done
 			}
@@ -977,16 +1104,26 @@ func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error
 		return true, nil
 	case "response.refusal.delta", "response.refusal.done":
 		t.plain, t.refused = true, true
-	case "response.function_call_arguments.delta", "response.function_call_arguments.done":
+	case "response.function_call_arguments.delta", "response.function_call_arguments.done",
+		"response.tool_search_call_arguments.delta", "response.tool_search_call_arguments.done":
 		var snapshot string
 		if event.Arguments != nil {
 			snapshot = *event.Arguments
 		}
+		if call := t.searchArgumentCall(event); call != nil {
+			return false, t.observeSearchArguments(event, call, snapshot)
+		}
+		if strings.HasPrefix(event.Type, "response.tool_search_call_arguments.") {
+			if t.declarations != nil {
+				return false, t.invalidCall("unbound_search_arguments")
+			}
+			return false, nil
+		}
 		if t.declarations != nil && event.Type == "response.function_call_arguments.done" && snapshot == "" {
-			return false, t.policy.InvalidCall()
+			return false, t.invalidCall("missing_arguments")
 		}
 		item := &dto.ResponsesOutput{Type: dto.BuildInCallFunctionCall, ID: event.ItemID, CallId: event.CallID, Name: event.Name}
-		return false, t.observeCall(event.OutputIndex, item, event.Delta, snapshot, false)
+		return false, t.observeCall(event.OutputIndex, item, event.Delta, snapshot, callArguments)
 	case "response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
 		if t.declarations != nil {
 			var input string
@@ -994,10 +1131,10 @@ func (t *responseTools) observe(event *dto.ResponsesStreamResponse) (bool, error
 				input = *event.Input
 			}
 			if event.Type == "response.custom_tool_call_input.done" && input == "" {
-				return false, t.policy.InvalidCall()
+				return false, t.invalidCall("missing_custom_input")
 			}
 			item := &dto.ResponsesOutput{Type: "custom_tool_call", ID: event.ItemID, CallId: event.CallID, Name: event.Name}
-			return false, t.observeCall(event.OutputIndex, item, event.Delta, input, false)
+			return false, t.observeCall(event.OutputIndex, item, event.Delta, input, callArguments)
 		}
 	case "response.output_text.annotation.added":
 		t.plain = true
@@ -1010,14 +1147,14 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 	if (t.functionsOnly || t.declarations != nil) && !failed {
 		kind := frame.event.Type
 		if t.functionsOnly && (kind == "response.custom_tool_call_input.delta" || kind == "response.custom_tool_call_input.done") {
-			return nil, t.policy.InvalidCall()
+			return nil, t.invalidCall("unexpected_custom_input")
 		}
 		// Only output_item events pass the item through observeCall. A call
 		// attached to an unrelated event would otherwise skip validation.
 		if item != nil && responsesClientCall(item) {
 			itemEvent := kind == dto.ResponsesOutputTypeItemAdded || kind == dto.ResponsesOutputTypeItemDone
 			if t.functionsOnly && item.Type != dto.BuildInCallFunctionCall || !itemEvent || completed || otherTerminal {
-				return nil, t.policy.InvalidCall()
+				return nil, t.invalidCall("unexpected_tool_event")
 			}
 		}
 	}
@@ -1059,16 +1196,12 @@ func (t *responseTools) events(frame responseToolEvent, completed, otherTerminal
 		}
 	} else if err := t.checkNativeSnapshot(frame.event.Response, otherTerminal); err != nil {
 		return nil, err
-	} else if otherTerminal && t.searchBatch && !responsesTruncated(frame.event.Response) {
-		// Codex dispatches item.done before reading the terminal status.
-		// A cancelled or interrupted search batch must never be released.
-		t.held = nil
-		clear(t.native)
-		frame.data, err = t.filterSnapshotCalls(frame.event.Response, frame.data, "response.", true)
+	} else if otherTerminal {
+		frame.data, err = t.discardAbortedCalls(frame.event.Response, frame.data, frame.event.Type)
 		if err != nil {
 			return nil, err
 		}
-	} else if !otherTerminal {
+	} else {
 		message, err := t.observe(&frame.event)
 		if err != nil {
 			return nil, err

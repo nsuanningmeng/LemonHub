@@ -19,6 +19,7 @@ import (
 )
 
 const ResponseFailureSourceKey = "relay_response_failure_source"
+const ResponseToolDiagnosticKey = "relay_response_tool_diagnostic"
 
 // AppendResponseFailureAdminInfo keeps error logs and partial settlements
 // consistent. A successful turn has no response failure diagnostics.
@@ -27,6 +28,9 @@ func AppendResponseFailureAdminInfo(ctx *gin.Context, adminInfo map[string]inter
 	adminInfo["partial_output"] = partial
 	if source := ctx.GetString(ResponseFailureSourceKey); source != "" {
 		adminInfo["response_failure_source"] = source
+	}
+	if diagnostic, _ := ctx.Get(ResponseToolDiagnosticKey); diagnostic != nil {
+		adminInfo["response_tool_diagnostic"] = diagnostic
 	}
 }
 

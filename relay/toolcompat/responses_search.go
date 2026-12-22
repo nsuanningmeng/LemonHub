@@ -9,7 +9,7 @@ import (
 // A repeated tool definition can differ in serialization, never constraints.
 func equivalentSearchSchema(a, b []byte) bool {
 	return len(a) <= MaxCallBytes && len(b) <= MaxCallBytes &&
-		searchValueMatches(responseJSON(a), responseJSON(b), false)
+		argumentValueMatches(responseJSON(a), responseJSON(b), false)
 }
 
 // IsClientSearchTool identifies a client search or a tool supplied by one.

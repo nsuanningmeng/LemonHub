@@ -183,14 +183,16 @@ func TestResponsesUsageSnapshotPreservesDetailsAndPublicModel(t *testing.T) {
 }
 
 func TestResponsesTerminalReasoningRefusalAndDistinctOutputs(t *testing.T) {
-	usage, _, _, _ := runResponsesUsageStream(t,
+	usage, info, _, wire := runResponsesUsageStream(t,
 		`{"type":"response.reasoning_summary_text.delta","output_index":0,"item_id":"r","delta":"reasoning "}`,
 		`{"type":"response.output_item.done","output_index":0,"item":{"id":"r","type":"reasoning","summary":[{"type":"summary_text","text":"reasoning "}]}}`,
 		`{"type":"response.refusal.delta","output_index":1,"item_id":"m","delta":"refusal "}`,
-		`{"type":"response.completed","response":{"output":[{"id":"r","type":"reasoning","summary":[{"type":"summary_text","text":"reasoning "}]},{"id":"m","type":"message","content":[{"type":"refusal","refusal":"refusal "}]},{"id":"f","type":"function_call","arguments":"arguments"}]}}`,
+		`{"type":"response.completed","response":{"output":[{"id":"r","type":"reasoning","summary":[{"type":"summary_text","text":"reasoning "}]},{"id":"m","type":"message","content":[{"type":"refusal","refusal":"refusal "}]},{"id":"f","type":"function_call","name":"lookup","call_id":"call_1","arguments":"{\"value\":1}"}]}}`,
 	)
+	assert.Contains(t, wire, "event: response.completed")
+	assert.Empty(t, info.StreamOutcome().ResponseFailure)
 	assert.Equal(t, 37, usage.PromptTokens)
-	assert.Equal(t, service.CountTextToken("reasoning refusal arguments", "test-model"), usage.CompletionTokens)
+	assert.Equal(t, service.CountTextToken(`reasoning refusal {"value":1}`, "test-model"), usage.CompletionTokens)
 }
 
 func TestResponsesGeneratedToolWithoutTextEstimatesPromptAndCountsOnce(t *testing.T) {

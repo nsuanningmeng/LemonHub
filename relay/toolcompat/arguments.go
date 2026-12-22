@@ -79,6 +79,14 @@ type argumentNumber struct {
 	exponent int64
 }
 
+// EquivalentFunctionArguments compares complete JSON inputs across streaming
+// frames. Validate both encodings before mapping keys, even when only the final
+// snapshot will be checked against the declared parameter schema.
+func EquivalentFunctionArguments(before, after string) bool {
+	return checkArguments(nil, before) == nil && checkArguments(nil, after) == nil &&
+		argumentValueMatches(gjson.Parse(before), gjson.Parse(after), false)
+}
+
 // SearchArgumentsMatch compares bounded, duplicate-free object snapshots.
 // A provider can add fields and finish a string in an in-progress item.
 // Completed inputs must agree on every value, including exact numeric IDs.
@@ -87,10 +95,10 @@ func SearchArgumentsMatch(before, after string, partial bool) bool {
 	if !left.IsObject() || !right.IsObject() {
 		return false
 	}
-	return searchValueMatches(left, right, partial)
+	return argumentValueMatches(left, right, partial)
 }
 
-func searchValueMatches(before, after gjson.Result, partial bool) bool {
+func argumentValueMatches(before, after gjson.Result, partial bool) bool {
 	if before.Type != after.Type {
 		return false
 	}
@@ -110,7 +118,7 @@ func searchValueMatches(before, after gjson.Result, partial bool) bool {
 				return false
 			}
 			for i := range left {
-				if !searchValueMatches(left[i], right[i], false) {
+				if !argumentValueMatches(left[i], right[i], false) {
 					return false
 				}
 			}
@@ -125,7 +133,7 @@ func searchValueMatches(before, after gjson.Result, partial bool) bool {
 		}
 		for key, value := range left {
 			next, ok := right[key]
-			if !ok || !searchValueMatches(value, next, partial) {
+			if !ok || !argumentValueMatches(value, next, partial) {
 				return false
 			}
 		}
