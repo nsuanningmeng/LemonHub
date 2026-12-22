@@ -1022,7 +1022,7 @@
     "Chat preset not found": "未找到聊天预设",
     "Chat Presets": "聊天预设",
     "Chat session management": "聊天会话管理",
-    "ChatCompletions -> Responses Compatibility": "ChatCompletions → 响应兼容",
+    "ChatCompletions -> Responses Compatibility": "ChatCompletions → Responses 兼容",
     "ChatGPT Subscription (Codex)": "ChatGPT Subscription (Codex)",
     "Check channels awaiting recovery only": "仅检查被自动禁用的渠道",
     "Check for updates": "检查更新",
@@ -7194,6 +7194,8 @@
     "AstrLink": "AstrLink",
     "Invalid AstrLink import link. Please contact your administrator.": "无效的 AstrLink 导入链接。请联系您的管理员。",
     "Open AstrLink": "打开 AstrLink",
-    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "要将 {{origin}} 上的完整 API 密钥“{{name}}”及其可用模型发送给此设备上处理 AstrLink 链接的应用吗？请仅在信任该应用时继续。"
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "要将 {{origin}} 上的完整 API 密钥“{{name}}”及其可用模型发送给此设备上处理 AstrLink 链接的应用吗？请仅在信任该应用时继续。",
+    "Purchases count toward each user’s limit even after expiry. Set to 0 for unlimited purchases.": "按用户累计限购，套餐过期后仍计入。0 表示不限。",
+    "Only model ratios will be restored to their defaults. Fixed prices and other rates will stay unchanged.": "仅将所有模型的基础倍率恢复为默认值，固定价格和其他倍率保持不变。"
   }
 }

@@ -71,7 +71,7 @@ afterEach(() => {
   heading.remove()
 })
 
-test('pricing sections remain outside the page heading and all tabs can be selected', async () => {
+function renderPricing() {
   render(
     <QueryClientProvider client={client}>
       <SettingsPageProvider
@@ -93,6 +93,22 @@ test('pricing sections remain outside the page heading and all tabs can be selec
       </SettingsPageProvider>
     </QueryClientProvider>
   )
+}
+test('reset confirmation names the affected model ratios without implying every price is reset', async () => {
+  const user = userEvent.setup()
+  const post = vi.spyOn(api, 'post')
+  renderPricing()
+  await user.click(screen.getByRole('button', { name: 'Reset model ratios' }))
+  expect(
+    await screen.findByRole('alertdialog', { name: 'Reset all model ratios?' })
+  ).toHaveTextContent(
+    'Only model ratios will be restored to their defaults. Fixed prices and other rates will stay unchanged.'
+  )
+  await user.click(screen.getByRole('button', { name: 'Cancel' }))
+  expect(post).not.toHaveBeenCalled()
+})
+test('pricing sections remain outside the page heading and all tabs can be selected', async () => {
+  renderPricing()
   const tabs = screen.getByRole('tablist')
   expect(tabs.closest('h1')).toBeNull()
   expect(screen.getAllByRole('tab')).toHaveLength(4)

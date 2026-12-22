@@ -88,6 +88,7 @@ export function UpstreamRatioSyncTable({
   onUnselectValues,
 }: UpstreamRatioSyncTableProps) {
   const { t } = useTranslation()
+  const [pagination, setPagination] = useState({ pageIndex: 0, pageSize: 10 })
   const [search, setSearch] = useState('')
   const debouncedSearch = useDebounce(search, 250)
   const [ratioTypeFilter, setRatioTypeFilter] = useState<string>('')
@@ -226,7 +227,15 @@ export function UpstreamRatioSyncTable({
     data: filteredData,
     columns,
     getRowId: (row) => row.key,
-    initialPagination: { pageIndex: 0, pageSize: 10 },
+    pagination,
+    onPaginationChange: setPagination,
+    autoResetPageIndex: false,
+    ensurePageInRange: (pageCount) => {
+      const lastPage = Math.max(0, pageCount - 1)
+      if (pagination.pageIndex > lastPage) {
+        setPagination((prev) => ({ ...prev, pageIndex: lastPage }))
+      }
+    },
     withFilteredRowModel: false,
     withSortedRowModel: false,
     withFacetedRowModel: false,

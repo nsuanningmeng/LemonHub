@@ -1024,7 +1024,7 @@
     "Chat preset not found": "Préréglage de chat introuvable",
     "Chat Presets": "Préréglages de chat",
     "Chat session management": "Gestion des sessions de chat",
-    "ChatCompletions -> Responses Compatibility": "Compatibilité ChatCompletions -> Réponses",
+    "ChatCompletions -> Responses Compatibility": "Compatibilité ChatCompletions → Responses",
     "ChatGPT Subscription (Codex)": "ChatGPT Subscription (Codex)",
     "Check channels awaiting recovery only": "Vérifier uniquement les canaux en attente de rétablissement",
     "Check for updates": "Vérifier les mises à jour",
@@ -6766,6 +6766,8 @@
     "AstrLink": "AstrLink",
     "Invalid AstrLink import link. Please contact your administrator.": "Lien d'importation AstrLink invalide. Veuillez contacter votre administrateur.",
     "Open AstrLink": "Ouvrir AstrLink",
-    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "Envoyer la clé API « {{name}} » de {{origin}} en entier et ses modèles à l’application enregistrée pour AstrLink sur cet appareil ? Continuez uniquement si vous lui faites confiance."
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "Envoyer la clé API « {{name}} » de {{origin}} en entier et ses modèles à l’application enregistrée pour AstrLink sur cet appareil ? Continuez uniquement si vous lui faites confiance.",
+    "Purchases count toward each user’s limit even after expiry. Set to 0 for unlimited purchases.": "Les achats de chaque utilisateur restent comptabilisés après expiration. Saisissez 0 pour ne pas fixer de limite.",
+    "Only model ratios will be restored to their defaults. Fixed prices and other rates will stay unchanged.": "Seuls les coefficients de base des modèles seront réinitialisés. Les prix fixes et les autres coefficients resteront inchangés."
   }
 }

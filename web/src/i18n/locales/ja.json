@@ -1024,7 +1024,7 @@
     "Chat preset not found": "チャットプリセットが見つかりません",
     "Chat Presets": "チャットプリセット",
     "Chat session management": "チャットセッション管理",
-    "ChatCompletions -> Responses Compatibility": "ChatCompletions → レスポンス互換",
+    "ChatCompletions -> Responses Compatibility": "ChatCompletions → Responses 互換性",
     "ChatGPT Subscription (Codex)": "ChatGPT Subscription (Codex)",
     "Check channels awaiting recovery only": "復旧待ちのチャネルのみチェック",
     "Check for updates": "更新を確認",
@@ -6766,6 +6766,8 @@
     "AstrLink": "AstrLink",
     "Invalid AstrLink import link. Please contact your administrator.": "無効な AstrLink インポートリンクです。管理者に連絡してください。",
     "Open AstrLink": "AstrLink を開く",
-    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "{{origin}} の API キー「{{name}}」の全文と利用可能なモデルを、この端末で AstrLink を開くアプリに送信しますか？信頼できるアプリの場合のみ続行してください。"
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "{{origin}} の API キー「{{name}}」の全文と利用可能なモデルを、この端末で AstrLink を開くアプリに送信しますか？信頼できるアプリの場合のみ続行してください。",
+    "Purchases count toward each user’s limit even after expiry. Set to 0 for unlimited purchases.": "ユーザーごとの累計購入回数です。期限切れのプランも含みます。0 は無制限です。",
+    "Only model ratios will be restored to their defaults. Fixed prices and other rates will stay unchanged.": "モデルの基本倍率のみを初期値に戻します。固定価格やその他の倍率は変更されません。"
   }
 }

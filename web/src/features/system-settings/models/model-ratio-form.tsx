@@ -342,7 +342,7 @@ export const ModelRatioForm = memo(function ModelRatioForm({
             disabled={isResetting}
           >
             <RotateCcw data-icon='inline-start' />
-            {t('Reset prices')}
+            {t('Reset model ratios')}
           </Button>
           {editMode === 'json' && (
             <Button

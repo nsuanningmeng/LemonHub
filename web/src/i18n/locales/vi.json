@@ -1024,7 +1024,7 @@
     "Chat preset not found": "Thiết lập sẵn trò chuyện không tìm thấy",
     "Chat Presets": "Cài đặt sẵn trò chuyện",
     "Chat session management": "Quản lý phiên trò chuyện",
-    "ChatCompletions -> Responses Compatibility": "Tương thích ChatCompletions -> Phản hồi",
+    "ChatCompletions -> Responses Compatibility": "Tương thích ChatCompletions → Responses",
     "ChatGPT Subscription (Codex)": "ChatGPT Subscription (Codex)",
     "Check channels awaiting recovery only": "Chỉ kiểm tra các kênh đang chờ khôi phục",
     "Check for updates": "Kiểm tra cập nhật",
@@ -6766,6 +6766,8 @@
     "AstrLink": "AstrLink",
     "Invalid AstrLink import link. Please contact your administrator.": "Liên kết nhập AstrLink không hợp lệ. Vui lòng liên hệ với quản trị viên của bạn.",
     "Open AstrLink": "Mở AstrLink",
-    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "Gửi toàn bộ khóa API “{{name}}” và các mô hình của khóa tại {{origin}} cho ứng dụng mở liên kết AstrLink trên thiết bị này? Chỉ tiếp tục nếu bạn tin tưởng ứng dụng này."
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "Gửi toàn bộ khóa API “{{name}}” và các mô hình của khóa tại {{origin}} cho ứng dụng mở liên kết AstrLink trên thiết bị này? Chỉ tiếp tục nếu bạn tin tưởng ứng dụng này.",
+    "Purchases count toward each user’s limit even after expiry. Set to 0 for unlimited purchases.": "Giới hạn tính theo tổng số lần mua của mỗi người dùng, kể cả khi gói đã hết hạn. Đặt 0 để không giới hạn.",
+    "Only model ratios will be restored to their defaults. Fixed prices and other rates will stay unchanged.": "Chỉ khôi phục hệ số cơ bản của các mô hình về mặc định. Giá cố định và các hệ số khác không thay đổi."
   }
 }

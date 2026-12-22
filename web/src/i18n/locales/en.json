@@ -7194,6 +7194,8 @@
     "AstrLink": "AstrLink",
     "Invalid AstrLink import link. Please contact your administrator.": "Invalid AstrLink import link. Please contact your administrator.",
     "Open AstrLink": "Open AstrLink",
-    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app."
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.",
+    "Purchases count toward each user’s limit even after expiry. Set to 0 for unlimited purchases.": "Purchases count toward each user’s limit even after expiry. Set to 0 for unlimited purchases.",
+    "Only model ratios will be restored to their defaults. Fixed prices and other rates will stay unchanged.": "Only model ratios will be restored to their defaults. Fixed prices and other rates will stay unchanged."
   }
 }

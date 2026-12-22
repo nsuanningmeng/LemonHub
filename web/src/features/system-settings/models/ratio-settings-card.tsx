@@ -168,7 +168,7 @@ export function RatioSettingsCard({
     mutationFn: resetModelRatios,
     onSuccess: (data) => {
       if (data.success) {
-        toast.success(t('Model prices reset successfully'))
+        toast.success(t('Model ratios reset successfully'))
         queryClient.invalidateQueries({ queryKey: ['system-options'] })
         setConfirmOpen(false)
       } else {
@@ -506,9 +506,9 @@ export function RatioSettingsCard({
       <ConfirmDialog
         open={confirmOpen}
         onOpenChange={setConfirmOpen}
-        title={t('Reset all model prices?')}
+        title={t('Reset all model ratios?')}
         desc={t(
-          'This will clear custom pricing ratios and revert to upstream defaults.'
+          'Only model ratios will be restored to their defaults. Fixed prices and other rates will stay unchanged.'
         )}
         destructive
         isLoading={resetMutation.isPending}
