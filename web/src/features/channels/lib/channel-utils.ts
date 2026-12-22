@@ -282,7 +282,7 @@ export function parseChannelSettings(
     return {}
   }
   try {
-    return JSON.parse(settingStr) as ChannelSettings
+    return JSON.parse(settingStr) ?? {}
   } catch {
     return {}
   }
@@ -298,7 +298,7 @@ export function parseChannelOtherSettings(
     return {}
   }
   try {
-    return JSON.parse(settingsStr) as ChannelOtherSettings
+    return JSON.parse(settingsStr) ?? {}
   } catch {
     return {}
   }

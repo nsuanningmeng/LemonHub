@@ -22,11 +22,14 @@ import { channelSchema } from '../../types'
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from '../advanced-custom'
 import {
   channelFormSchema,
+  routingFormSchema,
   transformChannelToFormDefaults,
   transformFormDataToUpdatePayload,
 } from '../channel-form'
 
-function hiddenChannelDefaults() {
+function hiddenChannelDefaults(
+  overrides: { setting?: string; settings?: string } = {}
+) {
   return transformChannelToFormDefaults(
     channelSchema.parse({
       id: 42,
@@ -46,6 +49,7 @@ function hiddenChannelDefaults() {
       advanced_custom_configured: true,
       setting: '{}',
       settings: '{"upstream_model_update_check_enabled":true}',
+      ...overrides,
     })
   )
 }
@@ -120,4 +124,30 @@ test('an explicitly cleared optional base URL is sent as an empty string', () =>
     'base_url',
     ''
   )
+})
+
+test('routing edits validate models without requiring hidden provider details from older channels', () => {
+  const form = {
+    ...hiddenChannelDefaults(),
+    preserve_hidden_advanced_custom: false,
+    priority: 8,
+  }
+  expect(channelFormSchema.safeParse(form).success).toBe(false)
+  expect(routingFormSchema.parse(form).priority).toBe(8)
+  expect(routingFormSchema.safeParse({ ...form, models: '' }).success).toBe(
+    false
+  )
+})
+
+test('JSON null settings on older records permit renaming without replacing redacted routes', () => {
+  const form = channelFormSchema.parse({
+    ...hiddenChannelDefaults({ setting: ' null ', settings: 'null' }),
+    name: 'Renamed',
+  })
+  const payload = transformFormDataToUpdatePayload(form, 42)
+  expect(payload.name).toBe('Renamed')
+  expect(JSON.parse(payload.settings ?? '{}')).not.toHaveProperty(
+    'advanced_custom'
+  )
+  expect(JSON.parse(payload.setting ?? '{}')).not.toHaveProperty('proxy')
 })

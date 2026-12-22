@@ -413,6 +413,10 @@ export const channelFormSchema = z
     }
   })
 
+// Routing-only updates omit the provider fields. Retain all field-level
+// constraints without requiring credentials or routes the operator cannot see.
+export const routingFormSchema = z.object(channelFormSchema.shape)
+
 export type ChannelFormValues = z.infer<typeof channelFormSchema>
 
 export function resolveToolCallCompatibility(
@@ -517,9 +521,11 @@ export function transformChannelToFormDefaults(
     auto_test_disabled: false,
   }
 
-  if (channel.setting) {
+  const setting =
+    channel.setting?.trim() === 'null' ? '' : channel.setting || ''
+  if (setting) {
     try {
-      const parsed = JSON.parse(channel.setting)
+      const parsed = JSON.parse(setting)
       const protocol = normalizeHttpProtocol(parsed.http_protocol)
       const shards = normalizeHttp2ConnectionShards(
         parsed.http2_connection_shards
@@ -568,9 +574,11 @@ export function transformChannelToFormDefaults(
   let upstreamModelUpdateIgnoredModels = ''
   let advancedCustom = ''
 
-  if (channel.settings) {
+  const settings =
+    channel.settings?.trim() === 'null' ? '{}' : channel.settings || '{}'
+  if (settings) {
     try {
-      const parsed = JSON.parse(channel.settings)
+      const parsed = JSON.parse(settings)
       vertexKeyType = parsed.vertex_key_type || 'json'
       vertexProjectId = parsed.vertex_project_id || ''
       vertexApiVersion =
@@ -629,10 +637,10 @@ export function transformChannelToFormDefaults(
     status_code_mapping: channel.status_code_mapping || '',
     tag: channel.tag || '',
     remark: channel.remark || '',
-    setting: channel.setting || '',
+    setting,
     param_override: channel.param_override || '',
     header_override: channel.header_override || '',
-    settings: channel.settings || '{}',
+    settings,
     other: channel.other || '',
     multi_key_mode: 'single',
     multi_key_type: channel.channel_info.multi_key_mode || 'random',

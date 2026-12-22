@@ -124,3 +124,30 @@ test('passthrough tooltip describes the explicit parameter override exception', 
     )
   ).toBeInTheDocument()
 })
+
+test('the name cell warns about overrides even when their values are hidden', () => {
+  const channel = channelSchema.parse({
+    id: 2,
+    type: 1,
+    key: '',
+    name: 'Restricted',
+    status: 1,
+    created_time: 1,
+    test_time: 0,
+    response_time: 0,
+    balance_updated_time: 0,
+    setting: 'null',
+    param_override: null,
+    param_override_configured: true,
+  })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <ChannelsProvider>
+        <ExampleAutoDisabledStatusCell channel={channel} column='name' />
+      </ChannelsProvider>
+    </QueryClientProvider>
+  )
+  expect(
+    screen.getByLabelText('Override request parameters')
+  ).toBeInTheDocument()
+})
