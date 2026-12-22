@@ -469,6 +469,17 @@ func (o *SubscriptionOrder) InsertWithPlanSnapshot(plan *SubscriptionPlan) error
 		if err := o.SetPlanSnapshot(&currentPlan); err != nil {
 			return err
 		}
+		if o.PaymentProvider == PaymentProviderStripe {
+			// Stripe created the session before this transaction. A concurrent
+			// edit must not attach new benefits to the old checkout price.
+			quoted := SubscriptionOrder{PlanId: plan.Id, Money: plan.PriceAmount}
+			if err := quoted.SetPlanSnapshot(plan); err != nil {
+				return err
+			}
+			if currentPlan.StripePriceId != plan.StripePriceId || quoted.PlanSnapshot != o.PlanSnapshot {
+				return ErrSubscriptionOrderPlanChanged
+			}
+		}
 		if currentPlan.MaxPurchasePerUser <= 0 {
 			if err := tx.Create(o).Error; err != nil {
 				return err

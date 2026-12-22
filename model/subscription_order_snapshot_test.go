@@ -336,6 +336,9 @@ func TestEpayReservationPreventsCrossGatewayPurchaseLimitBypass(t *testing.T) {
 	plan := createSubscriptionOrderSnapshotTestPlan(t, 1)
 	plan.UpgradeGroup = ""
 	plan.DowngradeGroup = ""
+	require.NoError(t, DB.Model(&SubscriptionPlan{}).Where("id = ?", plan.Id).Updates(map[string]any{
+		"upgrade_group": "", "downgrade_group": "",
+	}).Error)
 
 	stripeOrder := newSubscriptionOrderSnapshotTestOrder(user.Id, plan.Id, "cross-gateway-stripe")
 	stripeOrder.PaymentMethod = PaymentMethodStripe
@@ -383,6 +386,9 @@ func TestPaidOlderCheckoutKeepsLaterEpayReservationWhenCapacityRemains(t *testin
 	plan := createSubscriptionOrderSnapshotTestPlan(t, 3)
 	plan.UpgradeGroup = ""
 	plan.DowngradeGroup = ""
+	require.NoError(t, DB.Model(&SubscriptionPlan{}).Where("id = ?", plan.Id).Updates(map[string]any{
+		"upgrade_group": "", "downgrade_group": "",
+	}).Error)
 
 	stripeOrder := newSubscriptionOrderSnapshotTestOrder(user.Id, plan.Id, "spare-capacity-stripe")
 	stripeOrder.PaymentMethod = PaymentMethodStripe
@@ -466,4 +472,26 @@ func TestUnreservedEpaySnapshotCannotBypassLimitAddedAfterCheckout(t *testing.T)
 		Count(&subscriptions).Error)
 	assert.EqualValues(t, 1, subscriptions)
 	assert.Equal(t, common.TopUpStatusPending, GetSubscriptionOrderByTradeNo(second.TradeNo).Status)
+}
+
+func TestStripeOrderRejectsChangedCheckoutContract(t *testing.T) {
+	for _, change := range []struct {
+		field string
+		value any
+	}{
+		{"stripe_price_id", "price_replacement"},
+		{"total_amount", int64(15000)},
+	} {
+		t.Run(change.field, func(t *testing.T) {
+			truncateTables(t)
+			user := createSubscriptionOrderSnapshotTestUser(t, "starter")
+			plan := createSubscriptionOrderSnapshotTestPlan(t, 1)
+			require.NoError(t, DB.Model(&SubscriptionPlan{}).Where("id = ?", plan.Id).Update(change.field, change.value).Error)
+			order := newSubscriptionOrderSnapshotTestOrder(user.Id, plan.Id, "stale-stripe-checkout")
+			order.PaymentMethod = PaymentMethodStripe
+			order.PaymentProvider = PaymentProviderStripe
+			require.ErrorIs(t, order.InsertWithPlanSnapshot(plan), ErrSubscriptionOrderPlanChanged)
+			assert.Nil(t, GetSubscriptionOrderByTradeNo(order.TradeNo))
+		})
+	}
 }
