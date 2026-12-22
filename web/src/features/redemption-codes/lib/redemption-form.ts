@@ -28,8 +28,18 @@ import {
 import type { RedemptionFormData, Redemption } from '../types'
 
 // ============================================================================
-// Form Schema (use getRedemptionFormSchema(t) in components for i18n messages)
+// Form validation
 // ============================================================================
+
+// Validate the exact units being sent. An unchanged code can display a rounded zero.
+export function getRedemptionQuotaError(
+  quota: number,
+  t: TFunction
+): string | null {
+  if (!Number.isSafeInteger(quota)) return t('Please enter a valid number')
+  if (quota < 1) return t('Quota must be a positive number')
+  return null
+}
 
 export function getRedemptionFormSchema(t: TFunction) {
   const msg = getRedemptionFormErrorMessages(t)
@@ -42,6 +52,7 @@ export function getRedemptionFormSchema(t: TFunction) {
     expired_time: z.date().nullable(),
     count: z
       .number()
+      .int(t('Enter a positive integer'))
       .min(REDEMPTION_VALIDATION.COUNT_MIN, msg.COUNT_INVALID)
       .max(REDEMPTION_VALIDATION.COUNT_MAX, msg.COUNT_INVALID)
       .optional(),
@@ -82,7 +93,7 @@ export function transformFormDataToPayload(
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : 0,
-    count: data.count || 1,
+    count: data.count ?? 1,
   }
 }
 

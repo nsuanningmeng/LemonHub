@@ -41,6 +41,7 @@ export function getGenerateFormSchema(t: TFunction) {
     quota_dollars: z.number().min(0, t('Quota must be a positive number')),
     count: z
       .number()
+      .int(t('Enter a positive integer'))
       .min(REDEMPTION_VALIDATION.COUNT_MIN)
       .max(REDEMPTION_VALIDATION.COUNT_MAX),
     expired_time: z.date().optional(),
@@ -67,7 +68,7 @@ export function transformGenerateFormToPayload(
   return {
     name: data.name,
     quota: parseQuotaFromDollars(data.quota_dollars),
-    count: data.count || 1,
+    count: data.count,
     expired_time: data.expired_time
       ? Math.floor(data.expired_time.getTime() / 1000)
       : 0,

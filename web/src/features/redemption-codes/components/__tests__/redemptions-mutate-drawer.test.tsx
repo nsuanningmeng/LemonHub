@@ -23,7 +23,7 @@ import {
   waitFor,
   type RenderResult,
 } from '@testing-library/react'
-import { afterEach, describe, expect, test } from 'vitest'
+import { afterEach, describe, expect, test, vi } from 'vitest'
 
 import type { Redemption } from '../../types'
 
@@ -93,7 +93,7 @@ function deferred<T>() {
   return { promise, reject, resolve }
 }
 
-function drawerTree(currentRow: Redemption, open = true) {
+function drawerTree(currentRow?: Redemption, open = true) {
   return (
     <I18nextProvider i18n={i18n}>
       <RedemptionsProvider>
@@ -109,7 +109,7 @@ function drawerTree(currentRow: Redemption, open = true) {
 }
 
 async function renderDrawer(
-  currentRow: Redemption,
+  currentRow?: Redemption,
   currency: CurrencyFixture = {
     quotaDisplayType: 'USD',
     usdExchangeRate: 1,
@@ -190,6 +190,44 @@ afterEach(() => {
 })
 
 describe('redemption drawer', () => {
+  test.each(['1.9', '', '0', '101'])(
+    'rejects quantity %j when creating codes',
+    async (value) => {
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true } })
+      await renderDrawer()
+      const quantity = screen.getByRole('spinbutton', { name: 'Quantity' })
+      fireEvent.change(quantity, { target: { value } })
+      expect(quantity).toBeInvalid()
+      submitForm()
+      await waitFor(() =>
+        expect(quantity).toHaveAttribute('aria-invalid', 'true')
+      )
+      expect(post).not.toHaveBeenCalled()
+    }
+  )
+
+  test.each([
+    { value: 'default', count: 1 },
+    { value: '1e2', count: 100 },
+  ])('creates $count codes with quantity $value', async ({ value, count }) => {
+    const post = vi
+      .spyOn(api, 'post')
+      .mockResolvedValue({ data: { success: true } })
+    await renderDrawer()
+    const quantity = screen.getByRole('spinbutton', { name: 'Quantity' })
+    if (value !== 'default') fireEvent.change(quantity, { target: { value } })
+    fireEvent.click(getSaveButton())
+    await waitFor(() =>
+      expect(post).toHaveBeenCalledWith(
+        '/api/redemption/',
+        expect.objectContaining({ count })
+      )
+    )
+    expect(post).toHaveBeenCalledTimes(1)
+  })
+
   test('shows the reported CNY quota without floating-point noise', async () => {
     const original = redemption(1, 13888889)
     apiClient.get = async () => ({ data: { success: true, data: original } })
@@ -202,6 +240,30 @@ describe('redemption drawer', () => {
 
     expect(getControlByLabel('Quota (CNY)').value).toBe('200')
   })
+
+  test.each([
+    { value: '0', message: 'Quota must be a positive number' },
+    { value: '0.0001', message: 'Quota must be a positive number' },
+    { value: '20000000000000', message: 'Please enter a valid number' },
+  ])(
+    'blocks creation when $value is outside the quota range after conversion',
+    async ({ value, message }) => {
+      const post = vi
+        .spyOn(api, 'post')
+        .mockResolvedValue({ data: { success: true } })
+      await renderDrawer(undefined, {
+        quotaDisplayType: 'CNY',
+        usdExchangeRate: 1000,
+      })
+      changeInput(getControlByLabel('Name'), 'Gift')
+      const input = getControlByLabel('Quota (CNY)')
+      changeInput(input, value)
+      fireEvent.click(getSaveButton())
+      expect(await screen.findByText(message)).toBeVisible()
+      expect(input).toHaveAttribute('aria-invalid', 'true')
+      expect(post).not.toHaveBeenCalled()
+    }
+  )
 
   test('blocks updates and reports an error when loading rejects', async () => {
     const updates: unknown[] = []
@@ -238,27 +300,35 @@ describe('redemption drawer', () => {
     expect(document.body).not.toHaveTextContent('raw server message')
   })
 
-  test('keeps the original quota when another field changes', async () => {
-    const original = redemption(1)
-    const updates: Array<Record<string, unknown>> = []
-    apiClient.get = async () => ({ data: { success: true, data: original } })
-    apiClient.put = async (_url, data) => {
-      expect(data && typeof data === 'object').toBeTruthy()
-      updates.push(data as Record<string, unknown>)
-      return { data: { success: true, data: original } }
+  test.each([
+    { quota: 500001, display: '1' },
+    { quota: 1, display: '0' },
+  ])(
+    'keeps $quota units when the rounded display is $display and only the name changes',
+    async ({ quota, display }) => {
+      const original = redemption(1, quota)
+      const updates: Array<Record<string, unknown>> = []
+      apiClient.get = async () => ({ data: { success: true, data: original } })
+      apiClient.put = async (_url, data) => {
+        expect(data && typeof data === 'object').toBeTruthy()
+        updates.push(data as Record<string, unknown>)
+        return { data: { success: true, data: original } }
+      }
+
+      await renderDrawer(original)
+      await waitForLoadedForm()
+      expect(getControlByLabel('Quota (USD)').value).toBe(display)
+      expect(screen.queryByRole('spinbutton', { name: 'Quantity' })).toBeNull()
+
+      changeInput(getControlByLabel('Name'), 'renamed')
+      submitForm()
+      await waitFor(() => expect(updates).toHaveLength(1))
+
+      expect(updates[0]?.name).toBe('renamed')
+      expect(updates[0]?.count).toBe(1)
+      expect(updates[0]?.quota).toBe(quota)
     }
-
-    await renderDrawer(original)
-    await waitForLoadedForm()
-    expect(getControlByLabel('Quota (USD)').value).toBe('1')
-
-    changeInput(getControlByLabel('Name'), 'renamed')
-    submitForm()
-    await waitFor(() => expect(updates).toHaveLength(1))
-
-    expect(updates[0]?.name).toBe('renamed')
-    expect(updates[0]?.quota).toBe(500001)
-  })
+  )
 
   test('recalculates quota when the quota field changes', async () => {
     const original = redemption(1)
@@ -400,7 +470,7 @@ test('quota can be cleared before entering a new valid amount without coercing b
   expect(updates[0]).toMatchObject({ quota: 1250000 })
 })
 
-test.each(['', '-1', 'NaN'])(
+test.each(['', '-1', 'NaN', '0', '0.0000001', '20000000000'])(
   'invalid quota %j still prevents saving',
   async (value) => {
     const original = redemption(1)
@@ -419,18 +489,3 @@ test.each(['', '-1', 'NaN'])(
     expect(updates).toEqual([])
   }
 )
-test('zero quota retains its existing valid business contract', async () => {
-  const original = redemption(1)
-  const updates: unknown[] = []
-  apiClient.get = async () => ({ data: { success: true, data: original } })
-  apiClient.put = async (_url, data) => {
-    updates.push(data)
-    return { data: { success: true } }
-  }
-  await renderDrawer(original)
-  await waitForLoadedForm()
-  changeInput(getControlByLabel('Quota (USD)'), '0')
-  submitForm()
-  await waitFor(() => expect(updates).toHaveLength(1))
-  expect(updates[0]).toMatchObject({ quota: 0 })
-})

@@ -63,6 +63,7 @@ import { createRedemption, updateRedemption, getRedemption } from '../api'
 import { SUCCESS_MESSAGES } from '../constants'
 import {
   getRedemptionFormSchema,
+  getRedemptionQuotaError,
   type RedemptionFormValues,
   REDEMPTION_FORM_DEFAULT_VALUES,
   transformFormDataToPayload,
@@ -161,17 +162,25 @@ export function RedemptionsMutateDrawer({
       return
     }
 
+    const basePayload = transformFormDataToPayload(data)
+    if (
+      isUpdate &&
+      loadedRedemption &&
+      !form.getFieldState('quota_dollars').isDirty
+    ) {
+      basePayload.quota = loadedRedemption.quota
+    }
+    const quotaError = getRedemptionQuotaError(basePayload.quota, t)
+    if (quotaError) {
+      form.setError('quota_dollars', { message: quotaError })
+      return
+    }
+
     setIsSubmitting(true)
     try {
-      const basePayload = transformFormDataToPayload(data)
-
       if (isUpdate && currentRow && loadedRedemption) {
-        const quota = form.getFieldState('quota_dollars').isDirty
-          ? basePayload.quota
-          : loadedRedemption.quota
         const result = await updateRedemption({
           ...basePayload,
-          quota,
           id: currentRow.id,
         })
         if (result.success) {
@@ -381,12 +390,16 @@ export function RedemptionsMutateDrawer({
                           <Input
                             {...field}
                             type='number'
+                            required
                             min='1'
                             max='100'
+                            step='1'
                             placeholder={t('Number of codes to create')}
                             onChange={(e) =>
                               field.onChange(
-                                Number.parseInt(e.target.value, 10) || 1
+                                e.currentTarget.value === ''
+                                  ? ''
+                                  : e.currentTarget.valueAsNumber
                               )
                             }
                           />

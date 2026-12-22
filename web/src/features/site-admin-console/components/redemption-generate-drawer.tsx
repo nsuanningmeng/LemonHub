@@ -49,6 +49,7 @@ import {
   SheetHeader,
   SheetTitle,
 } from '@/components/ui/sheet'
+import { getRedemptionQuotaError } from '@/features/redemption-codes/lib'
 import { getCurrencyDisplay, getCurrencyLabel } from '@/lib/currency'
 import { addTimeToDate } from '@/lib/time'
 
@@ -85,11 +86,16 @@ export function RedemptionGenerateDrawer({
   }, [open])
 
   const onSubmit = async (data: GenerateFormValues) => {
+    const payload = transformGenerateFormToPayload(data)
+    const quotaError = getRedemptionQuotaError(payload.quota, t)
+    if (quotaError) {
+      form.setError('quota_dollars', { message: quotaError })
+      return
+    }
+
     setIsSubmitting(true)
     try {
-      const result = await createRedemptions(
-        transformGenerateFormToPayload(data)
-      )
+      const result = await createRedemptions(payload)
       if (result.success && result.data) {
         onOpenChange(false)
         onGenerated(result.data)
@@ -156,7 +162,7 @@ export function RedemptionGenerateDrawer({
                         type='number'
                         step={tokensOnly ? 1 : 0.01}
                         onChange={(e) =>
-                          field.onChange(parseFloat(e.target.value) || 0)
+                          field.onChange(Number.parseFloat(e.target.value) || 0)
                         }
                       />
                     </FormControl>
@@ -178,10 +184,16 @@ export function RedemptionGenerateDrawer({
                       <Input
                         {...field}
                         type='number'
+                        required
                         min='1'
                         max='100'
+                        step='1'
                         onChange={(e) =>
-                          field.onChange(parseInt(e.target.value, 10) || 1)
+                          field.onChange(
+                            e.currentTarget.value === ''
+                              ? ''
+                              : e.currentTarget.valueAsNumber
+                          )
                         }
                       />
                     </FormControl>
