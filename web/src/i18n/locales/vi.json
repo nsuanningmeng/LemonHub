@@ -6759,6 +6759,9 @@
     "Set LEMONHUB_API_KEY and replace your-model with the model ID.": "Đặt LEMONHUB_API_KEY rồi thay your-model bằng ID mô hình.",
     "Control model access and spending limits for each key.": "Đặt quyền truy cập mô hình và giới hạn chi tiêu cho từng khóa.",
     "Copy curl with full API key": "Sao chép curl kèm khóa API đầy đủ",
-    "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "Khi chạy lệnh này, bạn sẽ gửi toàn bộ khóa API tới {{origin}}. Chỉ tiếp tục nếu bạn tin tưởng địa chỉ này."
+    "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "Khi chạy lệnh này, bạn sẽ gửi toàn bộ khóa API tới {{origin}}. Chỉ tiếp tục nếu bạn tin tưởng địa chỉ này.",
+    "If this email is available for registration, we will send a verification code.": "Nếu có thể dùng địa chỉ email này để đăng ký, chúng tôi sẽ gửi mã xác minh.",
+    "Password login has been disabled by administrator": "Quản trị viên đã tắt đăng nhập bằng mật khẩu",
+    "If this email is available, we will send a verification code.": "Nếu email này khả dụng, chúng tôi sẽ gửi mã xác minh."
   }
 }

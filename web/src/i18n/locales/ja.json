@@ -6759,6 +6759,9 @@
     "Set LEMONHUB_API_KEY and replace your-model with the model ID.": "LEMONHUB_API_KEY を設定し、your-model をモデル ID に置き換えます。",
     "Control model access and spending limits for each key.": "キーごとに利用可能なモデルと支出上限を設定します。",
     "Copy curl with full API key": "完全な API キーを含む curl をコピー",
-    "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "このコマンドを実行すると、API キーの全文が {{origin}} に送信されます。信頼できる送信先の場合のみ続行してください。"
+    "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "このコマンドを実行すると、API キーの全文が {{origin}} に送信されます。信頼できる送信先の場合のみ続行してください。",
+    "If this email is available for registration, we will send a verification code.": "このメールアドレスで登録できる場合は、認証コードをお送りします。",
+    "Password login has been disabled by administrator": "管理者によりパスワードログインが無効化されています",
+    "If this email is available, we will send a verification code.": "このメールアドレスが利用可能な場合、認証コードを送信します。"
   }
 }

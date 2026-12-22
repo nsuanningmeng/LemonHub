@@ -86,7 +86,9 @@ export function EmailBindDialog({
       const response = await sendEmailVerification(email, captchaToken)
 
       if (response.success) {
-        toast.success(t('Verification code sent! Please check your email.'))
+        toast.success(
+          t('If this email is available, we will send a verification code.')
+        )
         startCountdown()
       } else {
         toast.error(response.message || t('Failed to send verification code'))

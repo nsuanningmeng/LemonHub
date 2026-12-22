@@ -6759,6 +6759,9 @@
     "Set LEMONHUB_API_KEY and replace your-model with the model ID.": "Задайте LEMONHUB_API_KEY и замените your-model на идентификатор модели.",
     "Control model access and spending limits for each key.": "Настройте доступ к моделям и лимиты расходов для каждого ключа.",
     "Copy curl with full API key": "Скопировать curl с полным ключом API",
-    "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "При выполнении команды полный ключ API будет отправлен на {{origin}}. Продолжайте, только если доверяете этому адресу."
+    "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "При выполнении команды полный ключ API будет отправлен на {{origin}}. Продолжайте, только если доверяете этому адресу.",
+    "If this email is available for registration, we will send a verification code.": "Если этот адрес доступен для регистрации, мы отправим на него код подтверждения.",
+    "Password login has been disabled by administrator": "Администратор отключил вход по паролю",
+    "If this email is available, we will send a verification code.": "Если адрес доступен, мы отправим код подтверждения."
   }
 }

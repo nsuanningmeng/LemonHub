@@ -116,7 +116,8 @@ export function SignUpForm({
 
   const passwordValue = useWatch({ control: form.control, name: 'password' })
   const emailValue = form.watch('email')
-  const emailVerificationRequired = !!status?.email_verification
+  const emailVerificationRequired =
+    status?.email_verification ?? status?.data?.email_verification ?? false
   const hasUserAgreement = Boolean(status?.user_agreement_enabled)
   const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
   const requiresLegalConsent = hasUserAgreement || hasPrivacyPolicy
@@ -158,7 +159,7 @@ export function SignUpForm({
   }, [])
 
   async function onSubmit(data: z.infer<typeof registerFormSchema>) {
-    if (!passwordEnabled) return
+    if (!passwordEnabled || isLoading || isSendingCode) return
     if (requiresLegalConsent && !agreedToLegal) {
       toast.error(legalConsentErrorMessage)
       return
@@ -444,6 +445,7 @@ export function SignUpForm({
             className='mt-2 h-auto min-h-11 w-full gap-2 py-2 text-base font-semibold [overflow-wrap:anywhere] whitespace-normal'
             disabled={
               isLoading ||
+              isSendingCode ||
               (requiresLegalConsent && !agreedToLegal) ||
               !captchaReady
             }

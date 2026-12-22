@@ -7187,6 +7187,9 @@
     "Enter or remove each empty API key before saving.": "保存前请填写或移除空白的 API 密钥。",
     "New API keys cannot start with ****.": "新 API 密钥不能以 **** 开头。",
     "Remove all keys before changing the endpoint or provider. All keys share the quota group.": "更换节点地址或提供商前，请先移除所有密钥。所有密钥共享限额组。",
-    "Replace the saved draft with the current settings?": "用当前配置覆盖已保存的草稿吗？"
+    "Replace the saved draft with the current settings?": "用当前配置覆盖已保存的草稿吗？",
+    "If this email is available for registration, we will send a verification code.": "如果该邮箱可用于注册，我们会发送验证码。",
+    "Password login has been disabled by administrator": "管理员关闭了密码登录",
+    "If this email is available, we will send a verification code.": "如果此邮箱可用，我们将发送验证码。"
   }
 }

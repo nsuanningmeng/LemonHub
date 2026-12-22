@@ -27,6 +27,7 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
+import { Toaster, toast } from 'sonner'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 
 import { api } from '@/lib/api'
@@ -50,6 +51,7 @@ function EmailBindFixture() {
       <button type='button' onClick={() => setOpen(true)}>
         Change email
       </button>
+      <Toaster />
       <EmailBindDialog
         open={open}
         onOpenChange={setOpen}
@@ -108,6 +110,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  toast.dismiss()
   queryClient.clear()
   delete window.initGeetest4
   delete window.turnstile
@@ -146,6 +149,11 @@ describe('email binding human verification', () => {
       'https://example.com'
     )
     expect(request.pathname).toBe('/api/verification')
+    expect(
+      await screen.findByText(
+        'If this email is available, we will send a verification code.'
+      )
+    ).toBeVisible()
     expect(request.searchParams.get('email')).toBe('new+tag@example.com')
     expect(request.searchParams.get('turnstile')).toBe(
       JSON.stringify(validation)

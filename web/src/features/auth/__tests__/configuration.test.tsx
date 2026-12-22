@@ -25,7 +25,10 @@ import {
 } from '@tanstack/react-router'
 import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { Toaster, toast } from 'sonner'
 import { afterEach, expect, test, vi } from 'vitest'
+
+import { api } from '@/lib/api'
 
 import { AuthLayout } from '../auth-layout'
 import { TermsFooter } from '../components/terms-footer'
@@ -36,6 +39,7 @@ import type { SystemStatus } from '../types'
 const clients: QueryClient[] = []
 afterEach(() => {
   clients.splice(0).forEach((client) => client.clear())
+  toast.dismiss()
   localStorage.clear()
   vi.unstubAllGlobals()
 })
@@ -53,6 +57,7 @@ async function renderConfiguration(
     component: () => (
       <AuthLayout>
         {mode === 'sign-up' ? <SignUpForm /> : <UserAuthForm />}
+        <Toaster />
         <TermsFooter status={status} variant={mode} />
       </AuthLayout>
     ),
@@ -256,4 +261,27 @@ test('registration checks confirmation exactly and reports a mismatch once', asy
       expect.stringContaining('Passwords match')
     )
   )
+})
+
+test('after a registration code request the confirmation is conditional and immediate resend is disabled', async () => {
+  let resolve!: (response: { data: { success: boolean } }) => void
+  const pending = new Promise<{ data: { success: boolean } }>((done) => {
+    resolve = done
+  })
+  vi.spyOn(api, 'get').mockReturnValue(pending)
+  const user = await renderConfiguration(
+    { data: { email_verification: true } },
+    'sign-up'
+  )
+  await user.click(screen.getByLabelText('Email (required for verification)'))
+  await user.paste('signup@example.test')
+  await user.click(screen.getByRole('button', { name: 'Send code' }))
+  expect(screen.getByRole('button', { name: 'Create account' })).toBeDisabled()
+  resolve({ data: { success: true } })
+  expect(
+    await screen.findByText(
+      'If this email is available for registration, we will send a verification code.'
+    )
+  ).toBeVisible()
+  expect(screen.getByRole('button', { name: /^Resend/ })).toBeDisabled()
 })

@@ -29,7 +29,12 @@ import { ForgotPasswordForm } from './components/forgot-password-form'
 export function ForgotPassword() {
   const { t } = useTranslation()
   const { status } = useStatus()
-  const canRegister = getRegistrationOptions(status).enabled
+  const passwordLoginEnabled =
+    status?.password_login_enabled ??
+    status?.data?.password_login_enabled ??
+    true
+  const canRegister =
+    passwordLoginEnabled && getRegistrationOptions(status).enabled
 
   return (
     <AuthLayout
@@ -37,9 +42,11 @@ export function ForgotPassword() {
       description={
         <>
           <p>
-            {t(
-              'Use the site where you registered and enter the email bound to your account to request a password reset link.'
-            )}
+            {passwordLoginEnabled
+              ? t(
+                  'Use the site where you registered and enter the email bound to your account to request a password reset link.'
+                )
+              : t('Password login has been disabled by administrator')}
           </p>
           {canRegister && (
             <p>
@@ -50,7 +57,7 @@ export function ForgotPassword() {
         </>
       }
     >
-      <ForgotPasswordForm />
+      {passwordLoginEnabled && <ForgotPasswordForm />}
       <Link
         to='/sign-in'
         className='text-primary inline-flex min-h-10 items-center gap-2 self-center text-sm font-medium underline-offset-4 hover:underline'

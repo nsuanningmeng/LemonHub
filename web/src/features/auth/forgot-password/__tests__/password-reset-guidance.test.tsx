@@ -39,15 +39,12 @@ afterEach(() => {
   localStorage.clear()
 })
 
-test('password reset explains the original site and bound email, then gives a non-enumerating confirmation and prevents immediate resending', async () => {
-  const get = vi
-    .spyOn(api, 'get')
-    .mockResolvedValue({ data: { success: true } })
+async function renderRecovery(status: { password_login_enabled?: boolean }) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false, staleTime: Infinity } },
   })
   clients.push(client)
-  client.setQueryData(['status'], {})
+  client.setQueryData(['status'], status)
   const root = createRootRoute({
     component: () => (
       <>
@@ -66,6 +63,30 @@ test('password reset explains the original site and bound email, then gives a no
       <RouterProvider router={router} />
     </QueryClientProvider>
   )
+}
+
+test('when password login is disabled a direct recovery link only offers a way back to sign in', async () => {
+  await renderRecovery({ password_login_enabled: false })
+  expect(
+    await screen.findByText('Password login has been disabled by administrator')
+  ).toBeVisible()
+  expect(
+    screen.queryByRole('textbox', { name: 'Email' })
+  ).not.toBeInTheDocument()
+  expect(
+    screen.queryByRole('button', { name: 'Send reset email' })
+  ).not.toBeInTheDocument()
+  expect(screen.getByRole('link', { name: 'Back to sign in' })).toHaveAttribute(
+    'href',
+    '/sign-in'
+  )
+})
+
+test('password reset explains the original site and bound email, then gives a non-enumerating confirmation and prevents immediate resending', async () => {
+  const get = vi
+    .spyOn(api, 'get')
+    .mockResolvedValue({ data: { success: true } })
+  await renderRecovery({})
   expect(
     await screen.findByText(
       'Use the site where you registered and enter the email bound to your account to request a password reset link.'
