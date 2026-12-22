@@ -5,6 +5,7 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
+	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
@@ -65,4 +66,50 @@ func TestPreWssConsumeQuotaKeepsSelectedRateAfterGroupRename(t *testing.T) {
 			assert.Equal(t, 1000-2*tc.wantDebit, getTokenRemainQuota(t, 2))
 		})
 	}
+}
+
+func TestRealtimeSessionSettlesCumulativeUsageOnce(t *testing.T) {
+	previousModels := ratio_setting.ModelRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(previousModels)) })
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"realtime-test":1}`))
+	usage := &dto.RealtimeUsage{
+		InputTokens: 30, TotalTokens: 30, InputTokenDetails: dto.InputTokenDetails{TextTokens: 30},
+	}
+	price := types.PriceData{ModelRatio: 1, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1}}
+
+	t.Run("wallet reserves only the difference", func(t *testing.T) {
+		truncate(t)
+		t.Setenv("LOG_SQL_DSN", "")
+		previousLogDB := model.LOG_DB
+		require.NoError(t, model.InitLogDB())
+		t.Cleanup(func() { model.LOG_DB = previousLogDB })
+		seedUser(t, 1, 1000)
+		seedToken(t, 2, 1, "realtime-key", 1000)
+		seedChannel(t, 3)
+		ctx := taskBillingTestContext()
+		info := &relaycommon.RelayInfo{
+			UserId: 1, TokenId: 2, TokenKey: "realtime-key", OriginModelName: "realtime-test",
+			ForcePreConsume: true, UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+			PriceData: price, ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 3},
+		}
+		require.Nil(t, PreConsumeBilling(ctx, 10, info))
+		require.NoError(t, PreWssConsumeQuota(ctx, info, usage))
+		assert.Equal(t, 970, getUserQuota(t, 1))
+		PostWssConsumeQuota(ctx, info, info.OriginModelName, usage, "")
+		assert.Equal(t, 970, getUserQuota(t, 1))
+		assert.Equal(t, 970, getTokenRemainQuota(t, 2))
+		assert.Equal(t, 30, getTokenUsedQuota(t, 2))
+	})
+
+	t.Run("subscription refunds the unused part of the original hold", func(t *testing.T) {
+		f := newSubscriptionSessionFixture(t, "subscription_only", 200, true)
+		seedChannel(t, 3)
+		f.info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: 3}
+		f.info.OriginModelName = "realtime-test"
+		f.info.PriceData = price
+		require.NoError(t, PreWssConsumeQuota(f.ctx, f.info, usage))
+		assertSubscriptionSessionBalances(t, f, 60, 1000, 940, 60)
+		PostWssConsumeQuota(f.ctx, f.info, f.info.OriginModelName, usage, "")
+		assertSubscriptionSessionBalances(t, f, 30, 1000, 970, 30)
+	})
 }

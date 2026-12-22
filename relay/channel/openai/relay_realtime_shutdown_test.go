@@ -1,6 +1,8 @@
 package openai
 
 import (
+	"errors"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -15,6 +17,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
+	hosttypes "github.com/QuantumNous/new-api/types"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/gorilla/websocket"
@@ -184,4 +187,70 @@ func TestRealtimeDisconnectWaitsForReaderBillingAndClosesPeer(t *testing.T) {
 	assert.Equal(t, 90, user.Quota, "usage must be charged exactly once across disconnect")
 	assert.Equal(t, 90, token.RemainQuota)
 	assert.Equal(t, 10, token.UsedQuota)
+}
+
+type realtimeReservation struct {
+	relaycommon.BillingSettler
+	targets []int
+}
+
+func (r *realtimeReservation) ReserveBeforeSubmit(target int) error {
+	r.targets = append(r.targets, target)
+	if target > 20 {
+		return errors.New("insufficient balance")
+	}
+	return nil
+}
+
+func TestRealtimeRejectedReservationDoesNotReplayCompletedUsage(t *testing.T) {
+	client, downstream := realtimeShutdownWebsocketPair(t)
+	target, upstream := realtimeShutdownWebsocketPair(t)
+	billing := &realtimeReservation{}
+	info := &relaycommon.RelayInfo{
+		ClientWs: downstream, TargetWs: target, Billing: billing, OriginModelName: "realtime-test",
+		ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: "realtime-test"},
+		PriceData:   hosttypes.PriceData{ModelRatio: 1, GroupRatioInfo: hosttypes.GroupRatioInfo{GroupRatio: 1}},
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/v1/realtime", nil)
+	finished := make(chan *dto.RealtimeUsage, 1)
+	go func() {
+		_, usage := OpenaiRealtimeHandler(ctx, info)
+		finished <- usage
+	}()
+	require.NoError(t, client.SetReadDeadline(time.Now().Add(5*time.Second)))
+	for _, n := range []int{10, 15} {
+		event := dto.RealtimeEvent{
+			Type: dto.RealtimeEventTypeResponseDone,
+			Response: &dto.RealtimeResponse{Usage: &dto.RealtimeUsage{
+				TotalTokens: n, InputTokens: n, InputTokenDetails: dto.InputTokenDetails{TextTokens: n},
+			}},
+		}
+		body, err := common.Marshal(event)
+		require.NoError(t, err)
+		require.NoError(t, upstream.WriteMessage(websocket.TextMessage, body))
+		if n == 10 {
+			_, _, err = client.ReadMessage()
+			require.NoError(t, err)
+		}
+	}
+	select {
+	case usage := <-finished:
+		require.NotNil(t, usage)
+		assert.Equal(t, []int{10, 25}, billing.targets)
+		assert.Equal(t, 25, usage.TotalTokens)
+		assert.Equal(t, 25, usage.InputTokenDetails.TextTokens)
+	case <-time.After(5 * time.Second):
+		t.Fatal("realtime handler did not terminate after the reservation failed")
+	}
+}
+
+func TestRealtimeMalformedUsagePreservesEarlierConsumption(t *testing.T) {
+	total := dto.RealtimeUsage{TotalTokens: 15, InputTokens: 15, InputTokenDetails: dto.InputTokenDetails{TextTokens: 15}}
+	previous := total
+	for _, count := range []int{-1, math.MaxInt} {
+		event := dto.RealtimeUsage{TotalTokens: 1, InputTokens: 1, InputTokenDetails: dto.InputTokenDetails{TextTokens: count}}
+		require.Error(t, preConsumeUsage(nil, &relaycommon.RelayInfo{}, &event, &total))
+		assert.Equal(t, previous, total)
+	}
 }
