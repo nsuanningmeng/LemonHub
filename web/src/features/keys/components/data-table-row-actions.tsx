@@ -28,7 +28,7 @@ import {
   Link,
   Loader2,
 } from 'lucide-react'
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -52,11 +52,13 @@ import { resolveChatUrl, type ChatPreset } from '@/features/chat/lib/chat-links'
 import { sendToFluent } from '@/features/chat/lib/send-to-fluent'
 import { encodeChannelConnectionInfo } from '@/lib/channel-connection-info'
 import { copyToClipboard } from '@/lib/copy-to-clipboard'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { updateApiKeyStatus } from '../api'
 import { API_KEY_STATUS, ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
-import { apiKeySchema } from '../types'
+import { apiKeySchema, getApiKeyEffectiveStatus } from '../types'
 import { useApiKeys } from './api-keys-provider'
+import { AstrLinkDialog } from './dialogs/astrlink-dialog'
 
 function getServerAddress(): string {
   try {
@@ -94,6 +96,22 @@ export function DataTableRowActions<TData>({
   const [isTogglingStatus, setIsTogglingStatus] = useState(false)
   const resolvedRealKey = resolvedKeys[apiKey.id]
   const isRealKeyLoading = Boolean(loadingKeys[apiKey.id])
+
+  const userId = useAuthStore((state) => state.auth.user?.id)
+  const sessionId = useAuthStore((state) => state.auth.session?.sid)
+  const canImport = getApiKeyEffectiveStatus(apiKey) === API_KEY_STATUS.ENABLED
+  const importContext = useMemo(
+    () => ({
+      userId,
+      sessionId,
+      id: apiKey.id,
+      name: apiKey.name,
+      maskedKey: apiKey.key,
+      canImport,
+    }),
+    [userId, sessionId, apiKey.id, apiKey.name, apiKey.key, canImport]
+  )
+  const [importing, setImporting] = useState<typeof importContext | null>(null)
 
   const hasChatPresets = chatPresets.length > 0
   const toggleLabel = isEnabled ? t('Disable') : t('Enable')
@@ -297,6 +315,15 @@ export function DataTableRowActions<TData>({
             <ArrowRightLeft size={16} />
           </DropdownMenuShortcut>
         </DropdownMenuItem>
+        <DropdownMenuItem
+          disabled={!canImport || isRealKeyLoading}
+          onClick={() => setImporting(importContext)}
+        >
+          {t('AstrLink')}
+          <DropdownMenuShortcut>
+            <ExternalLink size={16} aria-hidden='true' />
+          </DropdownMenuShortcut>
+        </DropdownMenuItem>
         {hasChatPresets && (
           <DropdownMenuSub>
             <DropdownMenuSubTrigger>{t('Chat')}</DropdownMenuSubTrigger>
@@ -331,6 +358,13 @@ export function DataTableRowActions<TData>({
           </DropdownMenuShortcut>
         </DropdownMenuItem>
       </DataTableRowActionMenu>
+      {importing === importContext && (
+        <AstrLinkDialog
+          tokenId={apiKey.id}
+          name={apiKey.name}
+          onClose={() => setImporting(null)}
+        />
+      )}
     </div>
   )
 }

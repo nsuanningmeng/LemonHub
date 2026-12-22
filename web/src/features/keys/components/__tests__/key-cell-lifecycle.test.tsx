@@ -18,12 +18,13 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { getCoreRowModel, useReactTable } from '@tanstack/react-table'
-import { act, render, screen } from '@testing-library/react'
+import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { DataTableView } from '@/components/data-table'
 import { api } from '@/lib/api'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { apiKeySchema } from '../../types'
 import { useApiKeysColumns } from '../api-keys-columns'
@@ -136,4 +137,65 @@ it('keeps the first row menu open through key loading and table clock updates so
   expect(await navigator.clipboard.readText()).toBe(
     'sk-resolved-production-key'
   )
+})
+
+it('requires confirmation before sharing a key with AstrLink and exports only models available to that key on the current site', async () => {
+  const user = userEvent.setup()
+  const { client, response } = prepareKeyRequest()
+  client.setQueryData(['status'], {
+    server_address: 'https://other.example.test',
+  })
+  const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+  response.resolve({
+    data: { success: true, data: { key: 'private-example' } },
+  })
+  vi.mocked(api.get).mockResolvedValue({
+    data: { data: [{ id: 'vip-model' }] },
+  })
+  render(<KeyTablePage client={client} now={1_800_000_000_000} />)
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(screen.getByRole('menuitem', { name: 'AstrLink' }))
+  const dialog = await screen.findByRole('alertdialog')
+  expect(dialog).toHaveTextContent(window.location.origin)
+  expect(dialog).not.toHaveTextContent('private-example')
+  expect(opened).not.toHaveBeenCalled()
+  expect(api.get).toHaveBeenCalledWith(
+    '/v1/models',
+    expect.objectContaining({
+      headers: { 'x-api-key': 'sk-private-example' },
+      disableDuplicate: true,
+    })
+  )
+  const confirm = screen.getByRole('button', { name: 'Open AstrLink' })
+  await waitFor(() => expect(confirm).toBeEnabled())
+  await user.click(confirm)
+  expect(opened).toHaveBeenCalledTimes(1)
+  const url = new URL(String(opened.mock.calls[0][0]))
+  expect(url.searchParams.get('api_key')).toBe('sk-private-example')
+  expect(url.searchParams.get('base_url')).toBe(window.location.origin)
+  expect(url.searchParams.get('models')).toBe('vip-model')
+  expect(opened.mock.calls[0][2]).toBe('noopener,noreferrer')
+})
+
+it('a denied key cannot be exported and a changed account closes the AstrLink confirmation', async ({
+  onTestFinished,
+}) => {
+  const user = userEvent.setup()
+  const { client, response } = prepareKeyRequest()
+  response.resolve({ data: { success: true, data: { key: 'unavailable' } } })
+  vi.mocked(api.get).mockRejectedValue({ response: { status: 403 } })
+  const opened = vi.spyOn(window, 'open').mockReturnValue(null)
+  onTestFinished(() => useAuthStore.getState().auth.reset())
+  render(<KeyTablePage client={client} now={1_800_000_000_000} />)
+  await user.click(screen.getByRole('button', { name: 'Open menu' }))
+  await user.click(screen.getByRole('menuitem', { name: 'AstrLink' }))
+  await screen.findByText(
+    'Unable to load models for this API key. Check its permissions and availability.'
+  )
+  expect(screen.getByRole('button', { name: 'Open AstrLink' })).toBeDisabled()
+  act(() =>
+    useAuthStore.getState().auth.setUser({ id: 37, username: 'new', role: 1 })
+  )
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+  expect(opened).not.toHaveBeenCalled()
 })

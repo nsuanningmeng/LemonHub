@@ -6762,6 +6762,10 @@
     "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "このコマンドを実行すると、API キーの全文が {{origin}} に送信されます。信頼できる送信先の場合のみ続行してください。",
     "If this email is available for registration, we will send a verification code.": "このメールアドレスで登録できる場合は、認証コードをお送りします。",
     "Password login has been disabled by administrator": "管理者によりパスワードログインが無効化されています",
-    "If this email is available, we will send a verification code.": "このメールアドレスが利用可能な場合、認証コードを送信します。"
+    "If this email is available, we will send a verification code.": "このメールアドレスが利用可能な場合、認証コードを送信します。",
+    "AstrLink": "AstrLink",
+    "Invalid AstrLink import link. Please contact your administrator.": "無効な AstrLink インポートリンクです。管理者に連絡してください。",
+    "Open AstrLink": "AstrLink を開く",
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "{{origin}} の API キー「{{name}}」の全文と利用可能なモデルを、この端末で AstrLink を開くアプリに送信しますか？信頼できるアプリの場合のみ続行してください。"
   }
 }

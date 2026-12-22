@@ -20,7 +20,7 @@ import { api } from '@/lib/api'
 
 // Use the relay's token authorization rather than reconstructing group and
 // model-limit rules in the dashboard. Never share GET requests across keys.
-export async function getCCSwitchModels(
+export async function getApiKeyModels(
   tokenKey: string,
   signal: AbortSignal
 ): Promise<string[]> {

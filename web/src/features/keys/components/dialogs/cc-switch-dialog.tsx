@@ -38,7 +38,7 @@ import { Label } from '@/components/ui/label'
 import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { getCCSwitchModels } from '../../lib/cc-switch-models'
+import { getApiKeyModels } from '../../lib/api-key-models'
 import type { ApiKey } from '../../types'
 
 const APP_CONFIGS = {
@@ -219,7 +219,7 @@ export function CCSwitchDialog(props: Props) {
     if (!props.tokenKey || !props.token) return
     const controller = new AbortController()
     let active = true
-    getCCSwitchModels(props.tokenKey, controller.signal)
+    getApiKeyModels(props.tokenKey, controller.signal)
       .then((options) => {
         if (active) {
           setResult({ identity: requestIdentity, options, status: 'ready' })

@@ -6762,6 +6762,10 @@
     "Running this command sends your full API key to {{origin}}. Only continue if you trust this destination.": "Cette commande envoie votre clé API complète à {{origin}}. Ne continuez que si vous faites confiance à cette destination.",
     "If this email is available for registration, we will send a verification code.": "Si cette adresse peut être utilisée pour créer un compte, nous vous enverrons un code de vérification.",
     "Password login has been disabled by administrator": "La connexion par mot de passe a été désactivée par l’administrateur",
-    "If this email is available, we will send a verification code.": "Si cette adresse est disponible, nous enverrons un code de vérification."
+    "If this email is available, we will send a verification code.": "Si cette adresse est disponible, nous enverrons un code de vérification.",
+    "AstrLink": "AstrLink",
+    "Invalid AstrLink import link. Please contact your administrator.": "Lien d'importation AstrLink invalide. Veuillez contacter votre administrateur.",
+    "Open AstrLink": "Ouvrir AstrLink",
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "Envoyer la clé API « {{name}} » de {{origin}} en entier et ses modèles à l’application enregistrée pour AstrLink sur cet appareil ? Continuez uniquement si vous lui faites confiance."
   }
 }

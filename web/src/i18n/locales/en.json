@@ -7190,6 +7190,10 @@
     "Replace the saved draft with the current settings?": "Replace the saved draft with the current settings?",
     "If this email is available for registration, we will send a verification code.": "If this email is available for registration, we will send a verification code.",
     "Password login has been disabled by administrator": "Password login has been disabled by administrator",
-    "If this email is available, we will send a verification code.": "If this email is available, we will send a verification code."
+    "If this email is available, we will send a verification code.": "If this email is available, we will send a verification code.",
+    "AstrLink": "AstrLink",
+    "Invalid AstrLink import link. Please contact your administrator.": "Invalid AstrLink import link. Please contact your administrator.",
+    "Open AstrLink": "Open AstrLink",
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app."
   }
 }

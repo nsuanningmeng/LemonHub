@@ -7190,6 +7190,10 @@
     "Replace the saved draft with the current settings?": "用当前配置覆盖已保存的草稿吗？",
     "If this email is available for registration, we will send a verification code.": "如果该邮箱可用于注册，我们会发送验证码。",
     "Password login has been disabled by administrator": "管理员关闭了密码登录",
-    "If this email is available, we will send a verification code.": "如果此邮箱可用，我们将发送验证码。"
+    "If this email is available, we will send a verification code.": "如果此邮箱可用，我们将发送验证码。",
+    "AstrLink": "AstrLink",
+    "Invalid AstrLink import link. Please contact your administrator.": "无效的 AstrLink 导入链接。请联系您的管理员。",
+    "Open AstrLink": "打开 AstrLink",
+    "Send the full API key “{{name}}” and its models for {{origin}} to the app registered for AstrLink on this device? Only continue if you trust this app.": "要将 {{origin}} 上的完整 API 密钥“{{name}}”及其可用模型发送给此设备上处理 AstrLink 链接的应用吗？请仅在信任该应用时继续。"
   }
 }
