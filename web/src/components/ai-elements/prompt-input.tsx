@@ -49,6 +49,8 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -154,6 +156,62 @@ export const useProviderAttachments = () => {
 const useOptionalProviderAttachments = () =>
   useContext(ProviderAttachmentsContext)
 
+function useAttachmentFiles(maxFiles?: number) {
+  const [files, setFiles] = useState<AttachmentsContext['files']>([])
+  // Keep URL ownership synchronous across batched edits. React may replay
+  // state updaters, so allocate and release URLs only in event handlers.
+  const owned = useRef(files)
+  const update = useCallback((next: AttachmentsContext['files']) => {
+    owned.current = next
+    setFiles(next)
+  }, [])
+
+  const add = useCallback(
+    (incoming: File[] | FileList) => {
+      const current = owned.current
+      const capacity =
+        maxFiles === undefined
+          ? incoming.length
+          : Math.max(0, maxFiles - current.length)
+      const accepted = [...incoming].slice(0, capacity)
+      if (!accepted.length) return 0
+      const added = accepted.map((file) => ({
+        id: nanoid(),
+        type: 'file' as const,
+        url: URL.createObjectURL(file),
+        mediaType: file.type,
+        filename: file.name,
+      }))
+      update([...current, ...added])
+      return added.length
+    },
+    [maxFiles, update]
+  )
+
+  const remove = useCallback(
+    (id: string) => {
+      const found = owned.current.find((file) => file.id === id)
+      if (!found) return
+      URL.revokeObjectURL(found.url)
+      update(owned.current.filter((file) => file.id !== id))
+    },
+    [update]
+  )
+
+  const release = useCallback(() => {
+    for (const file of owned.current) URL.revokeObjectURL(file.url)
+    owned.current = []
+  }, [])
+  useEffect(() => release, [release])
+
+  const clear = useCallback(() => {
+    release()
+    setFiles(owned.current)
+  }, [release])
+
+  return { files, add, remove, clear }
+}
+
 export type PromptInputProviderProps = PropsWithChildren<{
   initialInput?: string
 }>
@@ -171,42 +229,9 @@ export function PromptInputProvider({
   const clearInput = useCallback(() => setTextInput(''), [])
 
   // ----- attachments state (global when wrapped)
-  const [attachements, setAttachements] = useState<
-    (FileUIPart & { id: string })[]
-  >([])
+  const { files, add, remove, clear } = useAttachmentFiles()
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const openRef = useRef<() => void>(() => {})
-
-  const add = useCallback((files: File[] | FileList) => {
-    const incoming = [...files]
-    if (incoming.length === 0) return
-
-    setAttachements((prev) => [
-      ...prev,
-      ...incoming.map((file) => ({
-        id: nanoid(),
-        type: 'file' as const,
-        url: URL.createObjectURL(file),
-        mediaType: file.type,
-        filename: file.name,
-      })),
-    ])
-  }, [])
-
-  const remove = useCallback((id: string) => {
-    setAttachements((prev) => {
-      const found = prev.find((f) => f.id === id)
-      if (found?.url) URL.revokeObjectURL(found.url)
-      return prev.filter((f) => f.id !== id)
-    })
-  }, [])
-
-  const clear = useCallback(() => {
-    setAttachements((prev) => {
-      for (const f of prev) if (f.url) URL.revokeObjectURL(f.url)
-      return []
-    })
-  }, [])
 
   const openFileDialog = useCallback(() => {
     openRef.current?.()
@@ -214,14 +239,14 @@ export function PromptInputProvider({
 
   const attachments = useMemo<AttachmentsContext>(
     () => ({
-      files: attachements,
+      files,
       add,
       remove,
       clear,
       openFileDialog,
       fileInputRef,
     }),
-    [attachements, add, remove, clear, openFileDialog]
+    [files, add, remove, clear, openFileDialog]
   )
 
   const __registerFileInput = useCallback(
@@ -471,6 +496,11 @@ export const PromptInput = ({
   // Try to use a provider controller if present
   const controller = useOptionalPromptInputController()
   const usingProvider = !!controller
+  const providerText = controller?.textInput.value
+  const latestProviderText = useRef(providerText)
+  useLayoutEffect(() => {
+    latestProviderText.current = providerText
+  }, [providerText])
 
   // Refs
   const inputRef = useRef<HTMLInputElement | null>(null)
@@ -486,8 +516,9 @@ export const PromptInput = ({
   }, [])
 
   // ----- Local attachments (only used when no provider)
-  const [items, setItems] = useState<(FileUIPart & { id: string })[]>([])
-  const files = usingProvider ? controller.attachments.files : items
+  const local = useAttachmentFiles(maxFiles)
+  const appendLocal = local.add
+  const files = controller?.attachments.files ?? local.files
 
   const openFileDialogLocal = useCallback(() => {
     inputRef.current?.click()
@@ -529,81 +560,21 @@ export const PromptInput = ({
         return
       }
 
-      setItems((prev) => {
-        const capacity =
-          typeof maxFiles === 'number'
-            ? Math.max(0, maxFiles - prev.length)
-            : undefined
-        const capped =
-          typeof capacity === 'number' ? sized.slice(0, capacity) : sized
-        if (typeof capacity === 'number' && sized.length > capacity) {
-          onError?.({
-            code: 'max_files',
-            message: t('Too many files. Some were not added.'),
-          })
-        }
-        const next: (FileUIPart & { id: string })[] = []
-        for (const file of capped) {
-          next.push({
-            id: nanoid(),
-            type: 'file',
-            url: URL.createObjectURL(file),
-            mediaType: file.type,
-            filename: file.name,
-          })
-        }
-        return [...prev, ...next]
-      })
+      if (appendLocal(sized) < sized.length) {
+        onError?.({
+          code: 'max_files',
+          message: t('Too many files. Some were not added.'),
+        })
+      }
     },
-    [matchesAccept, maxFiles, maxFileSize, onError, t]
+    [matchesAccept, appendLocal, maxFileSize, onError, t]
   )
 
-  const add = useMemo(
-    () =>
-      controller
-        ? (files: File[] | FileList) => controller.attachments.add(files)
-        : addLocal,
-    [controller, addLocal]
-  )
-
-  const remove = useMemo(
-    () =>
-      controller
-        ? (id: string) => controller.attachments.remove(id)
-        : (id: string) =>
-            setItems((prev) => {
-              const found = prev.find((file) => file.id === id)
-              if (found?.url) {
-                URL.revokeObjectURL(found.url)
-              }
-              return prev.filter((file) => file.id !== id)
-            }),
-    [controller]
-  )
-
-  const clear = useMemo(
-    () =>
-      controller
-        ? () => controller.attachments.clear()
-        : () =>
-            setItems((prev) => {
-              for (const file of prev) {
-                if (file.url) {
-                  URL.revokeObjectURL(file.url)
-                }
-              }
-              return []
-            }),
-    [controller]
-  )
-
-  const openFileDialog = useMemo(
-    () =>
-      controller
-        ? () => controller.attachments.openFileDialog()
-        : openFileDialogLocal,
-    [controller, openFileDialogLocal]
-  )
+  const add = controller?.attachments.add ?? addLocal
+  const remove = controller?.attachments.remove ?? local.remove
+  const clear = controller?.attachments.clear ?? local.clear
+  const openFileDialog =
+    controller?.attachments.openFileDialog ?? openFileDialogLocal
 
   // Let provider know about our hidden file input so external menus can call openFileDialog()
   useEffect(() => {
@@ -669,17 +640,6 @@ export const PromptInput = ({
     }
   }, [add, globalDrop])
 
-  useEffect(
-    () => () => {
-      if (!usingProvider) {
-        for (const f of files) {
-          if (f.url) URL.revokeObjectURL(f.url)
-        }
-      }
-    },
-    [usingProvider, files]
-  )
-
   const handleChange: ChangeEventHandler<HTMLInputElement> = (event) => {
     if (event.currentTarget.files) {
       add(event.currentTarget.files)
@@ -691,8 +651,20 @@ export const PromptInput = ({
     const blob = await response.blob()
     return new Promise((resolve, reject) => {
       const reader = new FileReader()
-      reader.onloadend = () => resolve(reader.result as string)
-      reader.onerror = reject
+      reader.addEventListener(
+        'loadend',
+        () => {
+          // An aborted or failed read also fires loadend, with a null result.
+          if (typeof reader.result === 'string') {
+            resolve(reader.result)
+          } else {
+            reject(
+              reader.error ?? new DOMException('Read aborted', 'AbortError')
+            )
+          }
+        },
+        { once: true }
+      )
       reader.readAsDataURL(blob)
     })
   }
@@ -709,7 +681,7 @@ export const PromptInput = ({
     [files, add, remove, clear, openFileDialog]
   )
 
-  const handleSubmit: FormEventHandler<HTMLFormElement> = (event) => {
+  const handleSubmit: FormEventHandler<HTMLFormElement> = async (event) => {
     event.preventDefault()
 
     const form = event.currentTarget
@@ -720,54 +692,37 @@ export const PromptInput = ({
           return (formData.get('message') as string) || ''
         })()
 
-    // Reset form immediately after capturing text to avoid race condition
-    // where user input during async blob conversion would be lost
-    if (!usingProvider) {
+    // Preserve the existing immediate reset for plain text. Attachments can
+    // fail to read, so keep their draft available until submission succeeds.
+    if (!usingProvider && !files.length) {
       form.reset()
     }
 
-    // Convert blob URLs to data URLs asynchronously
-    Promise.all(
-      files.map(async ({ id, ...item }) => {
-        if (item.url && item.url.startsWith('blob:')) {
-          return {
-            ...item,
-            url: await convertBlobUrlToDataUrl(item.url),
-          }
-        }
-        return item
-      })
-    )
-      .then((convertedFiles: FileUIPart[]) => {
-        try {
-          const result = onSubmit({ text, files: convertedFiles }, event)
-
-          // Handle both sync and async onSubmit
-          if (result instanceof Promise) {
-            result
-              .then(() => {
-                clear()
-                if (usingProvider) {
-                  controller.textInput.clear()
-                }
-              })
-              .catch(() => {
-                // Don't clear on error - user may want to retry
-              })
-          } else {
-            // Sync function completed without throwing, clear attachments
-            clear()
-            if (usingProvider) {
-              controller.textInput.clear()
+    try {
+      const convertedFiles = await Promise.all(
+        files.map(async ({ id, ...item }) => {
+          if (item.url?.startsWith('blob:')) {
+            return {
+              ...item,
+              url: await convertBlobUrlToDataUrl(item.url),
             }
           }
-        } catch {
-          // Don't clear on error - user may want to retry
-        }
-      })
-      .catch(() => {
-        // Blob conversion failed; keep attachments and provider text for retry.
-      })
+          return item
+        })
+      )
+      await onSubmit({ text, files: convertedFiles }, event)
+    } catch {
+      // Keep the draft and attachments available for retry.
+      return
+    }
+
+    // An in-flight submission only owns the files and draft it captured.
+    for (const file of files) remove(file.id)
+    if (usingProvider) {
+      if (latestProviderText.current === text) controller.textInput.clear()
+    } else if (files.length && new FormData(form).get('message') === text) {
+      form.reset()
+    }
   }
 
   // Render with or without local provider
@@ -1054,17 +1009,10 @@ interface SpeechRecognition extends EventTarget {
   lang: string
   start(): void
   stop(): void
-  onstart: ((this: SpeechRecognition, ev: Event) => void) | null
-  onend: ((this: SpeechRecognition, ev: Event) => void) | null
-  onresult:
-    | ((this: SpeechRecognition, ev: SpeechRecognitionEvent) => void)
-    | null
-  onerror:
-    | ((this: SpeechRecognition, ev: SpeechRecognitionErrorEvent) => void)
-    | null
 }
 
 interface SpeechRecognitionEvent extends Event {
+  resultIndex: number
   results: SpeechRecognitionResultList
 }
 
@@ -1084,10 +1032,6 @@ type SpeechRecognitionResult = {
 type SpeechRecognitionAlternative = {
   transcript: string
   confidence: number
-}
-
-interface SpeechRecognitionErrorEvent extends Event {
-  error: string
 }
 
 declare global {
@@ -1116,68 +1060,65 @@ export const PromptInputSpeechButton = ({
 }: PromptInputSpeechButtonProps) => {
   const [isListening, setIsListening] = useState(false)
   const [recognition, setRecognition] = useState<SpeechRecognition | null>(null)
-  const recognitionRef = useRef<SpeechRecognition | null>(null)
+  const handleResult = useEffectEvent((event: Event) => {
+    const textarea = textareaRef?.current
+    if (!textarea) return
+
+    // Results include the entire session, even text we already appended.
+    const { resultIndex, results } = event as SpeechRecognitionEvent
+    let finalTranscript = ''
+    for (let index = resultIndex; index < results.length; index += 1) {
+      const result = results[index]
+      if (result.isFinal) {
+        finalTranscript += result[0]?.transcript ?? ''
+      }
+    }
+    if (!finalTranscript) return
+
+    // Apply a native edit so the input event updates controlled textareas too.
+    const end = textarea.value.length
+    const addition = end ? ` ${finalTranscript}` : finalTranscript
+    textarea.setRangeText(addition, end, end, 'end')
+    const newValue = textarea.value
+    textarea.dispatchEvent(new Event('input', { bubbles: true }))
+    onTranscriptionChange?.(newValue)
+  })
 
   useEffect(() => {
-    if (
-      typeof window !== 'undefined' &&
-      ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window)
-    ) {
-      const SpeechRecognition =
-        window.SpeechRecognition || window.webkitSpeechRecognition
-      const speechRecognition = new SpeechRecognition()
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition
+    if (!SpeechRecognition) return
 
-      speechRecognition.continuous = true
-      speechRecognition.interimResults = true
-      speechRecognition.lang = 'en-US'
+    const speechRecognition = new SpeechRecognition()
+    speechRecognition.continuous = true
+    speechRecognition.interimResults = true
+    speechRecognition.lang = 'en-US'
 
-      speechRecognition.onstart = () => {
-        setIsListening(true)
-      }
-
-      speechRecognition.onend = () => {
-        setIsListening(false)
-      }
-
-      speechRecognition.onresult = (event) => {
-        let finalTranscript = ''
-
-        for (let index = 0; index < event.results.length; index += 1) {
-          const result = event.results[index]
-          if (result.isFinal) {
-            finalTranscript += result[0]?.transcript ?? ''
-          }
-        }
-
-        if (finalTranscript && textareaRef?.current) {
-          const textarea = textareaRef.current
-          const currentValue = textarea.value
-          const newValue =
-            currentValue + (currentValue ? ' ' : '') + finalTranscript
-
-          textarea.value = newValue
-          textarea.dispatchEvent(new Event('input', { bubbles: true }))
-          onTranscriptionChange?.(newValue)
-        }
-      }
-
-      speechRecognition.onerror = (event) => {
-        // eslint-disable-next-line no-console
-        console.error('Speech recognition error:', event.error)
-        setIsListening(false)
-      }
-
-      recognitionRef.current = speechRecognition
-      // eslint-disable-next-line react-hooks/set-state-in-effect
-      setRecognition(speechRecognition)
-    }
+    const listeners = new AbortController()
+    const options = { signal: listeners.signal }
+    speechRecognition.addEventListener(
+      'start',
+      () => setIsListening(true),
+      options
+    )
+    speechRecognition.addEventListener(
+      'end',
+      () => setIsListening(false),
+      options
+    )
+    speechRecognition.addEventListener('result', handleResult, options)
+    speechRecognition.addEventListener(
+      'error',
+      () => setIsListening(false),
+      options
+    )
+    setRecognition(speechRecognition)
 
     return () => {
-      if (recognitionRef.current) {
-        recognitionRef.current.stop()
-      }
+      listeners.abort()
+      speechRecognition.stop()
     }
-  }, [textareaRef, onTranscriptionChange])
+  }, [])
 
   const toggleListening = useCallback(() => {
     if (!recognition) {

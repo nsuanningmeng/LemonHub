@@ -89,7 +89,8 @@ export function PlaygroundInput({
 
     if (!submittableText) return
     onSubmit(submittableText)
-    setText('')
+    // A pasted file may finish converting after the next draft has started.
+    setText((current) => (current === message.text ? '' : current))
   }
 
   return (
