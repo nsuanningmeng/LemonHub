@@ -1,29 +1,66 @@
 // The lemonhub theme. `astryx experimental theme editor` wrote this file once and never changes it again.
 // The checked settings live in lemonhub.settings.json and the generated lemonhub.settings.ts;
 // change them with `astryx experimental theme editor set lemonhub ...`. Add your own changes below: they win over the settings.
-import {defineTheme} from '@astryxdesign/core/theme';
-import {lemonhubSettings} from './lemonhub.settings';
-import {palette as foundation} from './tokens/lemonhub.palette';
-import {palette as studio} from './tokens/studio.palette';
+import { defineTheme } from '@astryxdesign/core/theme'
+
+import { lemonhubSettings } from './lemonhub.settings'
+import { palette as foundation } from './tokens/lemonhub.palette'
+import { palette as studio } from './tokens/studio.palette'
 
 export const lemonhubTheme = defineTheme({
   extends: lemonhubSettings,
   name: 'lemonhub',
   // Theme-owned palette roles shared by Astryx and the existing Base UI controls.
   localTokens: {
-    '--studio-background': [`color-mix(in oklch, ${foundation.neutral.light[95]} 28%, white)`, foundation.neutral.dark[5]],
-    '--studio-foreground': [foundation.neutral.light[15], foundation.neutral.dark[95]],
-    '--studio-muted': [foundation.neutral.light[30], foundation.neutral.dark[75]],
-    '--studio-card': [foundation.neutral.light[100], foundation.neutral.dark[15]],
-    '--studio-border': [foundation.neutral.light[85], foundation.neutral.dark[30]],
-    '--studio-primary': [foundation.accent.light[45], foundation.accent.dark[75]],
-    '--studio-on-primary': [foundation.neutral.light[100], foundation.accent.dark[10]],
-    '--studio-secondary': [foundation.neutral.light[95], foundation.neutral.dark[20]],
-    '--studio-accent': [foundation.accent.light[95], foundation.accent.dark[20]],
-    '--studio-sidebar': [`color-mix(in oklch, ${foundation.accent.light[95]} 45%, white)`, foundation.neutral.dark[10]],
-    '--studio-sidebar-active': [foundation.accent.light[90], foundation.accent.dark[25]],
+    '--studio-background': [
+      `color-mix(in oklch, ${foundation.neutral.light[95]} 28%, white)`,
+      foundation.neutral.dark[5],
+    ],
+    '--studio-foreground': [
+      foundation.neutral.light[15],
+      foundation.neutral.dark[95],
+    ],
+    '--studio-muted': [
+      foundation.neutral.light[30],
+      foundation.neutral.dark[75],
+    ],
+    '--studio-card': [
+      foundation.neutral.light[100],
+      foundation.neutral.dark[15],
+    ],
+    '--studio-border': [
+      foundation.neutral.light[85],
+      foundation.neutral.dark[30],
+    ],
+    '--studio-primary': [
+      foundation.accent.light[45],
+      foundation.accent.dark[75],
+    ],
+    '--studio-on-primary': [
+      foundation.neutral.light[100],
+      foundation.accent.dark[10],
+    ],
+    '--studio-secondary': [
+      foundation.neutral.light[95],
+      foundation.neutral.dark[20],
+    ],
+    '--studio-accent': [
+      foundation.accent.light[95],
+      foundation.accent.dark[20],
+    ],
+    '--studio-sidebar': [
+      `color-mix(in oklch, ${foundation.accent.light[95]} 45%, white)`,
+      foundation.neutral.dark[10],
+    ],
+    '--studio-sidebar-active': [
+      foundation.accent.light[90],
+      foundation.accent.dark[25],
+    ],
     '--studio-brand': [foundation.accent.light[45], foundation.accent.dark[35]],
-    '--studio-on-brand': [foundation.neutral.light[100], foundation.neutral.dark[100]],
+    '--studio-on-brand': [
+      foundation.neutral.light[100],
+      foundation.neutral.dark[100],
+    ],
     '--studio-ink': foundation.accent.light[10],
     '--studio-paper': foundation.neutral.light[100],
     '--studio-highlight': studio.blue.light[85],
@@ -36,7 +73,10 @@ export const lemonhubTheme = defineTheme({
     '--tone-teal-strong': [studio.teal.light[35], studio.teal.dark[80]],
     '--tone-teal-border': [studio.teal.light[80], studio.teal.dark[35]],
     '--tone-violet': [studio.violet.light[90], studio.violet.dark[20]],
-    '--tone-violet-foreground': [studio.violet.light[20], studio.violet.dark[95]],
+    '--tone-violet-foreground': [
+      studio.violet.light[20],
+      studio.violet.dark[95],
+    ],
     '--tone-violet-strong': [studio.violet.light[35], studio.violet.dark[80]],
     '--tone-violet-border': [studio.violet.light[80], studio.violet.dark[35]],
     '--tone-peach': [studio.peach.light[90], studio.peach.dark[20]],
@@ -55,7 +95,9 @@ export const lemonhubTheme = defineTheme({
     '--color-accent': 'var(--primary, var(--studio-primary))',
     '--color-on-accent': 'var(--primary-foreground, var(--studio-on-primary))',
     '--color-border': 'var(--border, var(--studio-border))',
-    '--font-family-body': 'var(--font-body, "Public Sans Variable", system-ui, sans-serif)',
-    '--font-family-heading': 'var(--font-body, "Public Sans Variable", system-ui, sans-serif)',
+    '--font-family-body':
+      'var(--font-body, "Public Sans Variable", system-ui, sans-serif)',
+    '--font-family-heading':
+      'var(--font-body, "Public Sans Variable", system-ui, sans-serif)',
   },
-});
+})

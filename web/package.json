@@ -13,7 +13,7 @@
     "preview": "rsbuild preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "format:check": "node scripts/format-with-protected-headers.mjs --check",
+    "format:check": "node scripts/format-with-protected-headers.mjs --check && bun run theme:check",
     "format": "node scripts/format-with-protected-headers.mjs --write",
     "copyright:check": "node scripts/add-copyright.mjs --check",
     "copyright": "node scripts/add-copyright.mjs",
@@ -21,6 +21,7 @@
     "knip": "knip",
     "astryx": "node node_modules/@astryxdesign/cli/clients/cli/bin/astryx.mjs",
     "theme:build": "astryx experimental theme compile themes/lemonhub/lemonhub.theme.ts",
+    "theme:check": "bun run theme:build --check src/themes/lemonhub/lemonhubTheme.ts",
     "test:appearance": "playwright test"
   },
   "dependencies": {

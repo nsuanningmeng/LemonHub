@@ -14,6 +14,29 @@
   "sortTailwindcss": true,
   "tabWidth": 2,
   "trailingComma": "es5",
+  "overrides": [
+    {
+      "files": ["src/astryx-themes.ts"],
+      "options": {
+        "bracketSpacing": false,
+        "quoteProps": "preserve",
+        "semi": true,
+        "singleQuote": false,
+        "sortImports": false
+      }
+    },
+    {
+      "files": [
+        "**/themes/lemonhub/*.d.ts",
+        "themes/lemonhub/tokens/*.palette.ts"
+      ],
+      "options": {
+        "quoteProps": "preserve",
+        "semi": true,
+        "sortImports": false
+      }
+    }
+  ],
   "ignorePatterns": [
     "node_modules",
     "dist",
@@ -23,6 +46,9 @@
     ".eslintrc.cjs",
     "**/routeTree.gen.ts",
     "src/routeTree.gen.ts",
-    "src/styles/shadcn.css"
+    "src/styles/shadcn.css",
+    "src/themes/lemonhub/lemonhub.{css,js}",
+    "src/themes/lemonhub/lemonhubTheme.{ts,doc.mjs}",
+    "themes/lemonhub/lemonhub.{css,js,settings.ts}"
   ]
 }

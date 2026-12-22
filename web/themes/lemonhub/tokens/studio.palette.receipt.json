@@ -14,27 +14,8 @@
     "neutralProfile": "neutral-v1",
     "modeStrategy": "light-and-dark",
     "stops": [
-      0,
-      5,
-      10,
-      15,
-      20,
-      25,
-      30,
-      35,
-      40,
-      45,
-      50,
-      55,
-      60,
-      65,
-      70,
-      75,
-      80,
-      85,
-      90,
-      95,
-      100
+      0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90,
+      95, 100
     ],
     "families": [
       {
@@ -76,17 +57,7 @@
           "maximumAdjacentDeltaE": 20.13353755060197,
           "maximumHueDrift": 0.6129766181556988,
           "hueIdentityRisk": null,
-          "gamutMappedStops": [
-            60,
-            65,
-            70,
-            75,
-            80,
-            85,
-            90,
-            95,
-            100
-          ],
+          "gamutMappedStops": [60, 65, 70, 75, 80, 85, 90, 95, 100],
           "anchors": []
         },
         "dark": {
@@ -95,15 +66,7 @@
           "maximumAdjacentDeltaE": 19.451701220449824,
           "maximumHueDrift": 0.8935488977126624,
           "hueIdentityRisk": null,
-          "gamutMappedStops": [
-            70,
-            75,
-            80,
-            85,
-            90,
-            95,
-            100
-          ],
+          "gamutMappedStops": [70, 75, 80, 85, 90, 95, 100],
           "anchors": []
         }
       },
@@ -115,19 +78,7 @@
           "maximumHueDrift": 2.3554078447522215,
           "hueIdentityRisk": null,
           "gamutMappedStops": [
-            5,
-            10,
-            15,
-            20,
-            25,
-            30,
-            35,
-            40,
-            45,
-            50,
-            55,
-            60,
-            100
+            5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55, 60, 100
           ],
           "anchors": []
         },
@@ -137,19 +88,7 @@
           "maximumAdjacentDeltaE": 18.230966590437585,
           "maximumHueDrift": 2.3554078447522215,
           "hueIdentityRisk": null,
-          "gamutMappedStops": [
-            5,
-            10,
-            15,
-            20,
-            25,
-            30,
-            35,
-            40,
-            45,
-            50,
-            100
-          ],
+          "gamutMappedStops": [5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 100],
           "anchors": []
         }
       },
@@ -160,14 +99,7 @@
           "maximumAdjacentDeltaE": 19.46748670889515,
           "maximumHueDrift": 0.9968527908156375,
           "hueIdentityRisk": null,
-          "gamutMappedStops": [
-            75,
-            80,
-            85,
-            90,
-            95,
-            100
-          ],
+          "gamutMappedStops": [75, 80, 85, 90, 95, 100],
           "anchors": []
         },
         "dark": {
@@ -176,13 +108,7 @@
           "maximumAdjacentDeltaE": 18.903150738842754,
           "maximumHueDrift": 1.0328809001640593,
           "hueIdentityRisk": null,
-          "gamutMappedStops": [
-            80,
-            85,
-            90,
-            95,
-            100
-          ],
+          "gamutMappedStops": [80, 85, 90, 95, 100],
           "anchors": []
         }
       },
@@ -193,18 +119,7 @@
           "maximumAdjacentDeltaE": 19.346124422908343,
           "maximumHueDrift": 10.978339236966008,
           "hueIdentityRisk": null,
-          "gamutMappedStops": [
-            10,
-            15,
-            20,
-            25,
-            75,
-            80,
-            85,
-            90,
-            95,
-            100
-          ],
+          "gamutMappedStops": [10, 15, 20, 25, 75, 80, 85, 90, 95, 100],
           "anchors": []
         },
         "dark": {
@@ -213,13 +128,7 @@
           "maximumAdjacentDeltaE": 18.783082660997856,
           "maximumHueDrift": 9.096061821073931,
           "hueIdentityRisk": null,
-          "gamutMappedStops": [
-            80,
-            85,
-            90,
-            95,
-            100
-          ],
+          "gamutMappedStops": [80, 85, 90, 95, 100],
           "anchors": []
         }
       }
@@ -228,10 +137,7 @@
       {
         "mode": "light",
         "stop": 50,
-        "closestFamilies": [
-          "Workspace blue",
-          "Model violet"
-        ],
+        "closestFamilies": ["Workspace blue", "Model violet"],
         "minimumFamilyDeltaE": 10.60831916467227,
         "strongestFamily": "Workspace blue",
         "weakestFamily": "Connection teal",
@@ -240,10 +146,7 @@
       {
         "mode": "dark",
         "stop": 50,
-        "closestFamilies": [
-          "Workspace blue",
-          "Model violet"
-        ],
+        "closestFamilies": ["Workspace blue", "Model violet"],
         "minimumFamilyDeltaE": 9.056668078032176,
         "strongestFamily": "Workspace blue",
         "weakestFamily": "Connection teal",
