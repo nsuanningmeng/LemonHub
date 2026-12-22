@@ -212,8 +212,10 @@ func TestRequestStripeCreatesLargePendingOrder(t *testing.T) {
 	assert.Equal(t, "30000", submitted.Get("line_items[0][quantity]"))
 	assert.Equal(t, "price_wallet", submitted.Get("line_items[0][price]"))
 	assert.Equal(t, "usd", submitted.Get("currency"))
+	assert.Empty(t, submitted.Get("client_reference_id"))
+	assert.Equal(t, "session_v1", submitted.Get("metadata[lemonhub_order]"))
 	var order model.TopUp
-	require.NoError(t, db.Where("trade_no = ?", submitted.Get("client_reference_id")).First(&order).Error)
+	require.NoError(t, db.Where("trade_no = ?", stripeTradeNo("cs_large_topup")).First(&order).Error)
 	assert.Equal(t, int64(30000), order.Amount)
 	assert.Equal(t, float64(30000), order.Money)
 	assert.Equal(t, common.TopUpStatusPending, order.Status)

@@ -2,6 +2,7 @@ package controller
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -24,7 +25,6 @@ import (
 	"github.com/stripe/stripe-go/v81/checkout/session"
 	"github.com/stripe/stripe-go/v81/price"
 	"github.com/stripe/stripe-go/v81/webhook"
-	"github.com/thanhpk/randstr"
 )
 
 var stripeAdaptor = &StripeAdaptor{}
@@ -123,16 +123,13 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 		return
 	}
 
-	reference := fmt.Sprintf("new-api-ref-%d-%d-%s", user.Id, time.Now().UnixMilli(), randstr.String(4))
-	referenceId := "ref_" + common.Sha1([]byte(reference))
-
-	payLink, err := genStripeLink(c, referenceId, user.StripeCustomer, user.Email, quote, req.SuccessURL, req.CancelURL)
+	checkout, err := createStripeTopUpSession(c, user.StripeCustomer, user.Email, quote, req.SuccessURL, req.CancelURL)
 	if err != nil {
-		logger.LogError(c.Request.Context(), fmt.Sprintf("Stripe 创建 Checkout Session 失败 user_id=%d trade_no=%s amount=%d reason=sdk_error", id, referenceId, req.Amount))
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Stripe 创建 Checkout Session 失败 user_id=%d amount=%d reason=sdk_error", id, req.Amount))
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
 		return
 	}
-
+	referenceId := stripeTradeNo(checkout.ID)
 	topUp := &model.TopUp{
 		SiteId:          middleware.GetRequestSiteId(c),
 		UserId:          id,
@@ -154,7 +151,7 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	c.JSON(http.StatusOK, gin.H{
 		"message": "success",
 		"data": gin.H{
-			"pay_link": payLink,
+			"pay_link": checkout.URL,
 		},
 	})
 }
@@ -210,6 +207,10 @@ func StripeWebhook(c *gin.Context) {
 		return
 	}
 
+	if event.Data == nil || event.Data.Object == nil {
+		c.AbortWithStatus(http.StatusBadRequest)
+		return
+	}
 	callerIp := c.ClientIP()
 	logger.LogInfo(ctx, fmt.Sprintf("Stripe webhook 验签成功 event_type=%q client_ip=%s path=%q", string(event.Type), callerIp, c.Request.URL.Path))
 	switch event.Type {
@@ -240,7 +241,7 @@ func StripeWebhook(c *gin.Context) {
 
 func sessionCompleted(ctx context.Context, event stripe.Event, callerIp string) error {
 	customerId := event.GetObjectValue("customer")
-	referenceId := event.GetObjectValue("client_reference_id")
+	referenceId := stripeCheckoutOrder(event)
 	status := event.GetObjectValue("status")
 	if "complete" != status {
 		logger.LogWarn(ctx, fmt.Sprintf("Stripe checkout.completed 状态异常，忽略处理 trade_no=%q status=%q client_ip=%s", referenceId, status, callerIp))
@@ -260,7 +261,7 @@ func sessionCompleted(ctx context.Context, event stripe.Event, callerIp string) 
 // that confirm payment after the checkout session completes.
 func sessionAsyncPaymentSucceeded(ctx context.Context, event stripe.Event, callerIp string) error {
 	customerId := event.GetObjectValue("customer")
-	referenceId := event.GetObjectValue("client_reference_id")
+	referenceId := stripeCheckoutOrder(event)
 	logger.LogInfo(ctx, fmt.Sprintf("Stripe 异步支付成功 trade_no=%q client_ip=%s", referenceId, callerIp))
 
 	return fulfillOrder(ctx, event, referenceId, customerId, callerIp)
@@ -269,7 +270,7 @@ func sessionAsyncPaymentSucceeded(ctx context.Context, event stripe.Event, calle
 // sessionAsyncPaymentFailed marks orders as failed when delayed payment methods
 // ultimately fail (e.g. bank transfer not received, SEPA rejected).
 func sessionAsyncPaymentFailed(ctx context.Context, event stripe.Event, callerIp string) error {
-	referenceId := event.GetObjectValue("client_reference_id")
+	referenceId := stripeCheckoutOrder(event)
 	logger.LogWarn(ctx, fmt.Sprintf("Stripe 异步支付失败 trade_no=%q client_ip=%s", referenceId, callerIp))
 
 	if len(referenceId) == 0 {
@@ -280,6 +281,10 @@ func sessionAsyncPaymentFailed(ctx context.Context, event stripe.Event, callerIp
 	LockOrder(referenceId)
 	defer UnlockOrder(referenceId)
 
+	// End only pending subscriptions. A delayed failure cannot undo fulfillment.
+	if err := model.ExpireSubscriptionOrder(referenceId, model.PaymentProviderStripe); !errors.Is(err, model.ErrSubscriptionOrderNotFound) {
+		return err
+	}
 	topUp, err := model.FindTopUpByTradeNo(referenceId)
 	if err != nil {
 		return err
@@ -349,7 +354,7 @@ func fulfillOrder(ctx context.Context, event stripe.Event, referenceId string, c
 }
 
 func sessionExpired(ctx context.Context, event stripe.Event) error {
-	referenceId := event.GetObjectValue("client_reference_id")
+	referenceId := stripeCheckoutOrder(event)
 	status := event.GetObjectValue("status")
 	if "expired" != status {
 		logger.LogWarn(ctx, fmt.Sprintf("Stripe checkout.expired 状态异常，忽略处理 trade_no=%q status=%q", referenceId, status))
@@ -463,19 +468,44 @@ func chargeDisputeCreated(ctx context.Context, event stripe.Event, callerIp stri
 	return nil
 }
 
-// genStripeLink generates a Stripe Checkout session URL for payment.
-// It creates a new checkout session with the specified parameters and returns the payment URL.
-//
-// Parameters:
-//   - referenceId: unique reference identifier for the transaction
-//   - customerId: existing Stripe customer ID (empty string if new customer)
-//   - email: customer email address for new customer creation
-//   - quote: validated quantity, currency, and payment configuration snapshot
-//   - successURL: custom URL to redirect after successful payment (empty for default)
-//   - cancelURL: custom URL to redirect when payment is canceled (empty for default)
-//
-// Returns the checkout session URL or an error if the session creation fails.
-func genStripeLink(c *gin.Context, referenceId string, customerId string, email string, quote *stripeTopUpQuote, successURL string, cancelURL string) (string, error) {
+// New order numbers are bound to the server-created Checkout Session.
+// Never store its raw ID in public payment history.
+func stripeTradeNo(sessionID string) string {
+	if sessionID == "" {
+		return ""
+	}
+	return fmt.Sprintf("stripe_%x", common.Sha256Raw([]byte(sessionID))[:16])
+}
+
+func stripeCheckoutOrder(event stripe.Event) string {
+	object := event.Data.Object
+	// Payment Links allow a payer to choose client_reference_id. Neither
+	// current nor legacy LemonHub checkouts are created from a Payment Link.
+	if object["payment_link"] != nil {
+		return ""
+	}
+	sessionID, _ := object["id"].(string)
+	if !strings.HasPrefix(sessionID, "cs_") || len(sessionID) <= 3 {
+		return ""
+	}
+	metadata, _ := object["metadata"].(map[string]any)
+	if metadata["lemonhub_order"] == "session_v1" {
+		return stripeTradeNo(sessionID)
+	}
+	// Existing in-flight orders have no persisted Checkout Session ID.
+	// Only the two historical reference formats are eligible. New orders
+	// have a disjoint prefix and can never be selected by a reference.
+	ref, _ := object["client_reference_id"].(string)
+	legacy := strings.TrimPrefix(ref, "sub_")
+	if strings.HasPrefix(legacy, "ref_") && len(legacy) == 44 {
+		if _, err := hex.DecodeString(legacy[4:]); err == nil {
+			return ref
+		}
+	}
+	return ""
+}
+
+func createStripeTopUpSession(c *gin.Context, customerId string, email string, quote *stripeTopUpQuote, successURL string, cancelURL string) (*stripe.CheckoutSession, error) {
 	// Use custom URLs if provided, otherwise use defaults
 	if successURL == "" {
 		successURL = paymentReturnPath(c, "/usage-logs")
@@ -485,10 +515,9 @@ func genStripeLink(c *gin.Context, referenceId string, customerId string, email 
 	}
 
 	params := &stripe.CheckoutSessionParams{
-		ClientReferenceID: stripe.String(referenceId),
-		SuccessURL:        stripe.String(successURL),
-		CancelURL:         stripe.String(cancelURL),
-		Currency:          stripe.String(quote.currency),
+		SuccessURL: stripe.String(successURL),
+		CancelURL:  stripe.String(cancelURL),
+		Currency:   stripe.String(quote.currency),
 		LineItems: []*stripe.CheckoutSessionLineItemParams{
 			{
 				Price:    stripe.String(quote.priceID),
@@ -499,23 +528,33 @@ func genStripeLink(c *gin.Context, referenceId string, customerId string, email 
 		AllowPromotionCodes: stripe.Bool(setting.StripePromotionCodesEnabled),
 	}
 
+	return createStripeCheckoutSession(c, params, quote.apiKey, customerId, email)
+}
+
+func createStripeCheckoutSession(c *gin.Context, params *stripe.CheckoutSessionParams, apiKey, customerId, email string) (*stripe.CheckoutSession, error) {
+	params.AddMetadata("lemonhub_order", "session_v1")
 	if "" == customerId {
 		if "" != email {
 			params.CustomerEmail = stripe.String(email)
 		}
 
-		params.CustomerCreation = stripe.String(string(stripe.CheckoutSessionCustomerCreationAlways))
+		if *params.Mode == string(stripe.CheckoutSessionModePayment) {
+			params.CustomerCreation = stripe.String(string(stripe.CheckoutSessionCustomerCreationAlways))
+		}
 	} else {
 		params.Customer = stripe.String(customerId)
 	}
 
 	params.Context = c.Request.Context()
-	result, err := (session.Client{B: stripeCheckoutBackend, Key: quote.apiKey}).New(params)
+	result, err := (session.Client{B: stripeCheckoutBackend, Key: apiKey}).New(params)
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 
-	return result.URL, nil
+	if result == nil || !strings.HasPrefix(result.ID, "cs_") || len(result.ID) <= 3 || result.URL == "" {
+		return nil, errors.New("incomplete Stripe Checkout Session")
+	}
+	return result, nil
 }
 
 // New Stripe orders store the actual recharge units in Amount and Money. Price

@@ -3,6 +3,7 @@ package controller
 import (
 	"bytes"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -55,10 +56,10 @@ func deliverStripeRetryEvent(t *testing.T, eventType string, object map[string]a
 
 func TestStripeWebhookDelayedPaymentCreditsOnlyAfterSuccess(t *testing.T) {
 	db, user := setupStripeWebhookRetry(t)
-	order := model.TopUp{UserId: user.Id, TradeNo: "delayed-payment", Amount: 1, Money: 1,
+	order := model.TopUp{UserId: user.Id, TradeNo: stripeTradeNo("cs_fixture"), Amount: 1, Money: 1,
 		PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
 	require.NoError(t, db.Create(&order).Error)
-	object := map[string]any{"client_reference_id": order.TradeNo, "payment_intent": "pi_delayed",
+	object := map[string]any{"id": "cs_fixture", "metadata": map[string]any{"lemonhub_order": "session_v1"}, "payment_intent": "pi_delayed",
 		"customer": "cus_delayed", "status": "complete", "payment_status": "unpaid", "amount_total": 100, "currency": "usd"}
 	for _, step := range []struct {
 		eventType, paymentStatus, orderStatus string
@@ -85,7 +86,7 @@ func TestStripeWebhookSettlesExistingTopUpAfterCheckoutDisabled(t *testing.T) {
 		for _, eventType := range []string{"checkout.session.completed", "checkout.session.async_payment_succeeded"} {
 			t.Run(disabled+"/"+eventType, func(t *testing.T) {
 				db, user := setupStripeWebhookRetry(t)
-				order := model.TopUp{UserId: user.Id, TradeNo: "paid-before-disable", Amount: 1, Money: 1,
+				order := model.TopUp{UserId: user.Id, TradeNo: stripeTradeNo("cs_fixture"), Amount: 1, Money: 1,
 					PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
 				require.NoError(t, db.Create(&order).Error)
 				switch disabled {
@@ -99,7 +100,7 @@ func TestStripeWebhookSettlesExistingTopUpAfterCheckoutDisabled(t *testing.T) {
 					operation_setting.GetPaymentSetting().ComplianceTermsVersion = "old-terms"
 				}
 				require.False(t, isStripeTopUpEnabled())
-				object := map[string]any{"client_reference_id": order.TradeNo, "payment_intent": "pi_existing",
+				object := map[string]any{"id": "cs_fixture", "metadata": map[string]any{"lemonhub_order": "session_v1"}, "payment_intent": "pi_existing",
 					"customer": "cus_existing", "status": "complete", "payment_status": "paid", "amount_total": 100, "currency": "usd"}
 				assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, eventType, object))
 				assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, eventType, object))
@@ -116,31 +117,43 @@ func TestStripeWebhookSettlesExistingTopUpAfterCheckoutDisabled(t *testing.T) {
 }
 
 func TestStripeWebhookSettlesSubscriptionWithoutWalletPrice(t *testing.T) {
-	db, user := setupStripeWebhookRetry(t)
-	require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}, &model.UserSubscription{}))
-	plan := model.SubscriptionPlan{Title: "Stripe subscription", PriceAmount: 10, Currency: "USD",
-		DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1, Enabled: true,
-		TotalAmount: 12345, QuotaResetPeriod: model.SubscriptionResetNever, StripePriceId: "price_plan"}
-	require.NoError(t, db.Create(&plan).Error)
-	t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
-	order := model.SubscriptionOrder{UserId: user.Id, PlanId: plan.Id, TradeNo: "paid-subscription", Money: 10,
-		PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
-	require.NoError(t, order.InsertWithPlanSnapshot(&plan))
-	setting.StripePriceId = ""
-	object := map[string]any{"client_reference_id": order.TradeNo, "customer": "cus_subscription",
-		"status": "complete", "payment_status": "paid", "amount_total": 1000, "currency": "usd"}
-	assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", object))
-	assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", object))
-	var persisted model.SubscriptionOrder
-	var subscriptions []model.UserSubscription
-	var settled model.User
-	require.NoError(t, db.First(&persisted, order.Id).Error)
-	require.NoError(t, db.Where("user_id = ?", user.Id).Find(&subscriptions).Error)
-	require.NoError(t, db.First(&settled, user.Id).Error)
-	assert.Equal(t, common.TopUpStatusSuccess, persisted.Status)
-	require.Len(t, subscriptions, 1, "replaying a paid subscription must not grant another subscription")
-	assert.Equal(t, plan.TotalAmount, subscriptions[0].AmountTotal)
-	assert.Equal(t, user.Quota, settled.Quota, "subscription fulfillment must not credit the wallet")
+	for _, legacy := range []bool{true, false} {
+		t.Run(fmt.Sprintf("legacy=%t", legacy), func(t *testing.T) {
+			db, user := setupStripeWebhookRetry(t)
+			require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}, &model.UserSubscription{}))
+			plan := model.SubscriptionPlan{Title: "Stripe subscription", PriceAmount: 10, Currency: "USD",
+				DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1, Enabled: true,
+				TotalAmount: 12345, QuotaResetPeriod: model.SubscriptionResetNever, StripePriceId: "price_plan"}
+			require.NoError(t, db.Create(&plan).Error)
+			t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+			tradeNo := stripeTradeNo("cs_fixture")
+			if legacy {
+				tradeNo = "sub_ref_" + strings.Repeat("a", 40)
+			}
+			order := model.SubscriptionOrder{UserId: user.Id, PlanId: plan.Id, TradeNo: tradeNo, Money: 10,
+				PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
+			require.NoError(t, order.InsertWithPlanSnapshot(&plan))
+			setting.StripePriceId = ""
+			object := map[string]any{"id": "cs_fixture", "metadata": map[string]any{"lemonhub_order": "session_v1"}, "customer": "cus_subscription",
+				"status": "complete", "payment_status": "paid", "amount_total": 1000, "currency": "usd"}
+			if legacy {
+				delete(object, "metadata")
+				object["client_reference_id"] = tradeNo
+			}
+			assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", object))
+			assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", object))
+			var persisted model.SubscriptionOrder
+			var subscriptions []model.UserSubscription
+			var settled model.User
+			require.NoError(t, db.First(&persisted, order.Id).Error)
+			require.NoError(t, db.Where("user_id = ?", user.Id).Find(&subscriptions).Error)
+			require.NoError(t, db.First(&settled, user.Id).Error)
+			assert.Equal(t, common.TopUpStatusSuccess, persisted.Status)
+			require.Len(t, subscriptions, 1, "replaying a paid subscription must not grant another subscription")
+			assert.Equal(t, plan.TotalAmount, subscriptions[0].AmountTotal)
+			assert.Equal(t, user.Quota, settled.Quota, "subscription fulfillment must not credit the wallet")
+		})
+	}
 }
 
 func TestStripeWebhookRejectsMissingSigningSecret(t *testing.T) {
@@ -169,10 +182,10 @@ func TestStripeWebhookRetriesFailedPersistenceWithoutDuplicateAccounting(t *test
 	} {
 		t.Run(test.eventType, func(t *testing.T) {
 			db, user := setupStripeWebhookRetry(t)
-			order := model.TopUp{UserId: user.Id, TradeNo: "retry-order", PaymentIntent: "pi_retry", Amount: 1, Money: 1,
+			order := model.TopUp{UserId: user.Id, TradeNo: stripeTradeNo("cs_fixture"), PaymentIntent: "pi_retry", Amount: 1, Money: 1,
 				PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: test.initial}
 			require.NoError(t, db.Create(&order).Error)
-			object := map[string]any{"client_reference_id": order.TradeNo, "payment_intent": order.PaymentIntent,
+			object := map[string]any{"id": "cs_fixture", "metadata": map[string]any{"lemonhub_order": "session_v1"}, "payment_intent": order.PaymentIntent,
 				"customer": "cus_retry", "status": "complete", "payment_status": "paid", "currency": "usd",
 				"amount_total": 100, "amount": 100, "amount_refunded": 100}
 			if test.eventType == "checkout.session.expired" {
@@ -220,7 +233,7 @@ func TestStripeWebhookDoesNotAcknowledgeOrderLookupFailures(t *testing.T) {
 				status = "expired"
 			}
 			assert.Equal(t, http.StatusServiceUnavailable, deliverStripeRetryEvent(t, eventType, map[string]any{
-				"client_reference_id": "pending-order", "payment_intent": "pi_pending", "status": status,
+				"id": "cs_pending", "metadata": map[string]any{"lemonhub_order": "session_v1"}, "payment_intent": "pi_pending", "status": status,
 				"payment_status": "paid", "amount": 100, "amount_refunded": 100,
 			}))
 		})
@@ -229,7 +242,7 @@ func TestStripeWebhookDoesNotAcknowledgeOrderLookupFailures(t *testing.T) {
 
 func TestStripeFailedEventCannotOverwriteConcurrentPaidOrder(t *testing.T) {
 	db, user := setupStripeWebhookRetry(t)
-	order := model.TopUp{UserId: user.Id, TradeNo: "concurrent-paid", Amount: 1, Money: 1,
+	order := model.TopUp{UserId: user.Id, TradeNo: stripeTradeNo("cs_fixture"), Amount: 1, Money: 1,
 		PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
 	require.NoError(t, db.Create(&order).Error)
 	const callback = "test:concurrent_paid_order"
@@ -248,7 +261,7 @@ func TestStripeFailedEventCannotOverwriteConcurrentPaidOrder(t *testing.T) {
 	}))
 	t.Cleanup(func() { _ = db.Callback().Query().Remove(callback) })
 	assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.async_payment_failed", map[string]any{
-		"client_reference_id": order.TradeNo,
+		"id": "cs_fixture", "metadata": map[string]any{"lemonhub_order": "session_v1"},
 	}))
 	var persisted model.TopUp
 	var settled model.User
@@ -296,4 +309,48 @@ func TestWaffoPancakeOrderLookupKeepsDatabaseFailuresRetryable(t *testing.T) {
 			assert.NotErrorIs(t, err, service.ErrWaffoPancakeOrderLookup, "a proven identity mismatch stays a permanent rejection")
 		})
 	}
+}
+
+func TestStripeCheckoutBindsNewOrdersAndPreservesLegacyPayments(t *testing.T) {
+	db, user := setupStripeWebhookRetry(t)
+	legacy := "ref_" + strings.Repeat("a", 40)
+	for _, ref := range []string{legacy, stripeTradeNo("cs_current")} {
+		order := model.TopUp{UserId: user.Id, TradeNo: ref, Amount: 1, Money: 1, PaymentProvider: model.PaymentProviderStripe, PaymentMethod: model.PaymentMethodStripe, Status: common.TopUpStatusPending}
+		require.NoError(t, db.Create(&order).Error)
+	}
+	for _, ref := range []string{legacy, stripeTradeNo("cs_current")} {
+		event := map[string]any{"id": "cs_elsewhere", "client_reference_id": ref, "payment_link": "plink_external", "status": "complete", "payment_status": "paid", "payment_intent": "pi_elsewhere", "amount_total": 100}
+		assert.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", event))
+	}
+	event := map[string]any{"id": "cs_current", "client_reference_id": stripeTradeNo("cs_elsewhere"), "status": "complete", "payment_status": "paid", "payment_intent": "pi_current", "amount_total": 100}
+	require.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", event))
+	current, err := model.FindTopUpByTradeNo(stripeTradeNo("cs_current"))
+	require.NoError(t, err)
+	require.NotNil(t, current)
+	assert.Equal(t, "pi_current", current.PaymentIntent)
+	previous, err := model.FindTopUpByTradeNo(legacy)
+	require.NoError(t, err)
+	require.NotNil(t, previous)
+	assert.Equal(t, common.TopUpStatusPending, previous.Status)
+	event["client_reference_id"], event["id"], event["payment_intent"] = legacy, "cs_previous", "pi_previous"
+	for range 2 {
+		require.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.completed", event))
+	}
+	require.NoError(t, db.First(previous, previous.Id).Error)
+	assert.Equal(t, "pi_previous", previous.PaymentIntent)
+	var after model.User
+	require.NoError(t, db.First(&after, user.Id).Error)
+	assert.Equal(t, user.Quota+1000000, after.Quota)
+}
+
+func TestStripeDelayedFailureReleasesPendingSubscription(t *testing.T) {
+	db, user := setupStripeWebhookRetry(t)
+	order := model.SubscriptionOrder{UserId: user.Id, TradeNo: stripeTradeNo("cs_declined"), PaymentProvider: model.PaymentProviderStripe, Status: common.TopUpStatusPending}
+	require.NoError(t, db.Create(&order).Error)
+	event := map[string]any{"id": "cs_declined", "metadata": map[string]any{"lemonhub_order": "session_v1"}, "payment_status": "unpaid"}
+	for range 2 {
+		require.Equal(t, http.StatusOK, deliverStripeRetryEvent(t, "checkout.session.async_payment_failed", event))
+	}
+	require.NoError(t, db.First(&order, order.Id).Error)
+	assert.Equal(t, common.TopUpStatusExpired, order.Status)
 }

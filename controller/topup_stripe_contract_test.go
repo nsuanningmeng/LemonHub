@@ -61,8 +61,11 @@ func TestStripeQuoteCheckoutAndCreditUseSameUnits(t *testing.T) {
 			submitted := <-requests
 			assert.Equal(t, fmt.Sprint(test.quantity), submitted.Get("line_items[0][quantity]"))
 			assert.Equal(t, "usd", submitted.Get("currency"))
+			assert.Empty(t, submitted.Get("client_reference_id"))
+			assert.Empty(t, submitted.Get("client_reference_id"))
+			assert.Equal(t, "session_v1", submitted.Get("metadata[lemonhub_order]"))
 			var order model.TopUp
-			require.NoError(t, db.Where("trade_no = ?", submitted.Get("client_reference_id")).First(&order).Error)
+			require.NoError(t, db.Where("trade_no = ?", stripeTradeNo("cs_large_topup")).First(&order).Error)
 			assert.Equal(t, test.units, order.Amount)
 			assert.Equal(t, float64(test.units), order.Money)
 			credit, err := common.WalletQuotaFromDecimalStrict(decimal.NewFromFloat(order.Money).Mul(decimal.NewFromFloat(common.QuotaPerUnit)))
@@ -188,9 +191,61 @@ func TestStripeCheckoutUsesVerifiedConfigurationSnapshot(t *testing.T) {
 	<-changed
 	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/user/stripe/pay", nil)
-	_, err = genStripeLink(ctx, "ref_snapshot", "", "", quote, "", "")
+	_, err = createStripeTopUpSession(ctx, "", "", quote, "", "")
 	require.NoError(t, err)
 	submitted := <-requests
 	assert.Equal(t, "price_wallet", submitted.form.Get("line_items[0][price]"))
 	assert.Equal(t, "Bearer sk_test_wallet", submitted.authorization)
+}
+
+func TestStripeSubscriptionTiesCheckoutToLockedPlan(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		change map[string]any
+	}{
+		{"unchanged", nil},
+		{"provider price changed", map[string]any{"stripe_price_id": "price_new"}},
+		{"same price different benefits", map[string]any{"total_amount": 60000}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, user := setupStripeWebhookRetry(t)
+			require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}))
+			plan := model.SubscriptionPlan{Title: "quoted", PriceAmount: 10, Currency: "USD", DurationUnit: model.SubscriptionDurationMonth, DurationValue: 1, Enabled: true, TotalAmount: 50000, QuotaResetPeriod: model.SubscriptionResetNever, StripePriceId: "price_original"}
+			require.NoError(t, db.Create(&plan).Error)
+			model.InvalidateSubscriptionPlanCache(plan.Id)
+			t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+			provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				assert.Equal(t, "price_original", r.FormValue("line_items[0][price]"))
+				assert.Equal(t, "session_v1", r.FormValue("metadata[lemonhub_order]"))
+				assert.Empty(t, r.FormValue("client_reference_id"))
+				assert.Empty(t, r.FormValue("customer_creation"))
+				if tc.change != nil {
+					assert.NoError(t, db.Model(&model.SubscriptionPlan{}).Where("id = ?", plan.Id).UpdateColumns(tc.change).Error)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"id":"cs_quote","object":"checkout.session","url":"https://checkout.example.invalid/quoted"}`))
+			}))
+			t.Cleanup(provider.Close)
+			oldBackend := stripeCheckoutBackend
+			stripeCheckoutBackend = newStripeCheckoutBackend(provider.Client(), provider.URL)
+			t.Cleanup(func() { stripeCheckoutBackend = oldBackend })
+			w := httptest.NewRecorder()
+			ctx, _ := gin.CreateTestContext(w)
+			ctx.Set("id", user.Id)
+			ctx.Request = httptest.NewRequest(http.MethodPost, "/api/subscription/stripe/pay", strings.NewReader(fmt.Sprintf(`{"plan_id":%d}`, plan.Id)))
+			ctx.Request.Header.Set("Content-Type", "application/json")
+			SubscriptionRequestStripePay(ctx)
+			var orders []model.SubscriptionOrder
+			require.NoError(t, db.Find(&orders).Error)
+			if tc.change == nil {
+				require.Len(t, orders, 1, w.Body.String())
+				assert.Equal(t, stripeTradeNo("cs_quote"), orders[0].TradeNo)
+				assert.Contains(t, w.Body.String(), "https://checkout.example.invalid/quoted")
+			} else {
+				assert.Empty(t, orders)
+				assert.NotContains(t, w.Body.String(), "pay_link")
+				assert.JSONEq(t, `{"message":"error","data":"创建订单失败"}`, w.Body.String())
+			}
+		})
+	}
 }
