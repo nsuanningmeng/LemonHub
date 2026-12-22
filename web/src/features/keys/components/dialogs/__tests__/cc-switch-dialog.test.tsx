@@ -50,6 +50,7 @@ beforeEach(() => {
 
 afterEach(() => {
   queryClient.clear()
+  localStorage.removeItem('status')
 })
 
 function renderDialog(
@@ -71,6 +72,23 @@ function renderDialog(
 }
 
 describe('CC Switch model selection', () => {
+  it('appends /v1 once after the configured path separator for Codex', async () => {
+    const address = 'https://gateway.example/site/'
+    localStorage.setItem('status', JSON.stringify({ server_address: address }))
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const user = userEvent.setup()
+    renderDialog()
+    await user.click(screen.getByRole('radio', { name: 'Codex' }))
+    await user.click(screen.getByRole('combobox', { name: 'Primary Model' }))
+    await user.click(await screen.findByRole('option', { name: 'gpt-5.4' }))
+    await user.click(screen.getByRole('button', { name: 'Open CC Switch' }))
+
+    expect(open).toHaveBeenCalledTimes(1)
+    const { searchParams } = new URL(String(open.mock.calls[0][0]))
+    expect(searchParams.get('endpoint')).toBe('https://gateway.example/site/v1')
+    expect(searchParams.get('homepage')).toBe(address)
+  })
+
   it.each(['Claude', 'Codex', 'Gemini'])(
     'opens %s models outside the clipping dialog and keeps the dialog open after selection',
     async (app) => {

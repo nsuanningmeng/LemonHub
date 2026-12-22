@@ -71,7 +71,9 @@ function getServerAddress(): string {
     const raw = localStorage.getItem('status')
     if (raw) {
       const status = JSON.parse(raw)
-      if (status.server_address) return status.server_address
+      if (typeof status.server_address === 'string' && status.server_address) {
+        return status.server_address
+      }
     }
   } catch {
     /* empty */
@@ -86,7 +88,8 @@ function buildCCSwitchURL(
   apiKey: string
 ): string {
   const serverAddress = getServerAddress()
-  const endpoint = app === 'codex' ? serverAddress + '/v1' : serverAddress
+  const endpoint =
+    app === 'codex' ? `${serverAddress.replace(/\/+$/, '')}/v1` : serverAddress
   const params = new URLSearchParams()
   params.set('resource', 'provider')
   params.set('app', app)

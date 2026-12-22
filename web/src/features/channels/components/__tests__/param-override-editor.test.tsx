@@ -46,6 +46,33 @@ afterAll(() => {
   }
 })
 
+test.each([
+  { mode: 'sync_fields', from: 'json:session', to: 'header:X-Session' },
+  { mode: 'copy', from: 'session', to: 'metadata.session' },
+])(
+  'editing a $mode destination preserves the source and endpoint type',
+  async (operation) => {
+    const user = userEvent.setup()
+    const onSave = vi.fn()
+    render(
+      <ParamOverrideEditorDialog
+        open
+        value={JSON.stringify({ operations: [operation] })}
+        onOpenChange={vi.fn()}
+        onSave={onSave}
+      />
+    )
+    const destination =
+      operation.mode === 'sync_fields' ? 'X-Session' : 'metadata.session'
+    const input = await screen.findByDisplayValue(destination)
+    fireEvent.change(input, { target: { value: `${destination}_id` } })
+    await user.click(screen.getByRole('button', { name: 'Save' }))
+    expect(JSON.parse(onSave.mock.calls[0][0])).toEqual({
+      operations: [{ ...operation, to: `${operation.to}_id` }],
+    })
+  }
+)
+
 async function renderPruneRules(
   conditions: { path: string; mode: string; value: string }[]
 ) {

@@ -2395,64 +2395,52 @@ function RuleEditor(ruleEditorProps: RuleEditorProps) {
         )}
 
         {/* sync_fields */}
-        {
-          <>
-            {mode === 'sync_fields' && syncFromTarget && syncToTarget && (
-              <SyncFieldsEditor
-                operationId={operation.id}
-                syncFromTarget={syncFromTarget}
-                syncToTarget={syncToTarget}
-                updateOperation={ruleEditorProps.updateOperation}
-              />
+        {syncFromTarget && syncToTarget && (
+          <SyncFieldsEditor
+            operationId={operation.id}
+            syncFromTarget={syncFromTarget}
+            syncToTarget={syncToTarget}
+            updateOperation={ruleEditorProps.updateOperation}
+          />
+        )}
+        {mode !== 'sync_fields' && (meta.from || meta.to !== undefined) && (
+          <div className='grid gap-3 sm:grid-cols-2'>
+            {(meta.from || meta.to === false) && (
+              <div className='space-y-1.5'>
+                <label className='text-xs font-medium'>
+                  {t(getModeFromLabel(mode))}
+                </label>
+                <Input
+                  value={operation.from}
+                  onChange={(e) =>
+                    ruleEditorProps.updateOperation(operation.id, {
+                      from: e.target.value,
+                    })
+                  }
+                  placeholder={getModeFromPlaceholder(mode)}
+                  className='h-9'
+                />
+              </div>
             )}
-            {!(mode === 'sync_fields' && syncFromTarget && syncToTarget) &&
-              (meta.from || meta.to !== undefined) &&
-              mode !== 'sync_fields' && (
-                <div className='grid gap-3 sm:grid-cols-2'>
-                  {(meta.from || meta.to === false) && (
-                    <div className='space-y-1.5'>
-                      <label className='text-xs font-medium'>
-                        {t(getModeFromLabel(mode))}
-                      </label>
-                      <Input
-                        value={operation.from}
-                        onChange={(e) =>
-                          ruleEditorProps.updateOperation(operation.id, {
-                            from: e.target.value,
-                          })
-                        }
-                        placeholder={getModeFromPlaceholder(mode)}
-                        className='h-9'
-                      />
-                    </div>
-                  )}
-                  {(meta.to || meta.to === false) && (
-                    <div className='space-y-1.5'>
-                      <label className='text-xs font-medium'>
-                        {t(getModeToLabel(mode))}
-                      </label>
-                      <Input
-                        value={operation.to}
-                        onChange={(e) =>
-                          ruleEditorProps.updateOperation(operation.id, {
-                            to: e.target.value,
-                          })
-                        }
-                        placeholder={getModeToPlaceholder(mode)}
-                        className='h-9'
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-            {!(mode === 'sync_fields' && syncFromTarget && syncToTarget) &&
-              !(
-                (meta.from || meta.to !== undefined) &&
-                mode !== 'sync_fields'
-              ) &&
-              null}
-          </>
-        }
+            {(meta.to || meta.to === false) && (
+              <div className='space-y-1.5'>
+                <label className='text-xs font-medium'>
+                  {t(getModeToLabel(mode))}
+                </label>
+                <Input
+                  value={operation.to}
+                  onChange={(e) =>
+                    ruleEditorProps.updateOperation(operation.id, {
+                      to: e.target.value,
+                    })
+                  }
+                  placeholder={getModeToPlaceholder(mode)}
+                  className='h-9'
+                />
+              </div>
+            )}
+          </div>
+        )}
 
         {/* Conditions */}
         <div className='rounded-lg border p-3'>
