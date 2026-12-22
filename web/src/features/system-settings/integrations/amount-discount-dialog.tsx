@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { zodResolver } from '@hookform/resolvers/zod'
-import { useEffect, useMemo } from 'react'
+import { useEffect } from 'react'
 import { useForm } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
 import * as z from 'zod'
@@ -34,6 +34,9 @@ import {
   FormMessage,
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
+import { formatPercent } from '@/lib/format'
+
+import { discountPercent } from './utils'
 
 const createAmountDiscountDialogSchema = (t: (key: string) => string) =>
   z.object({
@@ -83,12 +86,7 @@ export function AmountDiscountDialog({
     },
   })
 
-  const discountRate = form.watch('discountRate')
-
-  const discountPercentage = useMemo(() => {
-    if (!discountRate || discountRate >= 1) return 0
-    return Math.round((1 - discountRate) * 100)
-  }, [discountRate])
+  const discountPercentage = discountPercent(form.watch('discountRate'))
 
   useEffect(() => {
     if (editData) {
@@ -156,7 +154,7 @@ export function AmountDiscountDialog({
                     placeholder={t('e.g., 100')}
                     {...field}
                     onChange={(e) =>
-                      field.onChange(parseInt(e.target.value) || 0)
+                      field.onChange(e.target.valueAsNumber || 0)
                     }
                     disabled={isEditMode}
                   />
@@ -182,13 +180,13 @@ export function AmountDiscountDialog({
                 <FormControl>
                   <Input
                     type='number'
-                    step='0.01'
-                    min='0.01'
+                    step='any'
+                    min='0'
                     max='1'
                     placeholder={t('e.g., 0.95')}
                     {...field}
                     onChange={(e) =>
-                      field.onChange(parseFloat(e.target.value) || 0)
+                      field.onChange(e.target.valueAsNumber || 0)
                     }
                   />
                 </FormControl>
@@ -196,8 +194,7 @@ export function AmountDiscountDialog({
                   {t('Final price multiplier (0.95 = 5% discount')}
                   {discountPercentage > 0 && (
                     <span className='ml-1 font-medium text-green-600 dark:text-green-400'>
-                      = {discountPercentage}
-                      {t('% off')}
+                      = {formatPercent(discountPercentage)} {t('off')}
                     </span>
                   )}
                   )

@@ -24,13 +24,14 @@ import { StaticDataTable } from '@/components/data-table/static/static-data-tabl
 import { StaticRowActions } from '@/components/data-table/static/static-row-actions'
 import { StatusBadge } from '@/components/status-badge'
 import { Button } from '@/components/ui/button'
+import { formatPercent } from '@/lib/format'
 
-import { safeJsonParseWithValidation } from '../utils/json-parser'
-import { isObjectRecord } from '../utils/json-validators'
+import { tryJsonParse } from '../utils/json-parser'
 import {
   AmountDiscountDialog,
   type AmountDiscountData,
 } from './amount-discount-dialog'
+import { discountPercent, isAmountDiscount } from './utils'
 
 type AmountDiscountVisualEditorProps = {
   value: string
@@ -45,54 +46,49 @@ export function AmountDiscountVisualEditor({
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editData, setEditData] = useState<AmountDiscountData | null>(null)
 
-  const discounts = useMemo(() => {
-    const parsed = safeJsonParseWithValidation<Record<string, unknown>>(value, {
-      fallback: {},
-      validator: isObjectRecord,
-      validatorMessage: 'Amount discount must be a JSON object',
-      context: 'amount discounts',
-    })
-
-    return Object.entries(parsed)
+  const tiers = useMemo(() => {
+    const parsed = tryJsonParse(value?.trim() || '{}')
+    if (!parsed.success || !isAmountDiscount(parsed.data)) return null
+    const rows = Object.entries(parsed.data)
       .map(([amount, rate]) => ({
-        amount: Number.parseInt(amount, 10),
-        discountRate:
-          typeof rate === 'number' ? rate : Number.parseFloat(String(rate)),
+        amount: Number(amount),
+        discountRate: Number(rate),
+        percentOff: discountPercent(Number(rate)),
       }))
-      .filter((item) => !isNaN(item.amount) && !isNaN(item.discountRate))
       .sort((a, b) => a.amount - b.amount)
+    return { rows, original: parsed.data }
   }, [value])
 
-  const handleSave = (data: AmountDiscountData) => {
-    const discountObject = safeJsonParseWithValidation<Record<string, unknown>>(
-      value,
-      {
-        fallback: {},
-        validator: isObjectRecord,
-        silent: true,
-      }
+  if (!tiers) {
+    return (
+      <p role='alert' className='text-destructive text-sm'>
+        {t('Invalid JSON format or values out of allowed range')}
+      </p>
     )
+  }
+
+  const discounts = tiers.rows
+  // The original JSON may use a zero-padded integer key.
+  const tierKey = (amount: number) =>
+    Object.keys(tiers.original).find((key) => Number(key) === amount) ??
+    String(amount)
+
+  const handleSave = (data: AmountDiscountData) => {
+    const discountObject = { ...tiers.original }
 
     if (editData && editData.amount !== data.amount) {
-      delete discountObject[editData.amount.toString()]
+      delete discountObject[tierKey(editData.amount)]
     }
 
-    discountObject[data.amount.toString()] = data.discountRate
+    discountObject[tierKey(data.amount)] = data.discountRate
 
     onChange(JSON.stringify(discountObject, null, 2))
   }
 
   const handleDelete = (amount: number) => {
-    const discountObject = safeJsonParseWithValidation<Record<string, unknown>>(
-      value,
-      {
-        fallback: {},
-        validator: isObjectRecord,
-        silent: true,
-      }
-    )
+    const discountObject = { ...tiers.original }
 
-    delete discountObject[amount.toString()]
+    delete discountObject[tierKey(amount)]
 
     onChange(JSON.stringify(discountObject, null, 2))
   }
@@ -105,12 +101,6 @@ export function AmountDiscountVisualEditor({
   const handleAdd = () => {
     setEditData(null)
     setDialogOpen(true)
-  }
-
-  const formatPercentage = (rate: number) => {
-    if (rate >= 1) return '0%'
-    const discount = Math.round((1 - rate) * 100)
-    return `${discount}%`
   }
 
   return (
@@ -160,7 +150,7 @@ export function AmountDiscountVisualEditor({
                 header: t('Discount Rate'),
                 cell: (discount) => (
                   <code className='bg-muted rounded px-1.5 py-0.5 text-sm'>
-                    {discount.discountRate.toFixed(2)}
+                    {discount.discountRate}
                   </code>
                 ),
               },
@@ -169,11 +159,11 @@ export function AmountDiscountVisualEditor({
                 header: t('Discount'),
                 cell: (discount) => (
                   <StatusBadge
-                    variant={discount.discountRate < 1 ? 'info' : 'neutral'}
+                    variant={discount.percentOff > 0 ? 'info' : 'neutral'}
                     className='font-mono'
                     copyable={false}
                   >
-                    {formatPercentage(discount.discountRate)} {t('off')}
+                    {formatPercent(discount.percentOff)} {t('off')}
                   </StatusBadge>
                 ),
               },
@@ -205,11 +195,11 @@ export function AmountDiscountVisualEditor({
                       ${discount.amount}
                     </div>
                     <StatusBadge
-                      variant={discount.discountRate < 1 ? 'info' : 'neutral'}
+                      variant={discount.percentOff > 0 ? 'info' : 'neutral'}
                       className='font-mono'
                       copyable={false}
                     >
-                      {formatPercentage(discount.discountRate)} {t('off')}
+                      {formatPercent(discount.percentOff)} {t('off')}
                     </StatusBadge>
                   </div>
                   <div className='flex gap-1'>
@@ -244,7 +234,7 @@ export function AmountDiscountVisualEditor({
                     {t('Discount Rate:')}{' '}
                   </span>
                   <code className='bg-muted rounded px-1.5 py-0.5 text-xs'>
-                    {discount.discountRate.toFixed(2)}
+                    {discount.discountRate}
                   </code>
                 </div>
               </div>

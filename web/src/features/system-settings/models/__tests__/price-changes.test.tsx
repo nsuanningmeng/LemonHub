@@ -275,3 +275,11 @@ test('a business save failure stops later option writes and keeps the reviewed p
   expect(put).toHaveBeenCalledTimes(1)
   expect(error).toHaveBeenCalledExactlyOnceWith('not saved')
 })
+
+test('null optional pricing maps leave existing zero-priced models visible and unchanged', async () => {
+  const values = { ...savedValues, CacheRatio: 'null' }
+  const { onSave } = renderForm(undefined, values, values)
+
+  expect(await screen.findByRole('row', { name: /free-model/ })).toBeVisible()
+  expect(onSave).not.toHaveBeenCalled()
+})

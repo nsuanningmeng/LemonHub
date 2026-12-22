@@ -16,6 +16,45 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { isObjectRecord } from '../utils/json-validators'
+
+// Checkout ignores non-positive multipliers. Rates of 1 or more give no discount.
+export function discountPercent(rate: number): number {
+  return rate > 0 && rate < 1 ? (1 - rate) * 100 : 0
+}
+
+function isPaymentNumber(value: unknown): value is number | string {
+  if (typeof value === 'number') return Number.isFinite(value)
+  return (
+    typeof value === 'string' &&
+    /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(value.trim()) &&
+    Number.isFinite(Number(value))
+  )
+}
+
+export function isAmountOptions(value: unknown): value is (number | string)[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (item) => isPaymentNumber(item) && Number.isSafeInteger(Number(item))
+    )
+  )
+}
+
+export function isAmountDiscount(
+  value: unknown
+): value is Record<string, number | string> {
+  if (!isObjectRecord(value)) return false
+  const seen = new Set<number>()
+  return Object.entries(value).every(([key, rate]) => {
+    if (!/^[+-]?\d+$/.test(key)) return false
+    const amount = Number(key)
+    if (!Number.isSafeInteger(amount) || seen.has(amount)) return false
+    seen.add(amount)
+    return isPaymentNumber(rate)
+  })
+}
+
 export function removeTrailingSlash(value: string) {
   const trimmed = value.trim()
   if (!trimmed) return ''
@@ -53,7 +92,7 @@ function extractErrorPosition(
 
   if (positionMatch) {
     const position = Number.parseInt(positionMatch[1], 10)
-    const lines = jsonString.substring(0, position).split('\n')
+    const lines = jsonString.slice(0, position).split('\n')
     return {
       line: lines.length,
       column: (lines.at(-1)?.length ?? 0) + 1,

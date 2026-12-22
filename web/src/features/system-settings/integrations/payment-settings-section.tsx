@@ -57,6 +57,7 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { tryJsonParse } from '../utils/json-parser'
 import { safeNumberFieldProps } from '../utils/numeric-field'
 import { AmountDiscountVisualEditor } from './amount-discount-visual-editor'
 import { AmountOptionsVisualEditor } from './amount-options-visual-editor'
@@ -65,6 +66,8 @@ import { PaymentMethodsVisualEditor } from './payment-methods-visual-editor'
 import {
   formatJsonForEditor,
   getJsonError,
+  isAmountDiscount,
+  isAmountOptions,
   normalizeJsonForComparison,
   removeTrailingSlash,
 } from './utils'
@@ -119,28 +122,8 @@ const paymentSchema = z.object({
       })
     }
   }),
-  AmountOptions: z.string().superRefine((value, ctx) => {
-    const error = getJsonError(value, (parsed) => Array.isArray(parsed))
-    if (error) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: error,
-      })
-    }
-  }),
-  AmountDiscount: z.string().superRefine((value, ctx) => {
-    const error = getJsonError(
-      value,
-      (parsed) =>
-        !!parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-    )
-    if (error) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        message: error,
-      })
-    }
-  }),
+  AmountOptions: z.string(),
+  AmountDiscount: z.string(),
   StripeApiSecret: z.string(),
   StripeWebhookSecret: z.string(),
   StripePriceId: z.string(),
@@ -179,6 +162,33 @@ const paymentSchema = z.object({
 })
 
 type PaymentFormValues = z.infer<typeof paymentSchema>
+
+function rechargeAmountField(
+  initial: string,
+  empty: '[]' | '{}',
+  validate: (data: unknown) => boolean
+) {
+  const original = normalizeJsonForComparison(initial || empty)
+  return z.string().transform((value, ctx) => {
+    // Legacy values must not block unrelated settings, even after pretty-printing.
+    if (value.trim() === initial.trim()) return initial
+    const parsed = tryJsonParse(value.trim() || empty)
+    if (!parsed.success) {
+      ctx.addIssue({ code: 'custom', message: parsed.error })
+      return z.NEVER
+    }
+    if (JSON.stringify(parsed.data) === original) return initial
+    if (!validate(parsed.data)) {
+      ctx.addIssue({ code: 'custom', message: 'JSON structure is invalid' })
+      return z.NEVER
+    }
+    // The API expects []int and map[int]float64, including for legacy strings.
+    return JSON.stringify(parsed.data, (_key, entry: unknown) =>
+      typeof entry === 'string' ? Number(entry) : entry
+    )
+  })
+}
+
 type WaffoFormFieldValues = Omit<WaffoSettingsValues, 'WaffoPayMethods'>
 type PaymentBaseFormValues = Omit<
   PaymentFormValues,
@@ -347,8 +357,24 @@ export function PaymentSettingsSection({
     },
   })
 
+  const schema = React.useMemo(
+    () =>
+      paymentSchema.extend({
+        AmountOptions: rechargeAmountField(
+          initialFormValues.AmountOptions,
+          '[]',
+          isAmountOptions
+        ),
+        AmountDiscount: rechargeAmountField(
+          initialFormValues.AmountDiscount,
+          '{}',
+          isAmountDiscount
+        ),
+      }),
+    [initialFormValues.AmountOptions, initialFormValues.AmountDiscount]
+  )
   const form = useForm<PaymentFormValues>({
-    resolver: zodResolver(paymentSchema) as Resolver<PaymentFormValues>,
+    resolver: zodResolver(schema) as Resolver<PaymentFormValues>,
     mode: 'onChange', // Enable real-time validation
     defaultValues: {
       ...initialFormValues,
@@ -542,20 +568,14 @@ export function PaymentSettingsSection({
       updates.push({ key: 'PayMethods', value: sanitized.PayMethods })
     }
 
-    if (
-      normalizeJsonForComparison(sanitized.AmountOptions) !==
-      normalizeJsonForComparison(initial.AmountOptions)
-    ) {
+    if (sanitized.AmountOptions !== initial.AmountOptions) {
       updates.push({
         key: 'payment_setting.amount_options',
         value: sanitized.AmountOptions,
       })
     }
 
-    if (
-      normalizeJsonForComparison(sanitized.AmountDiscount) !==
-      normalizeJsonForComparison(initial.AmountDiscount)
-    ) {
+    if (sanitized.AmountDiscount !== initial.AmountDiscount) {
       updates.push({
         key: 'payment_setting.amount_discount',
         value: sanitized.AmountDiscount,

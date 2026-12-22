@@ -45,39 +45,51 @@ import {
 import { SettingsPageFormActions } from '../components/settings-page-context'
 import { SettingsSection } from '../components/settings-section'
 import { useUpdateOption } from '../hooks/use-update-option'
+import { tryJsonParse } from '../utils/json-parser'
+import { safeNumberFieldProps } from '../utils/numeric-field'
 import { RateLimitVisualEditor } from './rate-limit-visual-editor'
 
-const isValidJSON = (value: string | undefined) => {
-  if (!value || value.trim() === '') return true
-  try {
-    const parsed = JSON.parse(value)
-    if (typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return false
-    }
-    for (const [, val] of Object.entries(parsed)) {
-      if (!Array.isArray(val) || val.length !== 2) return false
-      if (typeof val[0] !== 'number' || typeof val[1] !== 'number') return false
-      if (val[0] < 0 || val[1] < 1) return false
-      if (val[0] > 2147483647 || val[1] > 2147483647) return false
-    }
-    return true
-  } catch {
-    return false
-  }
-}
+const groupLimits = z.record(
+  z.string(),
+  z.tuple([z.int32().nonnegative(), z.int32().positive()])
+)
 
-const createRateLimitSchema = (t: (key: string) => string) =>
+const createRateLimitSchema = (
+  t: (key: string) => string,
+  originalGroup?: string
+) =>
   z.object({
     ModelRequestRateLimitEnabled: z.boolean(),
-    ModelRequestRateLimitDurationMinutes: z.number().min(0),
-    ModelRequestRateLimitCount: z.number().min(0).max(100000000),
-    ModelRequestRateLimitSuccessCount: z.number().min(1).max(100000000),
+    ModelRequestRateLimitDurationMinutes: z
+      .number()
+      .int(t('Enter a whole number in the allowed range.'))
+      .min(0),
+    ModelRequestRateLimitCount: z
+      .number()
+      .int(t('Enter a whole number in the allowed range.'))
+      .min(0)
+      .max(100000000),
+    ModelRequestRateLimitSuccessCount: z
+      .number()
+      .int(t('Enter a whole number in the allowed range.'))
+      .min(1)
+      .max(100000000),
     ModelRequestRateLimitGroup: z
       .string()
-      .optional()
-      .refine(isValidJSON, {
-        message: t('Invalid JSON format or values out of allowed range'),
-      }),
+      .transform((value, ctx) => {
+        if (value === originalGroup) return value
+        const parsed = tryJsonParse(value.trim() || '{}')
+        if (!parsed.success || !groupLimits.safeParse(parsed.data).success) {
+          ctx.addIssue({
+            code: 'custom',
+            message: t('Invalid JSON format or values out of allowed range'),
+          })
+          return z.NEVER
+        }
+        // Go's [2]int decoder requires integer literals, even for 1e2 or 2.0.
+        return JSON.stringify(parsed.data)
+      })
+      .optional(),
   })
 
 type RateLimitFormValues = z.infer<ReturnType<typeof createRateLimitSchema>>
@@ -91,7 +103,10 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
   const updateOption = useUpdateOption()
   const [useVisualEditor, setUseVisualEditor] = useState(true)
 
-  const rateLimitSchema = createRateLimitSchema(t)
+  const rateLimitSchema = createRateLimitSchema(
+    t,
+    defaultValues.ModelRequestRateLimitGroup
+  )
 
   const form = useForm<RateLimitFormValues>({
     resolver: zodResolver(rateLimitSchema),
@@ -153,22 +168,19 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('Limit period')}</FormLabel>
-                  <FormControl>
-                    <div className='flex items-center gap-2'>
+                  <div className='flex items-center gap-2'>
+                    <FormControl>
                       <Input
                         type='number'
                         min={0}
                         step={1}
-                        {...field}
-                        onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 0)
-                        }
+                        {...safeNumberFieldProps(field)}
                       />
-                      <span className='text-muted-foreground text-sm'>
-                        {t('minutes')}
-                      </span>
-                    </div>
-                  </FormControl>
+                    </FormControl>
+                    <span className='text-muted-foreground text-sm'>
+                      {t('minutes')}
+                    </span>
+                  </div>
                   <FormDescription>
                     {t('Time window for rate limiting')}
                   </FormDescription>
@@ -183,23 +195,20 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('Max requests per period')}</FormLabel>
-                  <FormControl>
-                    <div className='flex items-center gap-2'>
+                  <div className='flex items-center gap-2'>
+                    <FormControl>
                       <Input
                         type='number'
                         min={0}
                         max={100000000}
                         step={1}
-                        {...field}
-                        onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 0)
-                        }
+                        {...safeNumberFieldProps(field)}
                       />
-                      <span className='text-muted-foreground text-sm'>
-                        {t('times')}
-                      </span>
-                    </div>
-                  </FormControl>
+                    </FormControl>
+                    <span className='text-muted-foreground text-sm'>
+                      {t('times')}
+                    </span>
+                  </div>
                   <FormDescription>
                     {t('Including failed requests, 0 = unlimited')}
                   </FormDescription>
@@ -214,23 +223,20 @@ export function RateLimitSection({ defaultValues }: RateLimitSectionProps) {
               render={({ field }) => (
                 <FormItem>
                   <FormLabel>{t('Max successful requests')}</FormLabel>
-                  <FormControl>
-                    <div className='flex items-center gap-2'>
+                  <div className='flex items-center gap-2'>
+                    <FormControl>
                       <Input
                         type='number'
                         min={1}
                         max={100000000}
                         step={1}
-                        {...field}
-                        onChange={(e) =>
-                          field.onChange(parseInt(e.target.value) || 1)
-                        }
+                        {...safeNumberFieldProps(field)}
                       />
-                      <span className='text-muted-foreground text-sm'>
-                        {t('times')}
-                      </span>
-                    </div>
-                  </FormControl>
+                    </FormControl>
+                    <span className='text-muted-foreground text-sm'>
+                      {t('times')}
+                    </span>
+                  </div>
                   <FormDescription>
                     {t('Only successful requests')}
                   </FormDescription>

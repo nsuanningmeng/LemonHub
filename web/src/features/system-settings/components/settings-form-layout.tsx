@@ -188,7 +188,11 @@ export function SettingsForm({
         className
       )}
       {...props}
-      onSubmit={(event) => runSettingsAction(() => onSubmit?.(event))}
+      onSubmit={(event) => {
+        // Dialog forms rendered through portals still bubble through the React tree.
+        if (event.target !== event.currentTarget) return
+        return runSettingsAction(() => onSubmit?.(event))
+      }}
     />
   )
 }

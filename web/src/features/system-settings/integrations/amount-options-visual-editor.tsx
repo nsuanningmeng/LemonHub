@@ -25,8 +25,8 @@ import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 
-import { safeJsonParseWithValidation } from '../utils/json-parser'
-import { isArray } from '../utils/json-validators'
+import { tryJsonParse } from '../utils/json-parser'
+import { isAmountOptions } from './utils'
 
 type AmountOptionsVisualEditorProps = {
   value: string
@@ -41,24 +41,25 @@ export function AmountOptionsVisualEditor({
   const [newAmount, setNewAmount] = useState('')
 
   const amounts = useMemo(() => {
-    const parsed = safeJsonParseWithValidation<unknown[]>(value, {
-      fallback: [],
-      validator: isArray,
-      validatorMessage: t('Amount options must be a JSON array'),
-      context: 'amount options',
-    })
+    if (!value?.trim()) return []
+    const parsed = tryJsonParse(value)
+    if (!parsed.success || !isAmountOptions(parsed.data)) return null
+    return parsed.data.map(Number).sort((a, b) => a - b)
+  }, [value])
 
-    return parsed
-      .filter((item) => typeof item === 'number' || !isNaN(Number(item)))
-      .map(Number)
-      .sort((a, b) => a - b)
-  }, [value, t])
+  if (!amounts) {
+    return (
+      <p role='alert' className='text-destructive text-sm'>
+        {t('Invalid JSON format or values out of allowed range')}
+      </p>
+    )
+  }
+
+  const amount = Number(newAmount)
+  const canAdd = Number.isSafeInteger(amount) && amount > 0
 
   const handleAdd = () => {
-    const amount = parseFloat(newAmount)
-    if (isNaN(amount) || amount <= 0) {
-      return
-    }
+    if (!canAdd) return
 
     try {
       const updatedAmounts = [...amounts, amount]
@@ -141,13 +142,20 @@ export function AmountOptionsVisualEditor({
           <Input
             id='new-amount'
             type='number'
-            step='0.01'
-            min='0'
+            step='1'
+            min='1'
+            max={Number.MAX_SAFE_INTEGER}
             placeholder={t('e.g., 100')}
             value={newAmount}
             onChange={(e) => setNewAmount(e.target.value)}
             onKeyDown={handleKeyDown}
+            aria-invalid={!!newAmount && !canAdd}
           />
+          {newAmount && !canAdd && (
+            <p role='alert' className='text-destructive text-sm'>
+              {t('Enter a whole number in the allowed range.')}
+            </p>
+          )}
         </div>
         <Button
           type='button'
@@ -156,7 +164,7 @@ export function AmountOptionsVisualEditor({
             e.stopPropagation()
             handleAdd()
           }}
-          disabled={!newAmount || parseFloat(newAmount) <= 0}
+          disabled={!canAdd}
           className='w-full sm:w-auto'
         >
           <Plus className='h-4 w-4 sm:mr-2' />

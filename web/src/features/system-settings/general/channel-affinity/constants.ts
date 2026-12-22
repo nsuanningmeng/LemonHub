@@ -129,6 +129,10 @@ export function makeUniqueName(
   return `${base}-${Date.now()}`
 }
 
-export function cloneTemplate<T>(template: T): T {
-  return JSON.parse(JSON.stringify(template))
+export function cloneTemplate(template: RuleTemplate): RuleTemplate {
+  if (typeof structuredClone === 'function') return structuredClone(template)
+
+  // Built-in templates contain only JSON values, including the nested headers.
+  const json = JSON.stringify(template)
+  return JSON.parse(json)
 }

@@ -35,14 +35,18 @@ import {
 } from '@/components/ui/form'
 import { Input } from '@/components/ui/input'
 
+import { safeNumberFieldProps } from '../utils/numeric-field'
+
 const rateLimitDialogSchema = z.object({
   groupName: z.string().min(1, 'Group name is required'),
   maxRequests: z
     .number()
+    .int('Enter a whole number in the allowed range.')
     .min(0, 'Must be ≥ 0')
     .max(2147483647, 'Must be ≤ 2,147,483,647'),
   maxSuccess: z
     .number()
+    .int('Enter a whole number in the allowed range.')
     .min(1, 'Must be ≥ 1')
     .max(2147483647, 'Must be ≤ 2,147,483,647'),
 })
@@ -163,23 +167,20 @@ export function RateLimitDialog({
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('Max Requests (including failures)')}</FormLabel>
-                <FormControl>
-                  <div className='flex items-center gap-2'>
+                <div className='flex items-center gap-2'>
+                  <FormControl>
                     <Input
                       type='number'
                       min={0}
                       max={2147483647}
                       step={1}
-                      {...field}
-                      onChange={(e) =>
-                        field.onChange(parseInt(e.target.value) || 0)
-                      }
+                      {...safeNumberFieldProps(field)}
                     />
-                    <span className='text-muted-foreground text-sm'>
-                      {t('times')}
-                    </span>
-                  </div>
-                </FormControl>
+                  </FormControl>
+                  <span className='text-muted-foreground text-sm'>
+                    {t('times')}
+                  </span>
+                </div>
                 <FormDescription>
                   {t('Total requests allowed per period. 0 = unlimited.')}
                 </FormDescription>
@@ -194,23 +195,20 @@ export function RateLimitDialog({
             render={({ field }) => (
               <FormItem>
                 <FormLabel>{t('Max Successful Requests')}</FormLabel>
-                <FormControl>
-                  <div className='flex items-center gap-2'>
+                <div className='flex items-center gap-2'>
+                  <FormControl>
                     <Input
                       type='number'
                       min={1}
                       max={2147483647}
                       step={1}
-                      {...field}
-                      onChange={(e) =>
-                        field.onChange(parseInt(e.target.value) || 1)
-                      }
+                      {...safeNumberFieldProps(field)}
                     />
-                    <span className='text-muted-foreground text-sm'>
-                      {t('times')}
-                    </span>
-                  </div>
-                </FormControl>
+                  </FormControl>
+                  <span className='text-muted-foreground text-sm'>
+                    {t('times')}
+                  </span>
+                </div>
                 <FormDescription>
                   {t('Only successful requests count toward this limit.')}
                 </FormDescription>

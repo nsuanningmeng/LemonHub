@@ -73,7 +73,7 @@ function getLineAndColumn(
   text: string,
   position: number
 ): { line: number; column: number } {
-  const lines = text.substring(0, position).split('\n')
+  const lines = text.slice(0, position).split('\n')
   return {
     line: lines.length,
     column: (lines.at(-1)?.length ?? 0) + 1,
@@ -123,7 +123,7 @@ export function safeJsonParse<T = unknown>(
   const trimmedValue = value.trim()
 
   try {
-    return JSON.parse(trimmedValue) as T
+    return (JSON.parse(trimmedValue) ?? fallback ?? null) as T
   } catch (error) {
     // Log error for debugging in development
     if (import.meta.env.DEV && !silent) {
