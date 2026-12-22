@@ -17,6 +17,26 @@ const checksum = createHash('sha256').update(artifact).digest('hex');
 const certificatePath = path.join(__dirname, 'test-fixtures/download-cert.pem');
 const privateKeyPath = path.join(__dirname, 'test-fixtures/download-key.pem');
 
+test('macOS packaging tools load and round-trip the same Info.plist', async (t) => {
+  // The universal builder imports plist as a default export. The shared
+  // builder and signing tools also need named CommonJS functions.
+  const { makeUniversalApp } = await import('@electron/universal');
+  const { signAsync } = require('@electron/osx-sign');
+  const { savePlistFile, parsePlistFile } = require('app-builder-lib/out/util/plist');
+  assert.equal(typeof makeUniversalApp, 'function');
+  assert.equal(typeof signAsync, 'function');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'electron-plist-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const file = path.join(directory, 'Info.plist');
+  const data = {
+    CFBundleDisplayName: 'LemonHub & 桌面',
+    LSUIElement: false,
+    ElectronAsarIntegrity: { 'Resources/app.asar': { algorithm: 'SHA256', hash: checksum } },
+  };
+  await savePlistFile(file, data);
+  assert.deepEqual(await parsePlistFile(file), data);
+});
+
 // Each download runs in a fresh process because proxy bootstrap changes Node globals.
 // Resolve the downloader used by electron-builder, not Electron's newer installer.
 const downloadScript = `

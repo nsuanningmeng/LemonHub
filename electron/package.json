@@ -26,7 +26,8 @@
   "devDependencies": {
     "cross-env": "^7.0.3",
     "electron": "44.9.3",
-    "electron-builder": "^26.15.3"
+    "electron-builder": "^26.15.3",
+    "plist": "file:./plist-compat"
   },
   "build": {
     "appId": "com.newapi.desktop",
@@ -164,7 +165,8 @@
     "@electron/universal": "3.0.6",
     "minimatch": "11.0.10",
     "glob@13": "14.0.7",
-    "tar@7": "8.1.0"
+    "tar@7": "8.1.0",
+    "plist@3": "$plist"
   },
   "engines": {
     "node": ">=22.12.0"
