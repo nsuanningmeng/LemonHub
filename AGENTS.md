@@ -36,7 +36,7 @@ LemonHub is a Go-based fork of new-api. It aggregates 40+ upstream AI providers 
 ## Tech Stack
 
 - **Backend**: Go version pinned in `go.mod` and `relaykit/go.mod`, Gin web framework, GORM v2 ORM
-- **Frontend**: React 19, TypeScript, Rsbuild, Base UI, Tailwind CSS
+- **Current frontend**: React 19, TypeScript, Rsbuild
 - **Databases**: SQLite, MySQL, PostgreSQL (all three must be supported)
 - **Cache**: Redis (go-redis) + in-memory cache
 - **Auth**: JWT, WebAuthn/Passkeys, OAuth (GitHub, Discord, OIDC, etc.)
@@ -62,7 +62,7 @@ types/         — Type definitions (relay formats, file sources, errors)
 i18n/          — Backend internationalization (go-i18n, en/zh-CN/zh-TW)
 oauth/         — OAuth provider implementations
 pkg/           — Internal packages (cachex, ionet)
-web/           — Frontend (React 19, Rsbuild, Base UI, Tailwind)
+web/           — LemonHub frontend
   src/i18n/    — Frontend internationalization (i18next, en/zh/zh-TW/fr/ru/ja/vi)
 ```
 
@@ -75,7 +75,7 @@ web/           — Frontend (React 19, Rsbuild, Base UI, Tailwind)
 ### Frontend (`web/src/i18n/`)
 - Library: `i18next` + `react-i18next` + `i18next-browser-languagedetector`
 - Locale files: en (fallback), zh, zh-TW, fr, ru, ja, vi
-- Translation files: `web/src/i18n/locales/{lang}.json` — flat JSON, keys are English source strings
+- Translation files: `web/src/i18n/locales/{lang}.json` — flat keys under `translation` use English source strings
 - Usage: `useTranslation()` hook, call `t('English key')` in components
 - CLI tools: `bun run i18n:sync` (from `web/`)
 
@@ -156,11 +156,13 @@ Do NOT directly import or call `encoding/json` in business code. `json.RawMessag
 
 ### Frontend Rules
 
+- Developers and AI agents may redesign the entire LemonHub frontend and rewrite all pages and components from scratch. Choose the design language, UI libraries or custom components, information architecture, navigation, interactions, and motion freely. There is no requirement to retain existing templates, layouts, or New API's visual or interaction design.
+- Preserve all features, business rules, and API compatibility. Enforce authentication, role permissions, and existing security controls. Follow [LICENSE](LICENSE) and [NOTICE](NOTICE), including the required attribution and visible upstream link.
 - Use `bun` as the preferred package manager and script runner for the frontend (`web/`):
   - `bun install` for dependency installation
   - `bun run dev` for development server
   - `bun run build` for production build
   - `bun run i18n:*` for i18n tooling
-- Frontend UI text must support i18n with `i18next`/`react-i18next`. Use flat JSON locale files in `web/src/i18n/locales/{lang}.json`, with English source strings as keys.
+- Frontend UI text must support i18n with `i18next`/`react-i18next` using the locale files and key format described above.
 - In React components, use `useTranslation()` and call `t('English key')` for user-facing text.
-- Follow `web/AGENTS.md` for detailed frontend conventions, including TypeScript, component structure, styling, accessibility, testing, and build checks.
+- Follow [web/AGENTS.md](web/AGENTS.md) for frontend engineering requirements, including TypeScript, accessibility, testing, build checks, and licensing.
