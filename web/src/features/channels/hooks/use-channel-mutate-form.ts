@@ -16,8 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useMutation } from '@tanstack/react-query'
-import { isCancel } from 'axios'
+import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { CanceledError, isCancel } from 'axios'
+import type { RefObject } from 'react'
 import { useTranslation } from 'react-i18next'
 import { toast } from 'sonner'
 
@@ -31,15 +32,20 @@ import { useAuthStore } from '@/stores/auth-store'
 import { createChannel, updateChannel } from '../api'
 import { ERROR_MESSAGES, SUCCESS_MESSAGES } from '../constants'
 import {
+  channelsQueryKeys,
   transformFormDataToCreatePayload,
   transformFormDataToUpdatePayload,
   type ChannelFormValues,
 } from '../lib'
 import type { Channel } from '../types'
 
+type ChannelSubmission = {
+  editor: { readonly channelId: number | null }
+  data: ChannelFormValues
+}
+
 type UseChannelMutateFormParams = {
-  currentRow?: Channel | null
-  isEditing: boolean
+  activeEditor: RefObject<ChannelSubmission['editor'] | null>
   isMultiKeyChannel: boolean
   onSuccess: () => void
   dirtyFields: Partial<Record<keyof ChannelFormValues, unknown>>
@@ -89,6 +95,7 @@ function getErrorMessage(error: unknown): string | undefined {
 
 export function useChannelMutateForm(props: UseChannelMutateFormParams) {
   const { t } = useTranslation()
+  const queryClient = useQueryClient()
   const currentUser = useAuthStore((s) => s.auth.user)
   const canEditSensitive = hasPermission(
     currentUser,
@@ -97,12 +104,14 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
   )
 
   return useMutation({
-    mutationFn: async (data: ChannelFormValues): Promise<string> => {
-      if (props.isEditing && props.currentRow) {
-        const payload = transformFormDataToUpdatePayload(
-          data,
-          props.currentRow.id
-        )
+    mutationFn: async ({
+      editor,
+      data,
+    }: ChannelSubmission): Promise<string> => {
+      // A request paused while offline must not start in another editor.
+      if (props.activeEditor.current !== editor) throw new CanceledError()
+      if (editor.channelId !== null) {
+        const payload = transformFormDataToUpdatePayload(data, editor.channelId)
         if (!data.key?.trim()) {
           delete payload.key
         }
@@ -133,7 +142,7 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
               }
             : payload
 
-        const response = await updateChannel(props.currentRow.id, {
+        const response = await updateChannel(editor.channelId, {
           ...payloadWithKeyMode,
           ...(canEditSensitive && props.isMultiKeyChannel
             ? { multi_key_mode: data.multi_key_type }
@@ -152,12 +161,27 @@ export function useChannelMutateForm(props: UseChannelMutateFormParams) {
       }
       return SUCCESS_MESSAGES.CREATED
     },
-    onSuccess: (messageKey) => {
+    onSuccess: (messageKey, { editor }) => {
+      // The observer may have switched channels while the write was in flight.
+      // Invalidate the submitted target without refetching over a reopened draft.
+      const active = props.activeEditor.current
+      void queryClient.invalidateQueries({
+        queryKey: channelsQueryKeys.lists(),
+      })
+      if (editor.channelId !== null) {
+        const reopened =
+          active !== editor && active?.channelId === editor.channelId
+        void queryClient.invalidateQueries({
+          queryKey: channelsQueryKeys.detail(editor.channelId),
+          refetchType: reopened ? 'none' : 'active',
+        })
+      }
+      if (active !== editor) return
       toast.success(t(messageKey))
       props.onSuccess()
     },
-    onError: (error: unknown) => {
-      if (isCancel(error)) return
+    onError: (error: unknown, { editor }) => {
+      if (isCancel(error) || props.activeEditor.current !== editor) return
       toast.error(getErrorMessage(error) || t(ERROR_MESSAGES.CREATE_FAILED))
     },
   })

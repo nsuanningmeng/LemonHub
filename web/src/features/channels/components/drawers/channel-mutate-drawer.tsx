@@ -46,6 +46,7 @@ import {
 import {
   type ReactNode,
   useEffect,
+  useLayoutEffect,
   useState,
   useMemo,
   useCallback,
@@ -719,7 +720,7 @@ export function ChannelMutateDrawer({
       canViewSecrets,
     ]
   )
-  const editorOwnerRef = useRef<object | null>(editorOwner)
+  const editorOwnerRef = useRef<typeof editorOwner | null>(editorOwner)
   const channelKey =
     revealedKey?.owner === editorOwner ? revealedKey.value : null
 
@@ -765,7 +766,7 @@ export function ChannelMutateDrawer({
     switchMethod: switchVerificationMethod,
   } = useSecureVerification()
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     editorOwnerRef.current = editorOwner
     setRevealedKey(null)
     setIsChannelKeyLoading(false)
@@ -1712,18 +1713,6 @@ export function ChannelMutateDrawer({
     [form]
   )
 
-  // Handle successful submission
-  const handleSuccess = useCallback(() => {
-    queryClient.invalidateQueries({ queryKey: channelsQueryKeys.lists() })
-    if (channelId) {
-      queryClient.invalidateQueries({
-        queryKey: channelsQueryKeys.detail(channelId),
-      })
-    }
-    onOpenChange(false)
-    setOpen(null)
-  }, [channelId, queryClient, onOpenChange, setOpen])
-
   // Show missing models confirmation dialog
   const confirmMissingModelMappings = useCallback(
     (missingModels: string[]): Promise<MissingModelsAction> => {
@@ -1776,15 +1765,19 @@ export function ChannelMutateDrawer({
   }, [editorOwner, handleStatusCodeRiskAction, handleMissingModelsAction])
 
   const channelMutation = useChannelMutateForm({
-    currentRow,
-    isEditing,
+    activeEditor: editorOwnerRef,
     isMultiKeyChannel,
-    onSuccess: handleSuccess,
+    onSuccess: () => {
+      onOpenChange(false)
+      setOpen(null)
+    },
     dirtyFields: form.formState.dirtyFields,
     editedOverrides,
   })
 
-  const isSubmitting = channelMutation.isPending
+  const isSubmitting =
+    channelMutation.isPending &&
+    channelMutation.variables.editor.channelId === channelId
 
   // Submit handler
   const onSubmit = useCallback(
@@ -1890,7 +1883,7 @@ export function ChannelMutateDrawer({
         }
       }
 
-      channelMutation.mutate(data)
+      channelMutation.mutate({ editor: editorOwner, data })
     },
     [
       open,

@@ -41,6 +41,7 @@ import { ROLE } from '@/lib/roles'
 import { useAuthStore } from '@/stores/auth-store'
 
 import { CHANNEL_TYPE_ADVANCED_CUSTOM } from '../../lib/advanced-custom'
+import { channelsQueryKeys } from '../../lib/channel-actions'
 import { channelSchema, type Channel } from '../../types'
 import { useChannelsColumns } from '../channels-columns'
 import { ChannelsProvider } from '../channels-provider'
@@ -68,7 +69,7 @@ function EditingHarness() {
         <ChannelMutateDrawer
           open={open}
           onOpenChange={setOpen}
-          currentRow={channel}
+          currentRow={open ? channel : null}
         />
       </ChannelsProvider>
     </QueryClientProvider>
@@ -125,7 +126,7 @@ beforeEach(() => {
     },
   })
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
-    if (url === '/api/channel/42') {
+    if (url === `/api/channel/${channel.id}`) {
       return { data: { success: true, data: channel } }
     }
     if (url === '/api/channel/models') {
@@ -468,6 +469,7 @@ describe('restricted channel override editing', { timeout: 20000 }, () => {
     expect(retry).toMatchObject({ name: 'Draft name' })
     expect(retry).not.toHaveProperty('param_override')
     expect(retry).not.toHaveProperty('header_override')
+    await waitFor(() => expect(name).not.toBeInTheDocument())
   })
 
   test('explicit Clear on a hidden empty field submits only that override', async () => {
@@ -564,6 +566,53 @@ test('closing and reopening discards explicit edit intent and preserves hidden v
   expect(put.mock.calls[0]?.[1]).not.toHaveProperty('param_override')
   expect(put.mock.calls[0]?.[1]).not.toHaveProperty('header_override')
 }, 20000)
+
+test.each([42, 43])(
+  'a late update to channel 42 leaves the reopened draft for channel %i intact',
+  async (nextId) => {
+    let finish!: () => void
+    const pending = new Promise<{ data: { success: boolean } }>((resolve) => {
+      finish = () => resolve({ data: { success: true } })
+    })
+    const put = vi.spyOn(api, 'put').mockReturnValueOnce(pending)
+    const list = channelsQueryKeys.list({})
+    client.setQueryData(list, [channel])
+    render(<EditingHarness />)
+    const first = await screen.findByDisplayValue('Existing channel')
+    fireEvent.change(first, { target: { value: 'First update' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Update Channel' }))
+    await waitFor(() => expect(put).toHaveBeenCalledOnce())
+    expect(put.mock.calls[0]?.[1]).toMatchObject({
+      id: 42,
+      name: 'First update',
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(first).not.toBeInTheDocument())
+    if (nextId !== channel.id) {
+      channel = { ...channel, id: nextId, name: 'Reopened channel' }
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'Reopen editor' }))
+    const next = await screen.findByDisplayValue(channel.name)
+    fireEvent.change(next, { target: { value: 'New draft' } })
+    const submit = screen.getByRole('button', { name: 'Update Channel' })
+    if (nextId !== 42) expect(submit).toBeEnabled()
+    // An immediate detail refetch on the same channel would reset this draft.
+    if (nextId === 42) channel = { ...channel, name: 'First update' }
+    await act(async () => finish())
+    await waitFor(() =>
+      expect(client.getQueryState(list)?.isInvalidated).toBe(true)
+    )
+    expect(screen.getByDisplayValue('New draft')).toBeVisible()
+    const originalDetail = client
+      .getQueryCache()
+      .find({ queryKey: channelsQueryKeys.detail(42), exact: false })
+    expect(originalDetail?.state.isInvalidated).toBe(true)
+    await waitFor(() => expect(submit).toBeEnabled())
+    expect(put).toHaveBeenCalledOnce()
+  },
+  30000
+)
 
 test.each([true, false])(
   'secret-view permission %s controls read access without granting sensitive writes',
