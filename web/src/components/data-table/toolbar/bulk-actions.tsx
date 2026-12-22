@@ -86,9 +86,9 @@ export function DataTableBulkActions<TData>({
     const buttons = buttonsRef.current
     if (!buttons) return
 
-    const currentIndex = [...buttons].findIndex(
-      (button) => button === document.activeElement
-    )
+    const active = document.activeElement
+    const currentIndex =
+      active instanceof HTMLButtonElement ? [...buttons].indexOf(active) : -1
 
     switch (event.key) {
       case 'ArrowRight': {

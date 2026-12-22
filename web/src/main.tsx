@@ -171,5 +171,9 @@ i18nReady
     }
   })
   .catch((error: unknown) => {
-    console.error('Failed to initialize application translations', error)
+    const failure = new Error('Failed to start the application', {
+      cause: error,
+    })
+    if (typeof window.reportError !== 'function') throw failure
+    window.reportError(failure)
   })

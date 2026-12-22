@@ -85,7 +85,7 @@ export function resolveSuccessRate(
   config: SuccessRateConfig
 ): number {
   if (Number.isFinite(rate)) return rate
-  return config.noDataAsFull ? 100 : NaN
+  return config.noDataAsFull ? 100 : Number.NaN
 }
 
 export function successRateTone(

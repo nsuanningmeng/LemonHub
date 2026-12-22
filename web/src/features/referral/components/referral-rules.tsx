@@ -36,7 +36,7 @@ export function ReferralRules({
 
   const percent =
     commissionPercent && commissionPercent > 0
-      ? parseFloat(commissionPercent.toFixed(2))
+      ? Number.parseFloat(commissionPercent.toFixed(2))
       : null
 
   // Cash-settled promoters get no platform first bonus and no wallet credit; their rules describe the

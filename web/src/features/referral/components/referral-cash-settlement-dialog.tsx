@@ -101,7 +101,7 @@ export function ReferralCashSettlementDialog(
     }
   }, [open, item, tokensOnly])
 
-  const quotaAmount = parseQuotaFromDollars(parseFloat(amount) || 0)
+  const quotaAmount = parseQuotaFromDollars(Number.parseFloat(amount) || 0)
   const exceedsOutstanding = quotaAmount > outstanding
   const submitDisabled =
     recordMutation.isPending || quotaAmount <= 0 || exceedsOutstanding

@@ -192,6 +192,24 @@
   "overrides": [
     {
       "files": [
+        "src/themes/lemonhub/lemonhub.{d.ts,js}",
+        "themes/lemonhub/lemonhub.{d.ts,js}"
+      ],
+      "rules": {
+        "import/newline-after-import": [
+          "warn",
+          { "count": 0, "exactCount": true }
+        ]
+      }
+    },
+    {
+      "files": ["themes/lemonhub/lemonhub.settings.ts"],
+      "rules": {
+        "prefer-template": "off"
+      }
+    },
+    {
+      "files": [
         "src/themes/lemonhub/lemonhub.d.ts",
         "themes/lemonhub/lemonhub.d.ts"
       ],
