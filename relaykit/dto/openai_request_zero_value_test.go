@@ -241,6 +241,7 @@ func TestGPT6ChatCapabilities(t *testing.T) {
 		{"gpt-6.1-terra-2026-10-01", "none", true},
 		{"gpt-6.2-astra", "", false},
 		{"gpt-6.2-astra-2026-12-01", "none", false},
+		{"gpt-6.3-astra-2026-12-13", "none", false},
 		{"gpt-6.2-sol", "none", false},
 		{"gpt-6.2-sol-2026-12-01", "medium", false},
 	} {

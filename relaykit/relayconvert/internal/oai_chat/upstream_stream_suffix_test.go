@@ -74,11 +74,13 @@ func TestClaudeEffortSuffixHonorsDisabledAdapter(t *testing.T) {
 	}
 }
 
-func TestGemini4ExtraBodyAndEffortSuffix(t *testing.T) {
+func TestGeminiExtraBodyAndEffortSuffix(t *testing.T) {
 	for _, tc := range []struct {
 		model, extra, want string
 		enabled            bool
 	}{
+		{"gemini-helium-max", `{"google":{"image_config":{"image_size":"1K"}}}`, "xhigh", true},
+		{"gemini-helium-high", `{"google":{"thinking_config":{"thinking_level":"minimal"}}}`, "minimal", true},
 		{"gemini-4-neon-max", `{"google":{"image_config":{"image_size":"1K"}}}`, "xhigh", true},
 		{"gemini-4-argon-medium", `{"google":{"thinking_config":{"thinking_level":"max","include_thoughts":false}}}`, "high", true},
 		{"gemini-4-argon-medium", `{"google":{"thinking_config":{"thinking_level":"max"}}}`, "max", false},

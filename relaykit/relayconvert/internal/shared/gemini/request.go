@@ -114,14 +114,22 @@ func AttachFirstTextThoughtSignature(opts *convmeta.Options, parts []dto.GeminiP
 	return false
 }
 
-// Gemini 4 Hydrogen and Neon support xhigh. Other Gemini 4 families
+// UsesThinkingLevels identifies models accepting reasoning effort directly.
+func UsesThinkingLevels(modelName string) bool {
+	return strings.HasPrefix(modelName, "gemini-4-") || strings.HasPrefix(modelName, "gemini-helium")
+}
+
+// Helium retains minimal. Gemini 4 Hydrogen and Neon support xhigh. Other Gemini 4 families
 // currently cap the effort at high. Native levels can also be uppercase.
-func gemini4ThinkingLevel(modelName, level string) string {
+func geminiThinkingLevel(modelName, level string) string {
 	switch strings.ToLower(level) {
 	case "minimal":
+		if strings.HasPrefix(modelName, "gemini-helium") {
+			return "minimal"
+		}
 		return "low"
 	case "xhigh", "max":
-		if strings.HasPrefix(modelName, "gemini-4-neon") || strings.HasPrefix(modelName, "gemini-4-hydrogen") {
+		if strings.HasPrefix(modelName, "gemini-helium") || strings.HasPrefix(modelName, "gemini-4-neon") || strings.HasPrefix(modelName, "gemini-4-hydrogen") {
 			return "xhigh"
 		}
 		return "high"
@@ -137,12 +145,12 @@ func ApplyThinkingConfig(geminiRequest *dto.GeminiChatRequest, info convmeta.Met
 	}
 
 	modelName := convmeta.UpstreamModelName(info)
-	isGemini4 := strings.HasPrefix(modelName, "gemini-4-")
+	usesLevels := UsesThinkingLevels(modelName)
 	if config := geminiRequest.GenerationConfig.ThinkingConfig; config != nil {
 		// Native or extra_body settings take precedence over suffixes. Preserve
 		// an explicit budget (including zero) and includeThoughts.
-		if isGemini4 && config.ThinkingLevel != "" {
-			config.ThinkingLevel = gemini4ThinkingLevel(modelName, config.ThinkingLevel)
+		if usesLevels && config.ThinkingLevel != "" {
+			config.ThinkingLevel = geminiThinkingLevel(modelName, config.ThinkingLevel)
 			info.SetReasoningEffort(config.ThinkingLevel)
 		}
 		return
@@ -215,17 +223,17 @@ func ApplyThinkingConfig(geminiRequest *dto.GeminiChatRequest, info convmeta.Met
 			}
 			config.ThinkingBudget = kitutil.GetPointer(clampThinkingBudget(modelName, budget))
 		} else {
-			if isGemini4 {
-				level = gemini4ThinkingLevel(modelName, level)
+			if usesLevels {
+				level = geminiThinkingLevel(modelName, level)
 			}
 			config.ThinkingLevel = level
 		}
 		geminiRequest.GenerationConfig.ThinkingConfig = config
 		info.SetReasoningEffort(level)
-	} else if isGemini4 && len(oaiRequest) > 0 {
+	} else if usesLevels && len(oaiRequest) > 0 {
 		switch level := strings.ToLower(oaiRequest[0].ReasoningEffort); level {
 		case "minimal", "low", "medium", "high", "xhigh", "max":
-			level = gemini4ThinkingLevel(modelName, level)
+			level = geminiThinkingLevel(modelName, level)
 			geminiRequest.GenerationConfig.ThinkingConfig = &dto.GeminiThinkingConfig{IncludeThoughts: true, ThinkingLevel: level}
 			info.SetReasoningEffort(level)
 		}

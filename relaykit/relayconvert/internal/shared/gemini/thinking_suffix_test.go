@@ -44,8 +44,10 @@ func TestGeminiArgonEffortSuffixUsesSupportedLevels(t *testing.T) {
 	}
 }
 
-func TestGemini4ThinkingLevels(t *testing.T) {
+func TestGeminiThinkingLevels(t *testing.T) {
 	for _, tc := range []struct{ model, effort, want string }{
+		{"gemini-helium", "minimal", "minimal"},
+		{"gemini-helium-preview", "max", "xhigh"},
 		{"gemini-4-neon-preview", "max", "xhigh"},
 		{"gemini-4-hydrogen", "minimal", "low"},
 		{"gemini-4-hydrogen-2026", "xhigh", "xhigh"},
@@ -82,4 +84,19 @@ func TestGemini4ExplicitThinkingConfigTakesPrecedence(t *testing.T) {
 	req = &dto.GeminiChatRequest{}
 	ApplyThinkingConfig(req, info, dto.GeneralOpenAIRequest{})
 	assert.Nil(t, req.GenerationConfig.ThinkingConfig)
+}
+
+func TestGeminiHeliumEffortAndNativeBudget(t *testing.T) {
+	info := &convmeta.Values{UpstreamModelName: "gemini-helium", ChannelMetaAttached: true, Options: &convmeta.Options{Gemini: convmeta.GeminiOptions{ThinkingAdapterEnabled: true}}}
+	req := &dto.GeminiChatRequest{}
+	chat := dto.GeneralOpenAIRequest{ReasoningEffort: "xhigh"}
+	ApplyThinkingConfig(req, info, chat)
+	require.NotNil(t, req.GenerationConfig.ThinkingConfig)
+	assert.Equal(t, "xhigh", req.GenerationConfig.ThinkingConfig.ThinkingLevel)
+
+	req.GenerationConfig.ThinkingConfig = &dto.GeminiThinkingConfig{ThinkingBudget: new(int)}
+	ApplyThinkingConfig(req, info, chat)
+	assert.Empty(t, req.GenerationConfig.ThinkingConfig.ThinkingLevel)
+	require.NotNil(t, req.GenerationConfig.ThinkingConfig.ThinkingBudget)
+	assert.Zero(t, *req.GenerationConfig.ThinkingConfig.ThinkingBudget)
 }

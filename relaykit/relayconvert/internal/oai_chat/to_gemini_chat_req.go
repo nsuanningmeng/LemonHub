@@ -154,7 +154,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 		}
 	}
 
-	if !adaptorWithExtraBody || strings.HasPrefix(upstreamModelName, "gemini-4-") {
+	if !adaptorWithExtraBody || sharedgemini.UsesThinkingLevels(upstreamModelName) {
 		sharedgemini.ApplyThinkingConfig(&geminiRequest, info, textRequest)
 	}
 
@@ -359,7 +359,7 @@ func OpenAIChatRequestToGeminiGenerateContent(c context.Context, textRequest dto
 					dataURL := text[bracketIdx+2 : closeIdx]
 					format, base64String, err := relaymedia.DecodeBase64FileData(dataURL)
 					if err != nil {
-						return nil, fmt.Errorf("decode markdown base64 image data failed: %s", err.Error())
+						return nil, fmt.Errorf("decode markdown base64 image data failed: %w", err)
 					}
 					imgPart := dto.GeminiPart{
 						InlineData: &dto.GeminiInlineData{
