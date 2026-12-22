@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/binary"
+	"errors"
 	"fmt"
 	"image"
 	_ "image/gif"
@@ -314,10 +315,42 @@ func smartDetectMimeType(resp *http.Response, url string, fileBytes []byte) stri
 	return "application/octet-stream"
 }
 
+// ErrInvalidMediaInput distinguishes malformed client files from transport
+// failures, disk cache errors and failures decoding an upstream response.
+var ErrInvalidMediaInput = errors.New("invalid media input")
+
+// Normalize RFC 4648 variants once, before populating either cache. Choose
+// the alphabet and padding up front to avoid repeated large allocations.
+func decodeBase64Payload(raw string) ([]byte, string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, "", fmt.Errorf("%w: empty base64 payload", ErrInvalidMediaInput)
+	}
+	if strings.ContainsAny(raw, "\r\n") {
+		raw = strings.ReplaceAll(strings.ReplaceAll(raw, "\r", ""), "\n", "")
+	}
+	encoding := base64.StdEncoding
+	if strings.ContainsAny(raw, "-_") {
+		encoding = base64.URLEncoding
+	}
+	if !strings.HasSuffix(raw, "=") && len(raw)%4 != 0 {
+		encoding = encoding.WithPadding(base64.NoPadding)
+	}
+	decoded, err := encoding.DecodeString(raw)
+	if err != nil {
+		return nil, "", fmt.Errorf("%w: failed to decode base64 data: %w", ErrInvalidMediaInput, err)
+	}
+	if encoding != base64.StdEncoding {
+		raw = base64.StdEncoding.EncodeToString(decoded)
+	}
+	return decoded, raw, nil
+}
+
 // loadFromBase64 从 base64 字符串加载文件
 func loadFromBase64(base64String string, providedMimeType string) (*types.CachedFileData, error) {
 	var mimeType string
 	var cleanBase64 string
+	base64String = strings.TrimSpace(base64String)
 
 	// 处理 data: 前缀
 	if strings.HasPrefix(base64String, "data:") {
@@ -344,9 +377,9 @@ func loadFromBase64(base64String string, providedMimeType string) (*types.Cached
 		mimeType = providedMimeType
 	}
 
-	decodedData, err := base64.StdEncoding.DecodeString(cleanBase64)
+	decodedData, cleanBase64, err := decodeBase64Payload(cleanBase64)
 	if err != nil {
-		return nil, fmt.Errorf("failed to decode base64 data: %w", err)
+		return nil, err
 	}
 
 	base64Size := int64(len(cleanBase64))
@@ -404,6 +437,9 @@ func GetImageConfig(c *gin.Context, source types.FileSource) (image.Config, stri
 
 	config, format, err := decodeImageConfig(decodedData)
 	if err != nil {
+		if !source.IsURL() {
+			err = fmt.Errorf("%w: %w", ErrInvalidMediaInput, err)
+		}
 		return image.Config{}, "", err
 	}
 

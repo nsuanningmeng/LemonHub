@@ -111,3 +111,24 @@ func TestB17RelayKnownImageTokenEstimateFetchesOnlyWhenNeeded(t *testing.T) {
 		})
 	}
 }
+
+func TestInvalidInlineMediaFailsBeforeReservation(t *testing.T) {
+	db, user, token, sub := cancellationHostFixture(t, "openai")
+	oldCount, oldMedia := constant.CountToken, constant.GetMediaToken
+	constant.CountToken, constant.GetMediaToken = true, true
+	t.Cleanup(func() { constant.CountToken, constant.GetMediaToken = oldCount, oldMedia })
+	var calls atomic.Int64
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(500) }))
+	t.Cleanup(provider.Close)
+	ch := lifecycleHostChannel(t, db, provider.URL, constant.ChannelTypeOpenAI)
+	t.Cleanup(func() { waitCancellationHostWork(t) })
+	body := `{"model":"gpt-4o","stream":true,"messages":[{"role":"user","content":[{"type":"image_url","image_url":{"url":"data:image/png;base64,private-data!","detail":"high"}}]}]}`
+	_, w := b16RunHost(t, user, token, ch, "wallet_only", "/v1/chat/completions", []byte(body), func(c *gin.Context, _ *lifecycleHostWriter) {
+		common.SetContextKey(c, constant.ContextKeyOriginalModel, "gpt-4o")
+	})
+	require.Equal(t, http.StatusBadRequest, w.Code, w.Body.String())
+	assert.Contains(t, w.Body.String(), "count_token_failed")
+	assert.NotContains(t, w.Body.String(), "private-data")
+	assert.Zero(t, calls.Load())
+	assertCancellationBalances(t, db, user, token, sub, "wallet_only", 0, "refunded")
+}

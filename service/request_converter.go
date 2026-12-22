@@ -2,7 +2,9 @@ package service
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
@@ -11,15 +13,28 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Protocol converters hide resolver details, but preserve typed status
+// codes. Only malformed inline input is a client error at this boundary.
+func mediaConversionError(err error) error {
+	if errors.Is(err, ErrInvalidMediaInput) {
+		return types.NewErrorWithStatusCode(ErrInvalidMediaInput, types.ErrorCodeConvertRequestFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+	}
+	return err
+}
+
 func init() {
 	relayconvert.SetMediaResolver(relayconvert.MediaResolver{
 		// relayconvert is gin-free; recover the gin context when the caller
 		// passed one so file caching/cleanup keeps working.
 		GetBase64Data: func(ctx context.Context, source types.FileSource, reason ...string) (string, string, error) {
 			ginCtx, _ := ctx.(*gin.Context)
-			return GetBase64Data(ginCtx, source, reason...)
+			data, mime, err := GetBase64Data(ginCtx, source, reason...)
+			return data, mime, mediaConversionError(err)
 		},
-		DecodeBase64FileData: DecodeBase64FileData,
+		DecodeBase64FileData: func(raw string) (string, string, error) {
+			mime, data, err := DecodeBase64FileData(raw)
+			return mime, data, mediaConversionError(err)
+		},
 	})
 }
 

@@ -171,7 +171,11 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 
 	tokens, err := service.EstimateRequestToken(c, meta, relayInfo)
 	if err != nil {
-		newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
+		if errors.Is(err, service.ErrInvalidMediaInput) {
+			newAPIError = types.NewErrorWithStatusCode(err, types.ErrorCodeCountTokenFailed, http.StatusBadRequest, types.ErrOptionWithSkipRetry())
+		} else {
+			newAPIError = types.NewError(err, types.ErrorCodeCountTokenFailed)
+		}
 		return
 	}
 
@@ -420,6 +424,9 @@ func relayAttempt(c *gin.Context, info *relaycommon.RelayInfo, format types.Rela
 		err = geminiRelayHandler(c, info)
 	default:
 		err = relayHandler(c, info)
+	}
+	if err != nil && err.GetErrorCode() == types.ErrorCodeConvertRequestFailed && errors.Is(err, service.ErrInvalidMediaInput) {
+		err = types.NewError(err, types.ErrorCodeConvertRequestFailed, types.ErrOptionWithStatusCode(http.StatusBadRequest), types.ErrOptionWithSkipRetry())
 	}
 	outcome := info.StreamOutcome()
 	if err == nil && !outcome.UpstreamFailed && !outcome.DownstreamCancelled && info.ChannelMeta != nil && info.ToolCompatibility != nil {
