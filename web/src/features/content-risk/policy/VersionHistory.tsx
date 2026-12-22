@@ -1,6 +1,3 @@
-import { useTranslation } from 'react-i18next'
-
-import { Button } from '@/components/ui/button'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -19,6 +16,9 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useTranslation } from 'react-i18next'
+
+import { Button } from '@/components/ui/button'
 import { formatTimestampToDate as formatDate } from '@/lib/format'
 
 import { AuditHistory } from './AccountSearch'
