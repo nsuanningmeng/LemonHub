@@ -183,6 +183,9 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 	responseModel := info.PublicResponseModelName(info.UpstreamModelName)
 	var responseCreated int64
 	tools := newResponseTools(info, resp, true)
+	codex := strings.EqualFold(c.GetHeader("X-OpenAI-Internal-Codex-Responses-Lite"), "true") ||
+		strings.HasPrefix(strings.ToLower(c.GetHeader("Originator")), "codex") ||
+		strings.HasPrefix(strings.ToLower(c.Request.UserAgent()), "codex")
 	var compatErr *types.NewAPIError
 
 	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
@@ -217,7 +220,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			failureSource = "upstream_error"
 			// A bare upstream error may follow an unfinished client call.
 			// Capture its shape before the failed batch is discarded.
-			tools.diagnoseToolFailure(c, failureSource, data, true)
+			tools.diagnoseUpstreamStreamError(c, data, sr.ErrorEvent)
 		}
 		if streamResponse.Response != nil {
 			if streamResponse.Response.ID != "" {
@@ -252,6 +255,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				failCompatibility(err, data)
 				return
 			}
+			sr.CodexToolPending = codex && len(frames) == 0 && len(tools.native) > 0
 		} else if response := streamResponse.Response; (completed || otherTerminal || failed) && response != nil && response.Usage != nil {
 			// Keep authoritative usage even when the terminal output itself
 			// is rejected by the undeclared-call or answer quality check.
@@ -294,6 +298,12 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		if completed || otherTerminal || failed {
 			sourceTerminal = true
 		}
+		// A completed upstream turn can be the first chance to send any
+		// part of a native batch. Opening an item is not successful delivery.
+		pendingItems := 0
+		if (completed || otherTerminal) && tools != nil && (accumulator.usage == nil || !quality.visible && !quality.tool) {
+			pendingItems = len(tools.native)
+		}
 		if failed {
 			failureReason = "stream_error"
 			apiErr := responsesStreamUpstreamError(data)
@@ -317,10 +327,12 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				logger.LogError(c, "responses stream error event (masked for user)")
 				terminal.data = maskResponsesErrorEvent(terminal.data, overrideText)
 			}
-		} else if completed {
+		} else if completed && pendingItems == 0 {
 			info.MarkUpstreamCompleted()
 		} else if otherTerminal {
-			info.MarkOtherUpstreamTerminal()
+			if pendingItems == 0 {
+				info.MarkOtherUpstreamTerminal()
+			}
 			sr.Stop(nil)
 		}
 		// A validated native batch is released together. A client may
@@ -336,6 +348,10 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		}
 		for i, frame := range frames {
 			streamResponse := frame.event
+			if i > 0 {
+				// A long tool batch may take many independent downstream writes.
+				helper.ExtendWriteDeadline(c)
+			}
 			publicData, err := info.RewriteModelForPublicResponse(common.StringToByteSlice(frame.data), "model", "response.model")
 			if err != nil {
 				failureSource = "response_parse"
@@ -408,15 +424,39 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				sr.Stop(nil)
 				if c.Request.Context().Err() != nil {
 					info.MarkDownstreamCancelled()
+				} else if pendingItems > 0 {
+					failureReason, failureSource = "abnormal_end", "downstream_write"
 				}
 				return
 			} else {
 				quality.observeEvent(&streamResponse)
+				if pendingItems > 0 {
+					if streamResponse.Type == dto.ResponsesOutputTypeItemDone && streamResponse.Item != nil && responsesClientCall(streamResponse.Item) {
+						pendingItems--
+					}
+					// Actual usage applies once there is usable output. With
+					// estimates, count each item only as it reaches the client.
+					if pendingItems == 0 || i == len(frames)-1 || accumulator.usage != nil && (quality.visible || quality.tool) {
+						if completed {
+							info.MarkUpstreamCompleted()
+						} else {
+							info.MarkOtherUpstreamTerminal()
+						}
+						pendingItems = 0
+					}
+				}
 				// A later tool failure can discard an entire buffered batch.
 				// Estimate a partial answer only from successfully written frames.
 				if tools != nil && accumulator.usage == nil {
 					if !sourceTerminal || i < len(frames)-1 {
-						delivered.observe(&streamResponse, tools)
+						switch streamResponse.Type {
+						case "response.function_call_arguments.delta", "response.function_call_arguments.done",
+							"response.custom_tool_call_input.delta", "response.custom_tool_call_input.done":
+							// A fragment cannot be executed. The delivered item.done
+							// carries the complete input for partial settlement.
+						default:
+							delivered.observe(&streamResponse, tools)
+						}
 					} else if (failed || tools.abortedBatch) && streamResponse.Response != nil {
 						// Filtering reindexes the terminal output. Match text
 						// deltas by their original index when there is no item ID.
@@ -515,8 +555,19 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 			accumulator.generated = true
 		}
 	}
-	if usage, cancelled := responsesCancellationUsage(c, &accumulator); cancelled {
-		return usage, nil
+	if failureReason == "" {
+		observed := &accumulator
+		if tools != nil && len(tools.native) > 0 && !info.StreamOutcome().UpstreamCompleted {
+			// A disconnect while the client is waiting for validation must
+			// not turn private, unexecutable input into a billable response.
+			observed = &delivered
+			if !quality.visible && !quality.tool {
+				observed = &responsesUsageAccumulator{info: info}
+			}
+		}
+		if usage, cancelled := responsesCancellationUsage(c, observed); cancelled {
+			return usage, nil
+		}
 	}
 	if forwardedSemantic && !sourceTerminal && c.Request.Context().Err() == nil && !c.GetBool("relay_stream_write_failed") {
 		info.MarkUpstreamFailure()

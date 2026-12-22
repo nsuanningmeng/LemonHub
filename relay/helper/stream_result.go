@@ -11,9 +11,12 @@ type StreamResult struct {
 	// ErrorEvent is set when the SSE event name itself declares failure.
 	// Some gateways send only a bare code/message in the data field.
 	ErrorEvent bool
-	status     *relaycommon.StreamStatus
-	stopped    bool
-	done       bool
+	// CodexToolPending requests non-executable SSE heartbeats while a
+	// validated stream is waiting for the complete client tool batch.
+	CodexToolPending bool
+	status           *relaycommon.StreamStatus
+	stopped          bool
+	done             bool
 }
 
 func newStreamResult(status *relaycommon.StreamStatus) *StreamResult {

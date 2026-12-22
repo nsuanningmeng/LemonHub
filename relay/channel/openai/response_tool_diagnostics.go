@@ -78,9 +78,17 @@ func (t *responseTools) diagnosticItem(root gjson.Result, event string) dto.Resp
 	}
 }
 
+func (t *responseTools) diagnoseToolFailure(c *gin.Context, source, data string, stream bool) {
+	t.recordToolFailure(c, source, data, stream, false)
+}
+
+func (t *responseTools) diagnoseUpstreamStreamError(c *gin.Context, data string, errorEvent bool) {
+	t.recordToolFailure(c, "upstream_error", data, true, errorEvent)
+}
+
 // Called on errors only. Neither the provider's text nor a serialized tool
 // item, tool name, call ID or argument value may enter either log sink.
-func (t *responseTools) diagnoseToolFailure(c *gin.Context, source, data string, stream bool) {
+func (t *responseTools) recordToolFailure(c *gin.Context, source, data string, stream, errorEvent bool) {
 	if !common.GetEnvOrDefaultBool("RESPONSES_TOOL_DIAGNOSTICS", false) {
 		return
 	}
@@ -94,8 +102,10 @@ func (t *responseTools) diagnoseToolFailure(c *gin.Context, source, data string,
 		reason = t.failureDetail
 	}
 	root := gjson.Parse(data)
+	response := root
 	event := "json"
 	if stream {
+		response = root.Get("response")
 		event = responseToolLabel(root.Get("type").Str, "response.created", "response.in_progress",
 			"response.output_item.added", "response.output_item.done",
 			"response.tool_search_call_arguments.delta", "response.tool_search_call_arguments.done",
@@ -149,6 +159,26 @@ func (t *responseTools) diagnoseToolFailure(c *gin.Context, source, data string,
 		"execution":      responseToolLabel(item.Execution, "client", "server"),
 		"status":         responseToolLabel(item.Status, "in_progress", "completed", "incomplete", "failed", "cancelled", "canceled"),
 		"missing_fields": missing,
+	}
+	status := strings.ToLower(strings.TrimSpace(response.Get("status").Str))
+	diagnostic["response_status"] = responseToolLabel(status, "queued", "in_progress", "completed", "incomplete", "failed", "cancelled", "canceled")
+	if source == "upstream_error" {
+		// Follow responsesStreamTerminal's precedence. The SSE event field
+		// can signal an error even when the JSON claims completion.
+		switch {
+		case errorEvent:
+			diagnostic["terminal_failure"] = "sse_error_event"
+		case stream && ClassifyOpenAIEmbeddedError(root.Get("error").Value()) != nil:
+			diagnostic["terminal_failure"] = "event_error"
+		case ClassifyOpenAIEmbeddedError(response.Get("error").Value()) != nil:
+			diagnostic["terminal_failure"] = "response_error"
+		case status == "failed":
+			diagnostic["terminal_failure"] = "failed_status"
+		case event == "error" || event == "response.error" || event == "response.failed":
+			diagnostic["terminal_failure"] = "failure_event"
+		case event == "response.completed" || event == "response.done":
+			diagnostic["terminal_failure"] = "completed_status_conflict"
+		}
 	}
 	c.Set(service.ResponseToolDiagnosticKey, diagnostic)
 	if raw, err := common.Marshal(diagnostic); err == nil {

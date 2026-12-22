@@ -182,3 +182,25 @@ func TestResponsesLiteSearchBeforeGenerationFailure(t *testing.T) {
 		})
 	}
 }
+
+func TestResponsesEstimateOnlyDeliveredParallelTools(t *testing.T) {
+	w := &rejectingStreamWriter{ResponseRecorder: httptest.NewRecorder(), reject: "call_second"}
+	c, info := streamFrameFixture(t, w)
+	var req dto.OpenAIResponsesRequest
+	require.NoError(t, common.UnmarshalJsonStr("{"+liteInput+"}", &req))
+	info.Request, info.RelayFormat, info.RelayMode = &req, types.RelayFormatOpenAIResponses, relayconstant.RelayModeResponses
+	second := strings.NewReplacer(`"ct"`, `"ct2"`, "call_test_2", "call_second", "text(1)", "text('withheld')").Replace(liteCustom)
+	frames := []string{
+		`{"type":"response.output_item.done","output_index":0,"item":` + liteCustom + `}`,
+		`{"type":"response.output_item.done","output_index":1,"item":` + second + `}`,
+		`{"type":"response.completed","response":{"status":"completed","output":[` + liteCustom + `,` + second + `]}}`,
+	}
+	body := "data: " + strings.Join(frames, "\n\ndata: ") + "\n\n"
+	usage, err := OaiResponsesStreamHandler(c, info, &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body))})
+	require.Nil(t, err)
+	require.NotNil(t, usage)
+	require.True(t, c.GetBool("relay_stream_write_failed"))
+	assert.Contains(t, w.Body.String(), "call_test_2")
+	assert.NotContains(t, w.Body.String(), "call_second")
+	assert.Equal(t, service.CountTextToken("text(1)", info.UpstreamModelName), usage.CompletionTokens)
+}

@@ -92,6 +92,62 @@ func TestRelayResponsesSearchDiagnostics(t *testing.T) {
 	}
 }
 
+func TestRelayResponsesTerminalFailureDiagnostics(t *testing.T) {
+	t.Setenv("RESPONSES_TOOL_DIAGNOSTICS", "true")
+	const request = `{"model":"gpt-4o","stream":true,"input":[{"type":"additional_tools","role":"developer","tools":[` + liteExec + `]},` + liteMessage + `]}`
+	const done = `{"type":"response.output_item.done","output_index":1,"item":` + liteExecCall + `}`
+	const measured = `"usage":{"input_tokens":10,"output_tokens":2394,"total_tokens":2404}`
+	for _, tc := range []struct {
+		name, sse, data, status, failure string
+	}{
+		{"SSE field", "event: error\n", `{"type":"response.completed","response":{"status":"completed",` + measured + `}}`, "completed", "sse_error_event"},
+		{"top level error", "", `{"type":"response.completed","error":{"message":"private-error"},"response":{"status":"completed",` + measured + `}}`, "completed", "event_error"},
+		{"response error", "", `{"type":"response.completed","error":{},"response":{"error":{"code":"private-code"},"status":"completed",` + measured + `}}`, "completed", "response_error"},
+		{"failed status", "", `{"type":"response.done","response":{"status":"failed",` + measured + `}}`, "failed", "failed_status"},
+		{"failed event", "", `{"type":"response.failed","response":{` + measured + `}}`, "missing", "failure_event"},
+		{"conflicting status", "", `{"type":"response.completed","response":{"status":"in_progress",` + measured + `}}`, "in_progress", "completed_status_conflict"},
+		{"unknown status", "", `{"type":"response.done","response":{"status":"private-status",` + measured + `}}`, "other", "completed_status_conflict"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db, user, token, sub := cancellationHostFixture(t, "responses")
+			// The measured partial answer must leave room above the reminder threshold.
+			user.Quota = 20000
+			require.NoError(t, db.Model(&user).Update("quota", user.Quota).Error)
+			body := "data: " + strings.Join([]string{cancelHostCreated, cancelHostText, done}, "\n\ndata: ") + "\n\n" + tc.sse + "data: " + tc.data + "\n\n"
+			up := liteUpstream(t, liteTurn{request, "true", http.StatusOK, body})
+			ch := lifecycleHostChannel(t, db, up.URL, constant.ChannelTypeOpenAI)
+			c, w := runReadinessHost(t, user, token, ch, "wallet_only", "/v1/responses", "application/json", []byte(request), func(c *gin.Context, _ *lifecycleHostWriter) {
+				c.Request.Header.Set(liteHeader, "true")
+			})
+			assert.Len(t, c.GetStringSlice("use_channel"), 1)
+			assert.NotContains(t, w.Body.String(), "call_exec")
+			assert.NotContains(t, w.Body.String(), "terminal_failure")
+			assert.Equal(t, 1, strings.Count(w.Body.String(), "event: response.failed"))
+			assertCancellationBalances(t, db, user, token, sub, "wallet_only", 10+4*2394, "settled")
+			var logs []model.Log
+			require.NoError(t, db.Where("type IN ?", []int{model.LogTypeConsume, model.LogTypeError}).Find(&logs).Error)
+			require.Len(t, logs, 2)
+			for _, log := range logs {
+				if log.Type == model.LogTypeConsume {
+					assert.Equal(t, 2394, log.CompletionTokens)
+				} else {
+					assert.Contains(t, log.Content, "upstream response was interrupted")
+				}
+				diag := gjson.Get(log.Other, "admin_info.response_tool_diagnostic")
+				assert.Equal(t, "upstream", diag.Get("origin").Str)
+				assert.Equal(t, "upstream_error", diag.Get("reason").Str)
+				assert.Equal(t, "custom_tool_call", diag.Get("tool_type").Str)
+				assert.Equal(t, "completed", diag.Get("status").Str)
+				assert.Equal(t, tc.status, diag.Get("response_status").Str)
+				assert.Equal(t, tc.failure, diag.Get("terminal_failure").Str)
+				for _, secret := range []string{"private-", "call_exec", "lemon", token.Key} {
+					assert.NotContains(t, diag.Raw, secret)
+				}
+			}
+		})
+	}
+}
+
 func TestRelayResponsesParallelArgumentDiagnostics(t *testing.T) {
 	t.Setenv("RESPONSES_TOOL_DIAGNOSTICS", "true")
 	const request = `{"model":"gpt-4o","stream":true,"parallel_tool_calls":true,"tools":[` + liteFunction + `,{"type":"tool_search","execution":"client"}],"input":[` + liteMessage + `]}`

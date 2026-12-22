@@ -81,8 +81,8 @@ type cancelOnPingDeadlineWriter struct {
 	armed  bool
 }
 
-func (w *cancelOnPingDeadlineWriter) SetWriteDeadline(time.Time) error {
-	if w.armed {
+func (w *cancelOnPingDeadlineWriter) SetWriteDeadline(deadline time.Time) error {
+	if w.armed && !deadline.IsZero() {
 		w.cancel()
 	}
 	return nil

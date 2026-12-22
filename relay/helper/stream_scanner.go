@@ -85,6 +85,12 @@ func ExtendWriteDeadline(c *gin.Context) {
 	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Now().Add(streamWriteTimeout))
 }
 
+// An HTTP/2 write deadline can reset the stream even when no write is
+// pending. The scanner's idle timeout owns the wait for the next frame.
+func clearWriteDeadline(c *gin.Context) {
+	_ = http.NewResponseController(c.Writer).SetWriteDeadline(time.Time{})
+}
+
 func StreamScannerHandler(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, dataHandler func(data string, sr *StreamResult)) {
 	StreamScannerHandlerWithFirstResponse(c, resp, info, nil, dataHandler)
 }
@@ -201,6 +207,7 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 							return
 						}
 						ExtendWriteDeadline(c)
+						defer clearWriteDeadline(c)
 						sent = true
 						err = PingData(c)
 					}()
@@ -261,14 +268,33 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 			stop()
 			wg.Done()
 		}()
-		for record := range dataChan {
+		var toolTicker *time.Ticker
+		var toolTick <-chan time.Time
+		defer func() {
+			if toolTicker != nil {
+				toolTicker.Stop()
+			}
+		}()
+		for {
+			var record streamRecord
+			var heartbeat, ok bool
+			select {
+			case record, ok = <-dataChan:
+				if !ok {
+					return
+				}
+			case <-toolTick:
+				heartbeat = true
+			}
 			sr.reset()
 			sr.ErrorEvent = record.errorEvent
 			func() {
 				writeMutex.Lock()
 				defer writeMutex.Unlock()
 				ExtendWriteDeadline(c)
-				if !record.comment {
+				defer clearWriteDeadline(c)
+				if !record.comment && !heartbeat {
+					sr.CodexToolPending = false
 					dataHandler(record.data, sr)
 					return
 				}
@@ -280,9 +306,14 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 					sr.Stop(requestErr)
 					return
 				}
-				const comment = ": keep-alive\n\n"
-				n, err := c.Writer.WriteString(comment)
-				if err == nil && n != len(comment) {
+				wire := ": keep-alive\n\n"
+				if heartbeat {
+					// Codex times out between decoded SSE events. A comment
+					// keeps TCP busy but does not wake its event reader.
+					wire = "event: ping\ndata: {\"type\":\"ping\"}\n\n"
+				}
+				n, err := c.Writer.WriteString(wire)
+				if err == nil && n != len(wire) {
 					err = io.ErrShortWrite
 				}
 				if err != nil {
@@ -302,6 +333,15 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 			}()
 			if sr.IsStopped() {
 				return
+			}
+			if sr.CodexToolPending && !info.DisablePing && StreamDataWritten(c) {
+				if toolTicker == nil {
+					toolTicker = time.NewTicker(min(pingInterval, DefaultPingInterval))
+					toolTick = toolTicker.C
+				}
+			} else if toolTicker != nil {
+				toolTicker.Stop()
+				toolTicker, toolTick = nil, nil
 			}
 		}
 	})
