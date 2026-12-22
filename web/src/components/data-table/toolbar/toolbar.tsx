@@ -47,6 +47,7 @@ type FilterDef = {
     count?: number
   }[]
   singleSelect?: boolean
+  translateOptionLabels?: boolean
 }
 
 type SearchDraft = {
@@ -285,6 +286,7 @@ export function DataTableToolbar<TData>(props: DataTableToolbarProps<TData>) {
             title={filter.title}
             options={filter.options}
             singleSelect={filter.singleSelect}
+            translateOptionLabels={filter.translateOptionLabels}
           />
         )
       }),
