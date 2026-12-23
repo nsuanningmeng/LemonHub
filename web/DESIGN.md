@@ -14,7 +14,7 @@
 
 ## 颜色和偏好
 
-默认以暖白、松绿和低饱和黄色为主，深色模式使用深绿色背景。使用矢量图标，鲜艳色限于小面积的状态和交互提示。默认背景与主色分别为浅色的 `#fafbf7`、`#14543f` 及深色的 `#101915`、`#94e2b9`。
+默认色板完整采用公开设计系统 IBM Carbon Design System v11（`@carbon/colors` 与 `@carbon/themes`，Apache-2.0）：浅色模式基于 Carbon Gray 10 主题（画布 `#f4f4f4`、卡片 `#ffffff`、文字 `#161616`、主交互色 Blue 60 `#0f62fe`），深色模式与顶部命令舱基于 Carbon Gray 100 主题（画布 `#161616`、卡片 `#262626`、文字 `#f4f4f4`、主交互色 Blue 40 `#78a9ff`）。使用矢量图标，状态色遵循 Carbon 官方语义令牌并满足深浅卡片文字对比度要求。
 
 基础样式在 `src/styles/theme.css`，Astryx 与 Base UI 共享当前语义变量。预设、字体、内容宽度、圆角和密度由 `src/styles/theme-presets.css` 应用。保留用户选择的系统字体、Public Sans 或 Lora。
 

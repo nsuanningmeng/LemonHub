@@ -85,16 +85,16 @@ describe('index.html theme boot script', () => {
     try {
       localStorage.setItem(THEME_STORAGE_KEYS.mode, 'dark')
       runBootScript()
-      expect(meta.content).toBe('#101915')
+      expect(meta.content).toBe('#161616')
     } finally {
       meta.remove()
     }
   })
 
   it.each([
-    ['/', 'light', '#fafbf7', true],
-    ['/dashboard', 'light', '#fafbf7', false],
-    ['/pricing', 'dark', '#101915', false],
+    ['/', 'light', '#f4f4f4', true],
+    ['/dashboard', 'light', '#f4f4f4', false],
+    ['/pricing', 'dark', '#161616', false],
   ] as const)(
     'starts %s with the initial palette and route flag',
     (path, mode, color, isHome) => {

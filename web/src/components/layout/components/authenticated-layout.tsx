@@ -22,7 +22,7 @@ import { AnnouncementBanner } from '@/components/announcement-banner'
 import { CommandMenu } from '@/components/command-menu'
 import { AnimatedOutlet } from '@/components/page-transition'
 import { SkipToMain } from '@/components/skip-to-main'
-import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
+import { SidebarProvider } from '@/components/ui/sidebar'
 import { LayoutProvider } from '@/context/layout-provider'
 import { SearchProvider } from '@/context/search-provider'
 import { RewardsNotification } from '@/features/rewards/components/rewards-notification'
@@ -30,8 +30,7 @@ import { useStatus } from '@/hooks/use-status'
 import { getCookie } from '@/lib/cookies'
 import { useAuthStore } from '@/stores/auth-store'
 
-import { AppHeader } from './app-header'
-import { AppSidebar } from './app-sidebar'
+import { CarbonCommandDeck } from './carbon-command-deck'
 import { MainRegionContext } from './main-region-context'
 
 type AuthenticatedLayoutProps = {
@@ -56,24 +55,21 @@ export function AuthenticatedLayout(props: AuthenticatedLayoutProps) {
         <SidebarProvider
           open={open}
           onOpenChange={setSidebarOpen}
-          className='h-dvh min-w-0 overflow-hidden'
+          className='bg-background flex h-dvh w-full min-w-0 flex-col overflow-hidden'
         >
           <SkipToMain />
-          <AppSidebar />
-          <SidebarInset className='@container/content min-h-0 min-w-0 overflow-hidden'>
-            <AppHeader />
-            {/* On short screens the bell still provides the full announcement list. */}
-            <main
-              id='content'
-              tabIndex={-1}
-              className='flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none [@media(max-height:30rem)]:[&>.announcement-banner]:hidden'
-            >
-              <MainRegionContext.Provider value>
-                <AnnouncementBanner />
-                {props.children ?? <AnimatedOutlet />}
-              </MainRegionContext.Provider>
-            </main>
-          </SidebarInset>
+          <CarbonCommandDeck />
+          {/* On short screens the bell still provides the full announcement list. */}
+          <main
+            id='content'
+            tabIndex={-1}
+            className='@container/content flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden outline-none [@media(max-height:30rem)]:[&>.announcement-banner]:hidden'
+          >
+            <MainRegionContext.Provider value>
+              <AnnouncementBanner />
+              {props.children ?? <AnimatedOutlet />}
+            </MainRegionContext.Provider>
+          </main>
         </SidebarProvider>
         <CommandMenu />
         {userId && <RewardsNotification key={userId} />}

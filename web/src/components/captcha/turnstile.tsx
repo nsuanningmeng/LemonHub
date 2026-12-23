@@ -18,6 +18,9 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useEffect, useRef, useState } from 'react'
 
+import { useTheme } from '@/context/theme-provider'
+import { cn } from '@/lib/utils'
+
 import { CaptchaRetry } from './captcha-retry'
 import { loadCaptchaScript } from './captcha-script'
 import type { CaptchaChannelProps } from './types'
@@ -50,6 +53,7 @@ export function Turnstile({
   onExpire,
   className,
 }: TurnstileProps) {
+  const { resolvedTheme } = useTheme()
   const ref = useRef<HTMLDivElement | null>(null)
   const [failed, setFailed] = useState(false)
   const onVerifyRef = useRef(onVerify)
@@ -70,6 +74,8 @@ export function Turnstile({
       try {
         widgetId = window.turnstile.render(ref.current, {
           sitekey: siteKey,
+          theme: resolvedTheme,
+          size: 'flexible',
           callback: (token: string) => {
             if (!cancelled) onVerifyRef.current(token)
           },
@@ -87,8 +93,8 @@ export function Turnstile({
       unsubscribe()
       if (widgetId) window.turnstile?.remove?.(widgetId)
     }
-  }, [siteKey, failed])
+  }, [siteKey, resolvedTheme, failed])
 
   if (failed) return <CaptchaRetry onRetry={() => setFailed(false)} />
-  return <div ref={ref} className={className} />
+  return <div ref={ref} className={cn('w-full min-w-0', className)} />
 }

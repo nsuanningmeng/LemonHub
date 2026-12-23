@@ -19,6 +19,8 @@ For commercial licensing, please contact support@quantumnous.com
 import i18next from 'i18next'
 import { useEffect, useId, useRef, useState } from 'react'
 
+import { cn } from '@/lib/utils'
+
 import { CaptchaRetry } from './captcha-retry'
 import { loadCaptchaScript } from './captcha-script'
 import type { CaptchaChannelProps } from './types'
@@ -91,6 +93,7 @@ export function Geetest({
           captchaId,
           product,
           language: geetestLanguage(),
+          width: '100%',
         },
         (captcha) => {
           if (cancelled) {
@@ -122,5 +125,5 @@ export function Geetest({
   }, [captchaId, domId, product, failed])
 
   if (failed) return <CaptchaRetry onRetry={() => setFailed(false)} />
-  return <div id={domId} className={className} />
+  return <div id={domId} className={cn('w-full min-w-0', className)} />
 }

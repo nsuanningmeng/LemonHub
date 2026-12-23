@@ -40,7 +40,7 @@ export function HowItWorks() {
     </>
   )
   const docsClass =
-    'text-primary mt-7 inline-flex min-h-10 items-center gap-2 font-semibold underline-offset-4 hover:underline'
+    'text-primary mt-6 inline-flex min-h-10 items-center gap-2 text-sm font-semibold underline-offset-4 hover:underline'
   const steps = [
     t('Choose a model and check its price.'),
     t('Create an API key in the console.'),
@@ -49,25 +49,26 @@ export function HowItWorks() {
   return (
     <section
       aria-labelledby='workflow-title'
-      className='mx-auto grid max-w-7xl items-center gap-9 px-4 py-14 sm:px-6 md:grid-cols-[.9fr_1.1fr] lg:gap-16 lg:px-8 lg:py-24'
+      className='mx-auto grid max-w-7xl items-center gap-8 px-4 py-12 sm:px-6 md:grid-cols-[.9fr_1.1fr] lg:gap-14 lg:px-8 lg:py-20'
     >
       <div className='min-w-0'>
+        <div className='carbon-kicker mb-2'>{t('Quick start')}</div>
         <h2
           id='workflow-title'
-          className='text-3xl leading-tight font-bold tracking-tight text-balance sm:text-4xl lg:text-[2.75rem]'
+          className='text-2xl leading-tight font-bold tracking-tight text-balance sm:text-3xl lg:text-4xl'
         >
           {t('Your first API request')}
         </h2>
-        <ol className='mt-8 space-y-5'>
+        <ol className='mt-6 space-y-3'>
           {steps.map((step, index) => (
             <li
               key={step}
-              className='text-muted-foreground flex items-start gap-3 leading-7'
+              className='carbon-plate flex items-start gap-3 p-3.5 text-sm leading-relaxed'
             >
-              <span className='bg-secondary text-secondary-foreground grid size-7 shrink-0 place-content-center rounded-full text-sm font-semibold tabular-nums'>
+              <span className='bg-primary/10 text-primary carbon-mono grid size-6 shrink-0 place-content-center rounded-md text-xs font-semibold tabular-nums'>
                 {index + 1}
               </span>
-              {step}
+              <span className='text-foreground/90'>{step}</span>
             </li>
           ))}
         </ol>

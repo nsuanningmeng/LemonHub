@@ -38,6 +38,9 @@ export function ApiKeysOverview(props: ApiKeysOverviewProps) {
     (key) => getApiKeyEffectiveStatus(key) === API_KEY_STATUS.ENABLED
   ).length
   const inactiveOnPage = props.keys.length - activeOnPage
+  const failoverOnPage = props.keys.filter(
+    (key) => (key.auto_groups?.length ?? 0) > 0
+  ).length
 
   return (
     <VStack
@@ -45,50 +48,65 @@ export function ApiKeysOverview(props: ApiKeysOverviewProps) {
       gap={2}
       aria-label={t('Access overview')}
       aria-busy={props.isLoading}
-      className='min-w-0 shrink-0'
+      className='carbon-plate min-w-0 shrink-0 p-3.5 sm:p-4'
     >
-      <Text color='secondary' className='hidden max-w-3xl text-sm sm:block'>
-        {t(
-          'Create separate keys for your apps. Keep model access and spending limits under your control.'
-        )}
-      </Text>
-      <dl className='flex min-w-0 flex-wrap items-baseline gap-x-4 gap-y-1.5'>
-        <VStack gap={1} className='min-w-0'>
+      <div className='flex flex-wrap items-center justify-between gap-2'>
+        <span className='carbon-kicker'>{t('Access overview')}</span>
+        <Text color='secondary' className='hidden max-w-3xl text-xs sm:block'>
+          {t(
+            'Create separate keys for your apps. Keep model access and spending limits under your control.'
+          )}
+        </Text>
+      </div>
+      <dl className='grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-4'>
+        <div className='carbon-inset min-w-0 px-3 py-2'>
           <dt className='text-muted-foreground text-xs leading-relaxed'>
             {props.filtered ? t('Matching keys') : t('Total keys')}
           </dt>
-          <dd className='text-tone-violet-strong text-sm font-semibold tracking-tight wrap-anywhere tabular-nums'>
+          <dd className='text-tone-violet-strong carbon-mono mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums'>
             {props.isLoading ? (
-              <Skeleton className='h-7 w-10' />
+              <Skeleton className='h-6 w-10' />
             ) : (
               props.total.toLocaleString()
             )}
           </dd>
-        </VStack>
-        <VStack gap={1} className='min-w-0'>
+        </div>
+        <div className='carbon-inset min-w-0 px-3 py-2'>
           <dt className='text-muted-foreground text-xs leading-relaxed'>
             {t('Active on this page')}
           </dt>
-          <dd className='text-tone-teal-strong text-sm font-semibold tracking-tight wrap-anywhere tabular-nums'>
+          <dd className='text-tone-teal-strong carbon-mono mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums'>
             {props.isLoading ? (
-              <Skeleton className='h-7 w-10' />
+              <Skeleton className='h-6 w-10' />
             ) : (
               activeOnPage.toLocaleString()
             )}
           </dd>
-        </VStack>
-        <VStack gap={1} className='min-w-0'>
+        </div>
+        <div className='carbon-inset min-w-0 px-3 py-2'>
           <dt className='text-muted-foreground text-xs leading-relaxed'>
             {t('Inactive on this page')}
           </dt>
-          <dd className='text-tone-peach-strong text-sm font-semibold tracking-tight wrap-anywhere tabular-nums'>
+          <dd className='text-tone-peach-strong carbon-mono mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums'>
             {props.isLoading ? (
-              <Skeleton className='h-7 w-10' />
+              <Skeleton className='h-6 w-10' />
             ) : (
               inactiveOnPage.toLocaleString()
             )}
           </dd>
-        </VStack>
+        </div>
+        <div className='carbon-inset min-w-0 px-3 py-2'>
+          <dt className='text-muted-foreground text-xs leading-relaxed'>
+            {t('Auto-switch group keys')}
+          </dt>
+          <dd className='text-tone-blue-strong carbon-mono mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums'>
+            {props.isLoading ? (
+              <Skeleton className='h-6 w-10' />
+            ) : (
+              failoverOnPage.toLocaleString()
+            )}
+          </dd>
+        </div>
       </dl>
     </VStack>
   )

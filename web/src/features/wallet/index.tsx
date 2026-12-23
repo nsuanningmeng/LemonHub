@@ -32,6 +32,7 @@ import { BillingHistoryDialog } from './components/dialogs/billing-history-dialo
 import { CreemConfirmDialog } from './components/dialogs/creem-confirm-dialog'
 import { PaymentConfirmDialog } from './components/dialogs/payment-confirm-dialog'
 import { TransferDialog } from './components/dialogs/transfer-dialog'
+import { PaymentReturnBanner } from './components/payment-return-banner'
 import { RechargeFormCard } from './components/recharge-form-card'
 import { SubscriptionPlansCard } from './components/subscription-plans-card'
 import { WalletStatsCard } from './components/wallet-stats-card'
@@ -60,11 +61,11 @@ import type {
 
 interface WalletProps {
   initialShowHistory?: boolean
+  initialPayStatus?: string
 }
 
 export function Wallet(props: WalletProps) {
   const userId = useAuthStore((state) => state.auth.user?.id)
-  // Funding quotes, selected plans and dialogs belong to one account.
   return <AccountWallet key={userId} {...props} />
 }
 
@@ -326,6 +327,25 @@ function AccountWallet(props: WalletProps) {
     []
   )
 
+  const [rawPayNotice, setRawPayNotice] = useState<string | null>(() => {
+    if (props.initialPayStatus) return props.initialPayStatus
+    if (typeof window !== 'undefined') {
+      return new URLSearchParams(window.location.search).get('pay')
+    }
+    return null
+  })
+
+  const handleDismissPayNotice = useCallback(() => {
+    setRawPayNotice(null)
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href)
+      if (url.searchParams.has('pay')) {
+        url.searchParams.delete('pay')
+        window.history.replaceState({}, '', url.pathname + url.search)
+      }
+    }
+  }, [])
+
   return (
     <>
       <SectionPageLayout>
@@ -342,6 +362,14 @@ function AccountWallet(props: WalletProps) {
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
           <div className='@container/wallet mx-auto flex w-full max-w-7xl min-w-0 flex-col gap-4 sm:gap-5'>
+            {rawPayNotice && (
+              <PaymentReturnBanner
+                rawStatus={rawPayNotice}
+                onRefreshBalance={() => void fetchUser()}
+                onOpenHistory={() => setBillingDialogOpen(true)}
+                onDismiss={handleDismissPayNotice}
+              />
+            )}
             <WalletStatsCard
               user={user}
               loading={userLoading}

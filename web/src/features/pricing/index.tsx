@@ -16,12 +16,19 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useNavigate } from '@tanstack/react-router'
 import { useCallback, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  FilterTokenBar,
+  saveOnboardingIntent,
+  type ActiveFilterToken,
+} from '@/components/carbon'
 import { ErrorState } from '@/components/error-state'
 import { PublicLayout } from '@/components/layout'
 import { PageTransition } from '@/components/page-transition'
+import { useAuthStore } from '@/stores/auth-store'
 
 import {
   LoadingSkeleton,
@@ -39,6 +46,8 @@ import { usePricingData } from './hooks/use-pricing-data'
 
 export function Pricing() {
   const { t } = useTranslation()
+  const navigate = useNavigate()
+  const isAuthenticated = useAuthStore((state) => Boolean(state.auth.user))
   const modelTrigger = useRef<HTMLElement | null>(null)
   const [detailsOpen, setDetailsOpen] = useState(false)
   const [selectedModelName, setSelectedModelName] = useState<string | null>(
@@ -169,13 +178,78 @@ export function Pricing() {
     )
   }
 
+  const handleConnectModel = useCallback(
+    (modelName: string, preferredGroup?: string) => {
+      saveOnboardingIntent({
+        client: 'claude-code',
+        model: modelName,
+        group: preferredGroup,
+      })
+      setDetailsOpen(false)
+      if (isAuthenticated) {
+        void navigate({ to: '/keys' })
+      } else {
+        void navigate({ to: '/sign-in', search: { redirect: '/keys' } })
+      }
+    },
+    [isAuthenticated, navigate]
+  )
+
+  const activeCatalogTokens = useMemo<ActiveFilterToken[]>(() => {
+    const tokens: ActiveFilterToken[] = []
+    if (vendorFilter) {
+      tokens.push({
+        id: 'vendor',
+        category: t('Vendor'),
+        value: vendorFilter,
+        onRemove: () => setVendorFilter(''),
+      })
+    }
+    if (groupFilter) {
+      tokens.push({
+        id: 'group',
+        category: t('Group'),
+        value: groupFilter,
+        onRemove: () => setGroupFilter(''),
+      })
+    }
+    if (endpointTypeFilter) {
+      tokens.push({
+        id: 'endpoint',
+        category: t('Endpoint'),
+        value: endpointTypeFilter,
+        onRemove: () => setEndpointTypeFilter(''),
+      })
+    }
+    if (tagFilter) {
+      tokens.push({
+        id: 'tag',
+        category: t('Tag'),
+        value: tagFilter,
+        onRemove: () => setTagFilter(''),
+      })
+    }
+    return tokens
+  }, [
+    endpointTypeFilter,
+    groupFilter,
+    setEndpointTypeFilter,
+    setGroupFilter,
+    setTagFilter,
+    setVendorFilter,
+    t,
+    tagFilter,
+    vendorFilter,
+  ])
+
   return (
     <PublicLayout showMainContainer={false}>
       <PageTransition className='mx-auto w-full max-w-7xl px-4 pt-24 pb-12 sm:px-6 sm:pt-28 lg:px-8'>
         <main id='main-content' className='min-w-0'>
-          <header className='mb-6 grid items-center gap-5 md:mb-8 md:grid-cols-2 md:gap-10'>
+          <header className='carbon-plate mb-6 grid items-center gap-5 p-4 sm:p-6 md:mb-8 md:grid-cols-2 md:gap-10'>
             <div className='min-w-0'>
-              <h1 className='text-[clamp(2rem,4vw,2.75rem)] leading-tight font-bold tracking-tight'>
+              <div className='carbon-kicker mb-1.5'>{t('Model catalog')}</div>
+              <h1 className='text-[clamp(1.75rem,3.6vw,2.5rem)] leading-tight font-bold tracking-tight'>
                 {t('Model Square')}
               </h1>
               <p className='text-muted-foreground mt-2 max-w-prose text-sm leading-relaxed text-pretty'>
@@ -183,6 +257,16 @@ export function Pricing() {
                   'Discover curated AI models, compare pricing and capabilities, and choose the right model for every scenario.'
                 )}
               </p>
+              {!isLoading && (models?.length ?? 0) > 0 && (
+                <div className='mt-3 flex flex-wrap items-center gap-2 text-xs'>
+                  <span className='carbon-inset carbon-mono px-2.5 py-1 font-medium'>
+                    {models?.length ?? 0} {t('Models')}
+                  </span>
+                  <span className='carbon-inset carbon-mono px-2.5 py-1 font-medium'>
+                    {vendors?.length ?? 0} {t('Providers')}
+                  </span>
+                </div>
+              )}
             </div>
             <section
               aria-label={t('Browse models')}
@@ -237,6 +321,14 @@ export function Pricing() {
                 onClearFilters={clearFilters}
               />
 
+              {activeCatalogTokens.length > 0 && (
+                <FilterTokenBar
+                  tokens={activeCatalogTokens}
+                  onClearAll={handleClearAll}
+                  className='mb-4'
+                />
+              )}
+
               {renderPricingContent()}
             </section>
           )}
@@ -250,6 +342,7 @@ export function Pricing() {
             onOpenChangeComplete={(open) => {
               if (!open) setSelectedModelName(null)
             }}
+            onConnectModel={handleConnectModel}
             model={selectedModel}
             groupRatio={groupRatio || {}}
             usableGroup={usableGroup || {}}

@@ -28,17 +28,27 @@ type SearchProps = {
   className?: string
   type?: React.HTMLInputTypeAttribute
   placeholder?: string
+  expandAt?: 'sm' | 'lg'
 }
 
-export function Search({ className = '', placeholder }: SearchProps) {
+export function Search({
+  className = '',
+  placeholder,
+  expandAt = 'sm',
+}: SearchProps) {
   const { t } = useTranslation()
   const { setOpen } = useSearch()
   const resolvedPlaceholder = placeholder ?? t('Search')
+  const isLgExpand = expandAt === 'lg'
+
   return (
     <Button
       variant='outline'
       className={cn(
-        'bg-muted/25 group text-muted-foreground hover:bg-accent relative size-8 shrink-0 justify-center rounded-md p-0 text-sm font-normal shadow-none sm:w-40 sm:justify-start sm:px-2.5 sm:pe-12 lg:w-52 xl:w-64',
+        'bg-muted/25 group text-muted-foreground hover:bg-accent relative size-8 shrink-0 justify-center rounded-md p-0 text-sm font-normal shadow-none',
+        isLgExpand
+          ? 'lg:w-44 lg:justify-start lg:px-2.5 lg:pe-12 xl:w-56'
+          : 'sm:w-40 sm:justify-start sm:px-2.5 sm:pe-12 lg:w-52 xl:w-64',
         className
       )}
       onClick={() => setOpen(true)}
@@ -46,11 +56,28 @@ export function Search({ className = '', placeholder }: SearchProps) {
     >
       <SearchIcon
         aria-hidden='true'
-        className='size-4 sm:absolute sm:start-1.5 sm:top-1/2 sm:-translate-y-1/2'
+        className={cn(
+          'size-4',
+          isLgExpand
+            ? 'lg:absolute lg:start-1.5 lg:top-1/2 lg:-translate-y-1/2'
+            : 'sm:absolute sm:start-1.5 sm:top-1/2 sm:-translate-y-1/2'
+        )}
         size={16}
       />
-      <span className='hidden sm:ms-4 sm:inline'>{resolvedPlaceholder}</span>
-      <kbd className='bg-muted group-hover:bg-accent pointer-events-none absolute end-[0.3rem] top-[0.3rem] hidden h-5 items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium opacity-100 select-none sm:flex'>
+      <span
+        className={cn(
+          'hidden',
+          isLgExpand ? 'lg:ms-4 lg:inline' : 'sm:ms-4 sm:inline'
+        )}
+      >
+        {resolvedPlaceholder}
+      </span>
+      <kbd
+        className={cn(
+          'bg-muted group-hover:bg-accent pointer-events-none absolute end-[0.3rem] top-[0.3rem] hidden h-5 items-center gap-1 rounded border px-1.5 font-mono text-[10px] font-medium opacity-100 select-none',
+          isLgExpand ? 'lg:flex' : 'sm:flex'
+        )}
+      >
         <span className='text-xs'>⌘</span>
         {t('K')}
       </kbd>

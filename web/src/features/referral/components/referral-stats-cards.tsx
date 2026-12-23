@@ -29,10 +29,9 @@ import {
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
-import { CopyButton } from '@/components/copy-button'
+import { CopyFeedbackButton } from '@/components/carbon'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -58,24 +57,22 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
 
   if (props.loading) {
     return (
-      <Card data-card-hover='false' className='bg-muted/20 py-0'>
-        <CardContent className='space-y-4 p-4 sm:p-5'>
-          <div className='grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6'>
-            {['balance', 'paid', 'month', 'activated', 'invited', 'rate'].map(
-              (metric) => (
-                <div key={metric} className='min-w-0 space-y-2'>
-                  <Skeleton className='h-3.5 w-20 max-w-full' />
-                  <Skeleton className='h-6 w-24 max-w-full' />
-                </div>
-              )
-            )}
-          </div>
-          <div className='border-t pt-4'>
-            <Skeleton className='h-3.5 w-28' />
-            <Skeleton className='mt-2 h-9 w-full rounded-lg' />
-          </div>
-        </CardContent>
-      </Card>
+      <div className='carbon-plate space-y-4 p-4 sm:p-5'>
+        <div className='grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6'>
+          {['balance', 'paid', 'month', 'activated', 'invited', 'rate'].map(
+            (metric) => (
+              <div key={metric} className='carbon-inset min-w-0 space-y-2 p-3'>
+                <Skeleton className='h-3.5 w-20 max-w-full' />
+                <Skeleton className='h-6 w-24 max-w-full' />
+              </div>
+            )
+          )}
+        </div>
+        <div className='border-t pt-4'>
+          <Skeleton className='h-3.5 w-28' />
+          <Skeleton className='mt-2 h-9 w-full rounded-lg' />
+        </div>
+      </div>
     )
   }
 
@@ -83,16 +80,12 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
   const hasPending = (stats?.pending_quota ?? 0) > 0
   const isCashSettled = stats?.is_cash_settled ?? false
 
-  // Commission Rate is shown to everyone; trim trailing zeros, e.g. 5 → "5%".
   const rateTile: StatTile = {
     label: t('Commission Rate'),
     value: `${Number.parseFloat((stats?.commission_percent ?? 0).toFixed(2))}%`,
     icon: Percent,
   }
 
-  // Cash-settled promoters never accrue wallet pending/earned (both are structurally 0), so those two
-  // tiles are replaced with the real off-platform cash balance (owed / paid) to avoid implying a
-  // transferable balance that does not exist.
   const tiles: StatTile[] = isCashSettled
     ? [
         {
@@ -152,8 +145,9 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
       ]
 
   return (
-    <Card data-card-hover='false' className='bg-muted/20 py-0'>
-      <CardContent className='space-y-4 p-4 sm:p-5'>
+    <div className='carbon-plate overflow-hidden'>
+      <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5'>
+        <span className='carbon-kicker'>{t('Referral Dashboard')}</span>
         {isCashSettled && (
           <div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
             <Badge
@@ -169,12 +163,15 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
             </span>
           </div>
         )}
-        <div className='grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6'>
+      </div>
+
+      <div className='space-y-4 p-4 sm:p-5'>
+        <div className='grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6'>
           {tiles.map((tile) => (
-            <div key={tile.label} className='min-w-0'>
+            <div key={tile.label} className='carbon-inset min-w-0 p-3'>
               <div className='text-muted-foreground flex items-center gap-1.5'>
                 <tile.icon
-                  className='size-3.5 shrink-0 opacity-70'
+                  className='text-primary size-3.5 shrink-0'
                   aria-hidden='true'
                 />
                 <span className='min-w-0 text-[10px] font-medium tracking-wider wrap-anywhere uppercase'>
@@ -183,7 +180,7 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
               </div>
               <div
                 title={tile.value}
-                className='text-foreground mt-1 text-lg font-semibold wrap-anywhere tabular-nums'
+                className='carbon-mono text-foreground mt-1.5 text-base font-semibold wrap-anywhere tabular-nums sm:text-lg'
               >
                 {tile.value}
               </div>
@@ -191,32 +188,33 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
           ))}
         </div>
 
-        <div className='border-t pt-4'>
+        <div className='carbon-deck-surface rounded-xl border p-3.5 sm:p-4'>
           <Label
             htmlFor='referral-link'
-            className='text-muted-foreground text-xs font-medium tracking-wider uppercase'
+            className='text-xs font-medium text-(--carbon-deck-muted)'
           >
             {t('Your Referral Link')}
           </Label>
-          <div className='mt-2 flex items-center gap-2'>
+          <div className='mt-2 flex flex-wrap items-center gap-2'>
             <Input
               id='referral-link'
               value={props.affiliateLink}
               readOnly
-              className='border-muted bg-background/70 h-9 min-w-0 flex-1 font-mono text-xs'
+              className='h-9 min-w-0 flex-1 border-white/15 bg-black/30 font-mono text-xs text-(--carbon-deck-foreground)'
             />
-            <CopyButton
+            <CopyFeedbackButton
               value={props.affiliateLink}
-              variant='outline'
-              className='bg-background size-9 shrink-0'
-              iconClassName='size-4'
-              tooltip={t('Copy referral link')}
-              aria-label={t('Copy referral link')}
+              label={t('Click to copy')}
+              copiedLabel={t('Copied')}
+              ariaLabel={t('Copy referral link')}
+              variant='deck'
+              size='sm'
+              className='h-9 px-3'
             />
             {hasPending && (
               <Button
                 onClick={props.onTransfer}
-                className='h-9 shrink-0 px-3'
+                className='h-9 shrink-0 bg-(--carbon-signal) px-3.5 text-(--carbon-signal-ink) hover:bg-white hover:text-(--carbon-signal-ink)'
                 size='sm'
               >
                 {t('Transfer to Balance')}
@@ -224,7 +222,7 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
             )}
           </div>
         </div>
-      </CardContent>
-    </Card>
+      </div>
+    </div>
   )
 }

@@ -71,18 +71,21 @@ function getHealthLevel(remainQuota: number, recentUsage: number): HealthLevel {
 
 const HEALTH_CONFIG: Record<
   HealthLevel,
-  { dotClass: string; labelKey: string }
+  { dotClass: string; pillClass: string; labelKey: string }
 > = {
   healthy: {
-    dotClass: 'bg-success',
+    dotClass: 'bg-emerald-400',
+    pillClass: 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200',
     labelKey: 'Healthy',
   },
   caution: {
-    dotClass: 'bg-warning',
+    dotClass: 'bg-amber-400',
+    pillClass: 'border-amber-400/25 bg-amber-400/10 text-amber-200',
     labelKey: 'Low balance',
   },
   critical: {
-    dotClass: 'bg-destructive',
+    dotClass: 'bg-rose-400',
+    pillClass: 'border-rose-400/25 bg-rose-400/10 text-rose-200',
     labelKey: 'Balance depleted',
   },
 }
@@ -112,6 +115,14 @@ export function SummaryCards() {
   const remainQuota = Number(user?.quota ?? 0)
   const usedQuota = Number(user?.used_quota ?? 0)
   const requestCount = Number(user?.request_count ?? 0)
+  const totalObservedQuota = Math.max(0, remainQuota) + Math.max(0, usedQuota)
+  const remainSharePercent =
+    totalObservedQuota > 0
+      ? Math.min(
+          100,
+          Math.max(2, (Math.max(0, remainQuota) / totalObservedQuota) * 100)
+        )
+      : 0
 
   const usageTrendQuery = useQuery({
     queryKey: [
@@ -133,7 +144,6 @@ export function SummaryCards() {
         false,
         { skipBusinessError: true, skipErrorHandler: true }
       ).catch((cause: unknown) => {
-        // Retain known account totals and let the usage card offer local recovery.
         throw new Error('Failed to fetch usage', { cause })
       }),
     staleTime: 60 * 1000,
@@ -191,26 +201,45 @@ export function SummaryCards() {
   return (
     <Dialog>
       <div className='@container/summary'>
-        <div className='grid min-w-0 grid-cols-1 gap-4 @min-[46rem]/summary:grid-cols-[minmax(0,2fr)_minmax(0,3.4fr)]'>
+        <div className='grid min-w-0 grid-cols-1 gap-4 @min-[46rem]/summary:grid-cols-[minmax(0,1.75fr)_minmax(0,3.25fr)]'>
           <BalancePanel
+            kicker={t('Account Balance')}
             label={t('Credit remaining')}
             loading={loading || !user}
             quota={remainQuota}
             status={
               (trendReady || remainQuota <= 0) && (
-                <div className='flex items-center gap-1.5 text-xs'>
+                <div
+                  className={cn(
+                    'flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
+                    healthCfg.pillClass
+                  )}
+                >
                   <span
-                    className={cn('size-2 rounded-full', healthCfg.dotClass)}
+                    className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
                     aria-hidden
                   />
                   {t(healthCfg.labelKey)}
                 </div>
               )
             }
+            meter={
+              !loading &&
+              user && (
+                <div aria-hidden='true' className='space-y-1.5'>
+                  <div className='flex h-1.5 w-full overflow-hidden rounded-full bg-white/10'>
+                    <div
+                      className='h-full rounded-full bg-(--carbon-signal) motion-safe:transition-[width] motion-safe:duration-300'
+                      style={{ width: `${remainSharePercent}%` }}
+                    />
+                  </div>
+                </div>
+              )
+            }
             detail={
-              <p className='flex flex-wrap gap-x-2 text-sm text-white/80'>
-                <span>{t('Runway')}</span>
-                <span className='font-medium text-white tabular-nums'>
+              <p className='flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs text-(--carbon-deck-muted)'>
+                <span>{t('Estimated days left')}</span>
+                <span className='carbon-mono font-medium text-(--carbon-deck-foreground) tabular-nums'>
                   {runwayDisplay}
                 </span>
               </p>
@@ -219,13 +248,13 @@ export function SummaryCards() {
               showWallet && (
                 <Button
                   variant='ghost'
-                  className='group h-auto min-h-10 w-fit max-w-full gap-3 bg-(--citrus) px-4 whitespace-normal text-(--citrus-ink) hover:bg-white hover:text-(--citrus-ink) dark:hover:bg-white'
+                  className='group h-auto min-h-9 w-full justify-between gap-3 rounded-lg bg-(--carbon-signal) px-3.5 py-2 text-xs font-semibold whitespace-normal text-(--carbon-signal-ink) hover:bg-white hover:text-(--carbon-signal-ink) dark:hover:bg-white'
                   render={<Link to='/wallet' />}
                 >
-                  {t('Wallet')}
+                  <span>{t('Wallet')}</span>
                   <ArrowUpRight
                     aria-hidden
-                    className='motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5 motion-safe:group-hover:-translate-y-0.5'
+                    className='size-4 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5 motion-safe:group-hover:-translate-y-0.5'
                   />
                 </Button>
               )
@@ -233,17 +262,20 @@ export function SummaryCards() {
           />
           <section
             aria-label={t('Usage at a glance')}
-            className='bg-card @container/chart flex min-w-0 flex-col gap-4 rounded-xl border p-4 sm:p-5'
+            className='carbon-plate @container/chart flex min-w-0 flex-col justify-between gap-4 p-4 sm:p-5'
           >
-            <div className='flex flex-wrap items-center justify-between gap-1'>
-              <h3 className='text-base font-semibold tracking-tight'>
-                {t('Usage at a glance')}
-              </h3>
+            <div className='flex flex-wrap items-start justify-between gap-2 border-b pb-3'>
+              <div className='space-y-0.5'>
+                <div className='carbon-kicker'>{t('Last 24 hours')}</div>
+                <h3 className='text-base font-semibold tracking-tight'>
+                  {t('Usage at a glance')}
+                </h3>
+              </div>
               {showAnalytics && (
                 <Button
-                  variant='ghost'
+                  variant='outline'
                   size='sm'
-                  className='text-muted-foreground h-auto min-h-8 max-w-full whitespace-normal'
+                  className='h-auto min-h-8 max-w-full text-xs whitespace-normal'
                   render={
                     <Link
                       to='/dashboard/$section'
@@ -262,7 +294,7 @@ export function SummaryCards() {
               failed={trendFailed}
               onRetry={() => void usageTrendQuery.refetch()}
             />
-            <div className='grid grid-cols-1 gap-x-4 gap-y-2 border-t pt-3 @min-[22rem]/chart:grid-cols-2'>
+            <div className='grid grid-cols-1 gap-2.5 pt-1 @min-[24rem]/chart:grid-cols-2'>
               {items.map((item) => {
                 const metric = item.key === 'requests' ? 'requests' : 'usage'
                 const trendLabel =
@@ -274,21 +306,21 @@ export function SummaryCards() {
                     key={item.key}
                     aria-label={item.title}
                     aria-busy={loading}
-                    className='flex min-w-0 items-center gap-1'
+                    className='carbon-inset flex min-w-0 items-center justify-between gap-2 px-3 py-2.5'
                   >
-                    <div className='flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1'>
+                    <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
                       <h4
-                        className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium wrap-anywhere'
+                        className='text-muted-foreground flex items-center gap-1.5 text-[11px] font-medium wrap-anywhere'
                         title={item.description}
                       >
                         <item.icon className='size-3.5 shrink-0' aria-hidden />
                         {item.title}
                       </h4>
                       {loading ? (
-                        <Skeleton className='h-5 w-16 max-w-full' />
+                        <Skeleton className='mt-0.5 h-5 w-16 max-w-full' />
                       ) : (
                         <span
-                          className='overflow-x-auto font-semibold whitespace-nowrap tabular-nums'
+                          className='carbon-mono overflow-x-auto text-sm font-semibold whitespace-nowrap tabular-nums'
                           title={item.value}
                         >
                           {item.value}
@@ -300,7 +332,7 @@ export function SummaryCards() {
                       aria-label={`${trendLabel} (${t('Last 24 hours')})`}
                       title={`${trendLabel} (${t('Last 24 hours')})`}
                       onClick={() => setChartMetric(metric)}
-                      className='text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring inline-flex size-9 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 motion-safe:transition-colors'
+                      className='text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-ring inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-transparent outline-none hover:border-(--border) focus-visible:ring-2 motion-safe:transition-colors'
                     >
                       <Maximize2 className='size-3.5' aria-hidden />
                     </DialogTrigger>

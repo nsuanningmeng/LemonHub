@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import type { Row } from '@tanstack/react-table'
-import { ChevronDown } from 'lucide-react'
+import { ArrowRight, ChevronDown, GitBranch, Layers } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 
 import {
@@ -54,6 +54,14 @@ export function ApiKeyCard(props: { row: Row<ApiKey> }) {
   const select = fields.get('select')
   const title = fields.has('name') ? key.name : t('API Key')
 
+  const autoGroups = (key.auto_groups ?? []).filter(Boolean)
+  const scopedModelsCount = key.model_limits_enabled
+    ? (key.model_limits ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean).length
+    : 0
+
   return (
     <article aria-label={title} className='flex min-w-0 flex-1 flex-col gap-3'>
       <div className='flex items-start gap-2'>
@@ -67,12 +75,60 @@ export function ApiKeyCard(props: { row: Row<ApiKey> }) {
         </h2>
         {status && renderCellContent(status)}
       </div>
+
       {fields.has('key') && (
-        <div className='bg-muted/70 rounded-lg px-2.5 py-1'>
+        <div className='carbon-inset px-2.5 py-1'>
           <ApiKeyCell apiKey={key} />
         </div>
       )}
+
+      {/* Surface Routing Topology directly on the card face */}
+      <div className='flex flex-wrap items-center gap-1.5 text-xs'>
+        {autoGroups.length > 0 ? (
+          <div className='bg-primary/[0.06] border-primary/20 flex max-w-full min-w-0 flex-wrap items-center gap-1 rounded-md border px-2 py-1'>
+            <GitBranch
+              className='text-primary size-3 shrink-0'
+              aria-hidden='true'
+            />
+            {autoGroups.slice(0, 3).map((groupName, idx) => (
+              <span
+                key={groupName}
+                className='inline-flex max-w-full items-center gap-1'
+              >
+                {idx > 0 && (
+                  <ArrowRight
+                    className='text-muted-foreground size-2.5 shrink-0'
+                    aria-hidden='true'
+                  />
+                )}
+                <span className='carbon-mono truncate font-medium'>
+                  #{idx + 1} {groupName}
+                </span>
+              </span>
+            ))}
+            {autoGroups.length > 3 && (
+              <span className='carbon-mono text-muted-foreground'>
+                +{autoGroups.length - 3}
+              </span>
+            )}
+          </div>
+        ) : (
+          <span className='bg-muted/60 text-muted-foreground inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5'>
+            <Layers className='size-3 shrink-0' aria-hidden='true' />
+            <span className='carbon-mono truncate'>
+              {key.group ? key.group : t('Account default')}
+            </span>
+          </span>
+        )}
+        {key.model_limits_enabled && scopedModelsCount > 0 && (
+          <span className='text-muted-foreground rounded-md border px-2 py-0.5 text-[11px] tabular-nums'>
+            {t('{{count}} models scoped', { count: scopedModelsCount })}
+          </span>
+        )}
+      </div>
+
       {fields.has('quota') && <ApiKeyQuota apiKey={key} layout='card' />}
+
       <Collapsible className='mt-auto border-t pt-2'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           {details.length > 0 && (

@@ -73,18 +73,24 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
     if (ok) markKeyCopied(apiKey.id)
   }, [resolvedFullKey, resolveRealKey, apiKey.id, markKeyCopied])
 
-  let copyIcon = <Copy className='size-3.5' />
+  let copyIcon = <Copy className='size-3.5 shrink-0' aria-hidden='true' />
   let copyTooltip = t('Copy API key')
+  let copyText = t('Click to copy')
   if (isLoading) {
-    copyIcon = <Loader2 className='size-3.5 animate-spin' />
+    copyIcon = (
+      <Loader2 className='size-3.5 shrink-0 animate-spin' aria-hidden='true' />
+    )
     copyTooltip = t('Loading...')
   } else if (isCopied) {
-    copyIcon = <Check className='text-success size-3.5' />
+    copyIcon = (
+      <Check className='text-success size-3.5 shrink-0' aria-hidden='true' />
+    )
     copyTooltip = t('Copied!')
+    copyText = t('Copied')
   }
 
   return (
-    <div className='flex max-w-full min-w-0 items-center justify-between gap-1'>
+    <div className='flex max-w-full min-w-0 items-center justify-between gap-1.5'>
       <Popover open={popoverOpen} onOpenChange={handlePopoverOpen}>
         <PopoverTrigger
           render={
@@ -124,16 +130,17 @@ export function ApiKeyCell({ apiKey }: { apiKey: ApiKey }) {
         <TooltipTrigger
           render={
             <Button
-              variant='ghost'
-              size='icon'
+              variant='outline'
+              size='xs'
               aria-label={copyTooltip}
-              className='size-8 shrink-0'
+              className='bg-background/80 hover:border-primary/35 h-7 shrink-0 gap-1 px-2 text-[11px] font-medium'
               onClick={handleCopy}
               disabled={isLoading}
             />
           }
         >
           {copyIcon}
+          <span>{copyText}</span>
         </TooltipTrigger>
         <TooltipContent>{copyTooltip}</TooltipContent>
       </Tooltip>

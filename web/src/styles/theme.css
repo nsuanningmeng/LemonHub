@@ -117,164 +117,164 @@ For commercial licensing, please contact support@quantumnous.com
   --color-brand-line: var(--brand-line);
 }
 
+/*
+ * Official Public Design System Palette:
+ * IBM Carbon Design System v11 (@carbon/colors & @carbon/themes, Apache-2.0)
+ * Canonical source: https://www.carbondesignsystem.com/building-blocks/foundations/color/tokens
+ * - Light (:root): Carbon Gray 10 theme (#f4f4f4 canvas, #ffffff layer-01, #161616 ink, Blue 60 #0f62fe interactive)
+ * - Dark (.dark):  Carbon Gray 100 theme (#161616 canvas, #262626 layer-01, #f4f4f4 ink, Blue 40 #78a9ff interactive)
+ */
 :root {
+  color-scheme: light;
   --radius: 0.5rem;
-  --citrus: #f1d272;
-  --citrus-ink: #142c21;
+  --citrus: #78a9ff; /* Carbon Blue 40 ($link-inverse / highlight) */
+  --citrus-ink: #161616; /* Carbon Gray 100 ($text-primary) */
   --brand-citrus: var(--citrus);
   --brand-ink: var(--citrus-ink);
-  --ease-interface: cubic-bezier(0.2, 0.7, 0.2, 1);
-  --duration-interface: 140ms;
-  --app-header-height: 3.5rem;
+  --ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --ease-interface: cubic-bezier(0.22, 1, 0.36, 1);
+  --duration-interface: 180ms;
+  --app-header-height: 3.25rem;
   /* Static build-channel fallback consumed when JS hasn't booted yet. */
   --app-rev: '2k6e8r7p';
   /* Auto uses the browser font. Explicit Sans selects Public Sans. */
   --font-ui-sans: sans-serif;
   --font-body: var(--font-ui-sans);
-  --background: #fafbf7;
-  --foreground: #142c21;
-  --card: #ffffff;
+  --background: #f4f4f4; /* Carbon Gray 10 ($background) */
+  --foreground: #161616; /* Carbon Gray 100 ($text-primary) */
+  --card: #ffffff; /* Carbon White ($layer-01) */
   --card-foreground: var(--foreground);
-  --popover: #ffffff;
+  --popover: #ffffff; /* Carbon White ($layer-01) */
   --popover-foreground: var(--foreground);
-  --primary: #14543f;
-  --primary-foreground: #ffffff;
-  --secondary: #e5efe7;
-  --secondary-foreground: #184935;
-  --muted: #edf1eb;
-  --muted-foreground: #56665e;
-  --accent: color-mix(in oklch, var(--primary) 12%, var(--background));
+  --primary: #0f62fe; /* Carbon Blue 60 ($button-primary / $interactive) */
+  --primary-foreground: #ffffff; /* Carbon White ($text-on-color) */
+  --secondary: #e0e0e0; /* Carbon Gray 20 ($layer-accent-01) */
+  --secondary-foreground: #161616; /* Carbon Gray 100 */
+  --muted: #e8e8e8; /* Carbon $layer-hover-01 / $skeleton-background */
+  --muted-foreground: #525252; /* Carbon Gray 70 ($text-secondary) */
+  --accent: color-mix(in oklab, var(--primary) 10%, var(--card));
   --accent-foreground: var(--foreground);
-  --destructive: oklch(0.577 0.245 27.325);
-  --destructive-foreground: oklch(0.985 0 0);
-  --success: #2c7352;
-  --success-foreground: oklch(0.985 0 0);
-  --warning: #865610;
+  --destructive: #da1e28; /* Carbon Red 60 ($support-error) */
+  --destructive-foreground: #ffffff; /* Carbon White */
+  --success: #198038; /* Carbon Green 60 (AA >= 4.5:1 text on White) */
+  --success-foreground: #ffffff;
+  --warning: #8e6a00; /* Carbon Yellow 60 ($syntax-function, AA >= 4.5:1 text on White) */
   --warning-foreground: #ffffff;
-  --info: #32698c;
-  --info-foreground: oklch(0.985 0 0);
-  --neutral: oklch(0.708 0 0);
-  --neutral-foreground: oklch(0.145 0 0);
-  --border: #dce3da;
-  --input: #c7d3c9;
-  --ring: #26825c;
-  --chart-1: #167455;
-  --chart-2: #d39016;
-  --chart-3: #4e78ac;
-  --chart-4: #9b6dba;
-  --chart-5: #c15a39;
+  --info: #0043ce; /* Carbon Blue 70 ($support-info, AA >= 4.5:1 text on White) */
+  --info-foreground: #ffffff;
+  --neutral: #6f6f6f; /* Carbon Gray 60 ($text-helper) */
+  --neutral-foreground: #ffffff;
+  --border: #e0e0e0; /* Carbon Gray 20 ($border-subtle-00) */
+  --input: #c6c6c6; /* Carbon Gray 30 ($border-subtle-01) */
+  --ring: #0f62fe; /* Carbon Blue 60 ($focus) */
+  --chart-1: #0f62fe; /* Carbon Blue 60 */
+  --chart-2: #007d79; /* Carbon Teal 60 */
+  --chart-3: #8a3ffc; /* Carbon Purple 60 */
+  --chart-4: #00539a; /* Carbon Cyan 70 */
+  --chart-5: #9f1853; /* Carbon Magenta 70 */
   --overview-accent-1: var(--chart-1);
   --overview-accent-2: var(--chart-2);
   --overview-accent-3: var(--chart-3);
-  --sidebar: #f0f4ed;
+  --sidebar: #f4f4f4; /* Carbon Gray 10 */
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #e5e7cc;
+  --sidebar-accent: #e0e0e0; /* Carbon Gray 20 */
   --sidebar-accent-foreground: var(--foreground);
-  --sidebar-border: #dbe4d8;
+  --sidebar-border: #e0e0e0; /* Carbon Gray 20 */
   --sidebar-ring: var(--ring);
   --skeleton-base: var(--muted);
   --skeleton-highlight: var(--card);
   --table-row: var(--card);
-  --table-header: color-mix(
-    in oklch,
-    var(--foreground) 1.5%,
-    var(--background)
-  );
-  --table-header-hover: color-mix(
-    in oklch,
-    var(--foreground) 3%,
-    var(--background)
-  );
+  --table-header: color-mix(in oklab, var(--foreground) 2.5%, var(--card));
+  --table-header-hover: color-mix(in oklab, var(--foreground) 5%, var(--card));
   /* Disabled rows: kept subtle so they read as "quiet", not as a colored
      alert state. */
-  --table-disabled: color-mix(
-    in oklch,
-    var(--foreground) 3%,
-    var(--background)
-  );
+  --table-disabled: color-mix(in oklab, var(--foreground) 3.5%, var(--card));
   --table-disabled-hover: color-mix(
-    in oklch,
-    var(--foreground) 4.5%,
-    var(--background)
+    in oklab,
+    var(--foreground) 5.5%,
+    var(--card)
   );
   --table-disabled-border: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 16%,
-    var(--background)
+    var(--card)
   );
   --workspace-rail-width: 15.5rem;
   --workspace-rail-icon-width: 3.5rem;
-  --brand-highlight: var(--studio-highlight, oklch(0.923 0.04 267));
-  --brand-paper: var(--studio-paper, oklch(0.979 0.005 250));
-  --brand-muted: oklch(0.52 0.027 250);
-  --brand-line: oklch(0.87 0.019 250);
+  --brand-highlight: var(
+    --studio-highlight,
+    #d0e2ff
+  ); /* Carbon Blue 20 ($highlight) */
+  --brand-paper: var(--studio-paper, #ffffff); /* Carbon White */
+  --brand-muted: #525252; /* Carbon Gray 70 */
+  --brand-line: #e0e0e0; /* Carbon Gray 20 */
 }
 
 .dark {
   color-scheme: dark;
-  --background: #101915;
-  --foreground: #e8f1eb;
-  --card: #18241f;
+  --background: #161616; /* Carbon Gray 100 ($background) */
+  --foreground: #f4f4f4; /* Carbon Gray 10 ($text-primary) */
+  --card: #262626; /* Carbon Gray 90 ($layer-01) */
   --card-foreground: var(--foreground);
-  --popover: #1d2b24;
+  --popover: #262626; /* Carbon Gray 90 ($layer-01) */
   --popover-foreground: var(--foreground);
-  --primary: #94e2b9;
-  --primary-foreground: #112e20;
-  --secondary: #243e30;
-  --secondary-foreground: #e0f5e8;
-  --muted: #22312a;
-  --muted-foreground: #aabcb0;
-  --accent: color-mix(in oklch, var(--primary) 20%, var(--background));
+  --primary: #78a9ff; /* Carbon Blue 40 ($link-inverse) */
+  --primary-foreground: #161616; /* Carbon Gray 100 */
+  --secondary: #393939; /* Carbon Gray 80 ($layer-02) */
+  --secondary-foreground: #f4f4f4; /* Carbon Gray 10 */
+  --muted: #393939; /* Carbon Gray 80 */
+  --muted-foreground: #c6c6c6; /* Carbon Gray 30 ($text-secondary) */
+  --accent: color-mix(in oklab, var(--primary) 18%, var(--card));
   --accent-foreground: var(--foreground);
-  --destructive: oklch(0.704 0.191 22.216);
-  --destructive-foreground: oklch(0.985 0 0);
-  --success: #85ceaa;
-  --success-foreground: oklch(0.145 0 0);
-  --warning: oklch(0.769 0.188 70.08);
-  --warning-foreground: oklch(0.145 0 0);
-  --info: #80b9d0;
-  --info-foreground: oklch(0.145 0 0);
-  --neutral: oklch(0.76 0 0);
-  --neutral-foreground: oklch(0.155 0 0);
-  --border: #304438;
-  --input: #40574a;
-  --ring: #70cc9f;
-  --chart-1: #74d6aa;
-  --chart-2: #f2c760;
-  --chart-3: #8eb8f0;
-  --chart-4: #caa3f4;
-  --chart-5: #f29779;
-  --sidebar: #14201a;
+  --destructive: #fa4d56; /* Carbon Red 50 ($support-error-inverse) */
+  --destructive-foreground: #161616; /* Carbon Gray 100 */
+  --success: #42be65; /* Carbon Green 40 ($support-success-inverse) */
+  --success-foreground: #161616;
+  --warning: #f1c21b; /* Carbon Yellow 30 ($support-warning-inverse) */
+  --warning-foreground: #161616;
+  --info: #78a9ff; /* Carbon Blue 40 ($link-inverse) */
+  --info-foreground: #161616;
+  --neutral: #a8a8a8; /* Carbon Gray 40 */
+  --neutral-foreground: #161616;
+  --border: #393939; /* Carbon Gray 80 ($border-subtle-01) */
+  --input: #525252; /* Carbon Gray 70 ($border-subtle-02) */
+  --ring: #78a9ff; /* Carbon Blue 40 */
+  --chart-1: #78a9ff; /* Carbon Blue 40 */
+  --chart-2: #08bdba; /* Carbon Teal 40 */
+  --chart-3: #be95ff; /* Carbon Purple 40 */
+  --chart-4: #33b1ff; /* Carbon Cyan 40 */
+  --chart-5: #ff7eb6; /* Carbon Magenta 40 */
+  --sidebar: #161616; /* Carbon Gray 100 */
   --sidebar-foreground: var(--foreground);
   --sidebar-primary: var(--primary);
   --sidebar-primary-foreground: var(--primary-foreground);
-  --sidebar-accent: #374632;
+  --sidebar-accent: #393939; /* Carbon Gray 80 */
   --sidebar-accent-foreground: var(--foreground);
-  --sidebar-border: #2a3e32;
+  --sidebar-border: #393939; /* Carbon Gray 80 */
   --sidebar-ring: var(--ring);
   --skeleton-base: var(--muted);
-  --skeleton-highlight: #374138;
+  --skeleton-highlight: #474747; /* Carbon $background-inverse-hover */
   --table-row: var(--card);
-  --table-header: color-mix(in oklch, var(--foreground) 6%, var(--background));
+  --table-header: color-mix(in oklab, var(--foreground) 6%, var(--background));
   --table-header-hover: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 9%,
     var(--background)
   );
   --table-disabled: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 7%,
     var(--background)
   );
   --table-disabled-hover: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 9.5%,
     var(--background)
   );
   --table-disabled-border: color-mix(
-    in oklch,
+    in oklab,
     var(--foreground) 24%,
     var(--background)
   );

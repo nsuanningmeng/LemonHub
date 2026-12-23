@@ -205,17 +205,17 @@ export function PublicHeader(props: PublicHeaderProps) {
     <>
       <header
         className={cn(
-          'site-header bg-background fixed inset-x-0 top-0 z-40 border-b transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none',
-          scrolled ? 'border-border shadow-xs' : 'border-transparent',
+          'site-header bg-background/92 fixed inset-x-0 top-0 z-40 border-b backdrop-blur-md transition-[border-color,box-shadow] duration-200 motion-reduce:transition-none',
+          scrolled ? 'border-border shadow-2xs' : 'border-border/50',
           props.className
         )}
       >
         <div className='mx-auto flex h-16 max-w-7xl items-center justify-between gap-3 px-4 sm:px-6 lg:gap-5 lg:px-8'>
           <Link
             to={homeUrl}
-            className='group text-foreground focus-visible:ring-ring inline-flex max-w-56 min-w-0 items-center gap-2 rounded-md focus-visible:ring-2'
+            className='group text-foreground focus-visible:ring-ring inline-flex max-w-56 min-w-0 items-center gap-2.5 rounded-md focus-visible:ring-2'
           >
-            <span className='grid size-9 shrink-0 place-items-center motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:-rotate-6'>
+            <span className='bg-card/80 grid size-9 shrink-0 place-items-center rounded-lg border p-1 motion-safe:transition-transform motion-safe:duration-200 motion-safe:group-hover:scale-[1.03]'>
               {loading && <Skeleton className='size-full rounded-md' />}
               {!loading &&
                 (customLogo ?? (
@@ -228,7 +228,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                 ))}
             </span>
             <span
-              className='min-w-0 truncate text-xl font-bold tracking-[-0.035em]'
+              className='min-w-0 truncate text-lg font-bold tracking-[-0.03em]'
               title={displaySiteName}
             >
               {loading ? <Skeleton className='h-5 w-20' /> : displaySiteName}
@@ -251,8 +251,8 @@ export function PublicHeader(props: PublicHeaderProps) {
                     links={isHome ? primaryLinks : links}
                     onNavigate={handleNavLinkClick}
                     className={cn(
-                      'hover:bg-muted aria-[current=page]:text-foreground relative flex h-10 shrink-0 items-center rounded-lg px-2 text-sm font-medium whitespace-nowrap focus-visible:outline-2 aria-[current=page]:font-semibold',
-                      'aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-3 aria-[current=page]:after:bottom-0 aria-[current=page]:after:h-[3px] aria-[current=page]:after:rounded-full aria-[current=page]:after:bg-(--citrus)',
+                      'hover:bg-muted aria-[current=page]:text-foreground relative flex h-9 shrink-0 items-center rounded-md px-2.5 text-sm font-medium whitespace-nowrap focus-visible:outline-2 aria-[current=page]:font-semibold',
+                      'aria-[current=page]:after:absolute aria-[current=page]:after:inset-x-2.5 aria-[current=page]:after:bottom-0 aria-[current=page]:after:h-[2px] aria-[current=page]:after:rounded-full aria-[current=page]:after:bg-primary',
                       isHome && 'xl:px-3'
                     )}
                   />

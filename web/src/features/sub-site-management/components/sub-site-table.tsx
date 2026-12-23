@@ -21,7 +21,9 @@ import { getRouteApi } from '@tanstack/react-router'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { FilterTokenBar, type ActiveFilterToken } from '@/components/carbon'
 import { DataTablePage, useDataTable } from '@/components/data-table'
+import { Skeleton } from '@/components/ui/skeleton'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 
@@ -100,29 +102,148 @@ export function SubSiteTable() {
 
   const siteStatusOptions = useMemo(() => getSiteStatusOptions(t), [t])
 
+  const activeOnPage = sites.filter((site) => site.status === 1).length
+  const lowWalletOnPage = sites.filter(
+    (site) =>
+      site.wallet_balance <= 0 ||
+      (site.wallet_warn_threshold > 0 &&
+        site.wallet_balance <= site.wallet_warn_threshold)
+  ).length
+  const customMarkupOnPage = sites.filter(
+    (site) => (site.model_price_rate ?? 10000) > 10000
+  ).length
+
+  const activeFilterTokens = useMemo<ActiveFilterToken[]>(() => {
+    const tokens: ActiveFilterToken[] = []
+    if (globalFilter?.trim()) {
+      tokens.push({
+        id: 'keyword',
+        category: t('Search'),
+        value: globalFilter.trim(),
+        onRemove: () => onGlobalFilterChange?.(''),
+      })
+    }
+    const statusFilter = columnFilters.find((f) => f.id === 'status')
+    if (
+      statusFilter &&
+      Array.isArray(statusFilter.value) &&
+      statusFilter.value.length > 0
+    ) {
+      const val = String(statusFilter.value[0])
+      const match = siteStatusOptions.find((opt) => String(opt.value) === val)
+      tokens.push({
+        id: 'status',
+        category: t('Status'),
+        value: match ? match.label : val,
+        onRemove: () =>
+          onColumnFiltersChange(
+            columnFilters.filter((item) => item.id !== 'status')
+          ),
+      })
+    }
+    return tokens
+  }, [
+    columnFilters,
+    globalFilter,
+    onColumnFiltersChange,
+    onGlobalFilterChange,
+    siteStatusOptions,
+    t,
+  ])
+
   return (
-    <DataTablePage
-      table={table}
-      columns={columns}
-      isLoading={isLoading}
-      isFetching={isFetching}
-      emptyTitle={t('No Sub-sites Found')}
-      emptyDescription={t(
-        'No sub-sites available. Create your first sub-site to get started.'
+    <div className='flex h-full min-h-0 min-w-0 flex-col gap-3'>
+      <section
+        aria-label={t('Sub-site overview')}
+        className='carbon-plate shrink-0 p-3 sm:px-4'
+      >
+        <dl className='grid grid-cols-2 gap-2 sm:grid-cols-4'>
+          <div className='carbon-inset px-3 py-2'>
+            <dt className='text-muted-foreground text-xs'>
+              {t('Total sub-sites')}
+            </dt>
+            <dd className='text-tone-violet-strong carbon-mono mt-0.5 text-base font-semibold tabular-nums'>
+              {isLoading ? (
+                <Skeleton className='h-5 w-10' />
+              ) : (
+                (data?.total ?? 0).toLocaleString()
+              )}
+            </dd>
+          </div>
+          <div className='carbon-inset px-3 py-2'>
+            <dt className='text-muted-foreground text-xs'>
+              {t('Active on this page')}
+            </dt>
+            <dd className='text-tone-teal-strong carbon-mono mt-0.5 text-base font-semibold tabular-nums'>
+              {isLoading ? (
+                <Skeleton className='h-5 w-10' />
+              ) : (
+                activeOnPage.toLocaleString()
+              )}
+            </dd>
+          </div>
+          <div className='carbon-inset px-3 py-2'>
+            <dt className='text-muted-foreground text-xs'>
+              {t('Low / depleted wallets')}
+            </dt>
+            <dd className='text-tone-peach-strong carbon-mono mt-0.5 text-base font-semibold tabular-nums'>
+              {isLoading ? (
+                <Skeleton className='h-5 w-10' />
+              ) : (
+                lowWalletOnPage.toLocaleString()
+              )}
+            </dd>
+          </div>
+          <div className='carbon-inset px-3 py-2'>
+            <dt className='text-muted-foreground text-xs'>
+              {t('Custom model markup')}
+            </dt>
+            <dd className='text-tone-blue-strong carbon-mono mt-0.5 text-base font-semibold tabular-nums'>
+              {isLoading ? (
+                <Skeleton className='h-5 w-10' />
+              ) : (
+                customMarkupOnPage.toLocaleString()
+              )}
+            </dd>
+          </div>
+        </dl>
+      </section>
+
+      {activeFilterTokens.length > 0 && (
+        <FilterTokenBar
+          tokens={activeFilterTokens}
+          onClearAll={() => {
+            onGlobalFilterChange?.('')
+            onColumnFiltersChange([])
+          }}
+        />
       )}
-      skeletonKeyPrefix='sub-sites-skeleton'
-      applyHeaderSize
-      toolbarProps={{
-        searchPlaceholder: t('Filter by name or ID...'),
-        filters: [
-          {
-            columnId: 'status',
-            title: t('Status'),
-            options: siteStatusOptions,
-            singleSelect: true,
-          },
-        ],
-      }}
-    />
+
+      <div className='min-h-0 flex-1'>
+        <DataTablePage
+          table={table}
+          columns={columns}
+          isLoading={isLoading}
+          isFetching={isFetching}
+          emptyTitle={t('No Sub-sites Found')}
+          emptyDescription={t(
+            'No sub-sites available. Create your first sub-site to get started.'
+          )}
+          skeletonKeyPrefix='sub-sites-skeleton'
+          applyHeaderSize
+          toolbarProps={{
+            searchPlaceholder: t('Filter by name or ID...'),
+            filters: [
+              {
+                columnId: 'status',
+                title: t('Status'),
+                options: siteStatusOptions,
+                singleSelect: true,
+              },
+            ],
+          }}
+        />
+      </div>
+    </div>
   )
 }

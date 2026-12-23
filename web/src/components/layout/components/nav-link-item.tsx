@@ -41,7 +41,7 @@ export function NavLinkItem({ link, className, onNavigate }: NavLinkItemProps) {
     else onNavigate?.(event, link)
   }
   const linkClassName = cn(
-    'text-muted-foreground hover:text-foreground transition-colors',
+    'text-muted-foreground hover:text-foreground hover:bg-muted/70 relative rounded-md transition-[color,background-color,scale] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] motion-safe:active:scale-[0.97] motion-reduce:transition-none aria-[current=page]:text-foreground aria-[current=page]:font-semibold after:bg-primary after:pointer-events-none after:absolute after:inset-x-2.5 after:bottom-0.5 after:h-0.5 after:scale-x-0 after:rounded-full after:opacity-0 after:transition-[scale,opacity] after:duration-200 after:ease-[cubic-bezier(0.22,1,0.36,1)] aria-[current=page]:after:scale-x-100 aria-[current=page]:after:opacity-100',
     link.disabled && 'pointer-events-none opacity-50',
     className
   )

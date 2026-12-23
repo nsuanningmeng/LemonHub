@@ -20,6 +20,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import {
   ArrowLeft,
+  ArrowRight,
   CalendarClock,
   Code2,
   FileText,
@@ -27,12 +28,14 @@ import {
   Info,
   Layers,
   Maximize2,
+  PlugZap,
   Sparkles,
   Timer,
 } from 'lucide-react'
 import { useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { saveOnboardingIntent } from '@/components/carbon'
 import { CopyButton } from '@/components/copy-button'
 import { StaticDataTable } from '@/components/data-table'
 import { sideDrawerContentClassName } from '@/components/drawer-layout'
@@ -60,6 +63,7 @@ import {
 } from '@/features/performance-metrics/lib/success-rate'
 import { getLobeIcon } from '@/lib/lobe-icon'
 import { cn } from '@/lib/utils'
+import { useAuthStore } from '@/stores/auth-store'
 
 import { DEFAULT_TOKEN_UNIT } from '../constants'
 import { usePricingData } from '../hooks/use-pricing-data'
@@ -1178,6 +1182,7 @@ export interface ModelDetailsContentProps {
   usdExchangeRate: number
   tokenUnit: TokenUnit
   showRechargePrice?: boolean
+  onConnectModel?: (modelName: string, preferredGroup?: string) => void
 }
 
 export function ModelDetailsContent(props: ModelDetailsContentProps) {
@@ -1195,6 +1200,35 @@ export function ModelDetailsContent(props: ModelDetailsContentProps) {
   return (
     <div className='@container/details min-w-0 space-y-5'>
       <ModelHeader model={props.model} />
+
+      {props.onConnectModel && (
+        <div className='carbon-deck-surface flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3'>
+          <div className='flex min-w-0 items-center gap-2.5'>
+            <span className='flex size-7 shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-(--carbon-signal)'>
+              <PlugZap className='size-3.5' aria-hidden='true' />
+            </span>
+            <div className='min-w-0'>
+              <div className='text-xs font-semibold text-(--carbon-deck-foreground)'>
+                {t('Quick setup')}
+              </div>
+              <div className='text-[11px] text-(--carbon-deck-muted)'>
+                {t('Generate ready-to-copy client config with your API key')}
+              </div>
+            </div>
+          </div>
+          <Button
+            type='button'
+            size='sm'
+            onClick={() =>
+              props.onConnectModel?.(props.model.model_name, availableGroups[0])
+            }
+            className='h-8 gap-1.5 bg-(--carbon-signal) px-3 text-xs font-semibold text-(--carbon-signal-ink) hover:bg-white hover:text-(--carbon-signal-ink)'
+          >
+            <span>{t('Connect with this model')}</span>
+            <ArrowRight className='size-3.5' aria-hidden='true' />
+          </Button>
+        </div>
+      )}
 
       <Tabs defaultValue='overview' className='min-w-0 gap-6'>
         <TabsList
@@ -1330,6 +1364,7 @@ export function ModelDetails() {
   const { modelId } = useParams({ from: '/pricing/$modelId/' })
   const search = useSearch({ from: '/pricing/$modelId/' })
   const navigate = useNavigate()
+  const isAuthenticated = useAuthStore((state) => Boolean(state.auth.user))
 
   const {
     models,
@@ -1352,6 +1387,19 @@ export function ModelDetails() {
 
   const handleBack = () => {
     navigate({ to: '/pricing', search })
+  }
+
+  const handleConnectModel = (modelName: string, preferredGroup?: string) => {
+    saveOnboardingIntent({
+      client: 'claude-code',
+      model: modelName,
+      group: preferredGroup,
+    })
+    if (isAuthenticated) {
+      void navigate({ to: '/keys' })
+    } else {
+      void navigate({ to: '/sign-in', search: { redirect: '/keys' } })
+    }
   }
 
   if (isLoading) {
@@ -1419,6 +1467,7 @@ export function ModelDetails() {
           usdExchangeRate={usdExchangeRate ?? 1}
           tokenUnit={tokenUnit}
           showRechargePrice={search.rechargePrice ?? false}
+          onConnectModel={handleConnectModel}
           endpointMap={
             (endpointMap as Record<
               string,

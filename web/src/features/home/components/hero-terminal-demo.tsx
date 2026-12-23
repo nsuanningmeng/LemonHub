@@ -79,29 +79,29 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
   return (
     <section
       aria-label={t('API examples')}
-      className='min-w-0 overflow-hidden rounded-2xl bg-[#122d24] text-[#f6f8f4]'
+      className='carbon-deck-surface min-w-0 overflow-hidden rounded-2xl border shadow-sm'
     >
       <Tabs defaultValue='Chat' className='min-w-0 gap-0'>
         <TabsList
           aria-label={t('API examples')}
           variant='line'
-          className='w-full max-w-full justify-start gap-0 overflow-x-auto border-b border-white/15 px-2 py-0 group-data-horizontal/tabs:h-14 sm:px-4'
+          className='w-full max-w-full justify-start gap-0 overflow-x-auto border-b border-white/12 px-2 py-0 group-data-horizontal/tabs:h-12 sm:px-4'
         >
           {EXAMPLES.map((item) => (
             <TabsTrigger
               key={item.name}
               value={item.name}
-              className='h-full flex-none rounded-none px-2 text-[13px] text-white/75 after:inset-x-2 after:bg-(--citrus) group-data-[variant=line]/tabs-list:after:bottom-0 hover:text-white focus-visible:-outline-offset-4 data-active:text-(--citrus) sm:px-4 sm:text-sm dark:text-white/75 dark:hover:text-white dark:data-active:text-(--citrus)'
+              className='h-full flex-none rounded-none px-2.5 text-[13px] text-white/75 after:inset-x-2 after:bg-(--carbon-signal) group-data-[variant=line]/tabs-list:after:bottom-0 hover:text-white focus-visible:-outline-offset-4 data-active:text-(--carbon-signal) sm:px-4 sm:text-sm dark:text-white/75 dark:hover:text-white dark:data-active:text-(--carbon-signal)'
             >
               {item.name === 'Chat' ? t('Chat') : item.name}
             </TabsTrigger>
           ))}
         </TabsList>
-        <div className='flex flex-wrap items-center gap-2 px-4 pt-4 sm:px-7'>
-          <label className='flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-2 text-sm text-white/80'>
+        <div className='flex flex-wrap items-center gap-2 px-4 pt-4 sm:px-6'>
+          <label className='flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-2 text-xs text-(--carbon-deck-muted)'>
             {t('Model name')}
             <Input
-              className='min-w-0 flex-1 basis-28 border-white/30 bg-white/5 font-mono text-white placeholder:text-white/65 focus-visible:border-(--citrus) focus-visible:ring-(--citrus)/50 dark:bg-white/5'
+              className='min-w-0 flex-1 basis-28 border-white/20 bg-black/30 font-mono text-xs text-white placeholder:text-white/55 focus-visible:border-(--carbon-signal) focus-visible:ring-(--carbon-signal)/50 dark:bg-black/30'
               value={model}
               onChange={(event) => setModel(event.target.value)}
               placeholder='your-model'

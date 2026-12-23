@@ -20,9 +20,10 @@ import { VStack } from '@astryxdesign/core/VStack'
 import { useQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
 import { KeyRound } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { FilterTokenBar, type ActiveFilterToken } from '@/components/carbon'
 import {
   DISABLED_ROW_DESKTOP,
   DISABLED_ROW_MOBILE,
@@ -46,6 +47,7 @@ import { useApiKeysColumns } from './api-keys-columns'
 import { ApiKeysOverview } from './api-keys-overview'
 import { ApiKeysPrimaryButtons } from './api-keys-primary-buttons'
 import { useApiKeys } from './api-keys-provider'
+import { ClientIntegrationWorkbench } from './client-integration-workbench'
 import { DataTableBulkActions } from './data-table-bulk-actions'
 
 const route = getRouteApi('/_authenticated/keys/')
@@ -104,7 +106,6 @@ export function ApiKeysTable() {
     : undefined
   const shouldSearch = Boolean(globalFilter?.trim() || tokenFilter.trim())
 
-  // Fetch data with React Query
   // eslint-disable-next-line @tanstack/query/exhaustive-deps
   const { data, isLoading, isFetching, isError, error, refetch } = useQuery({
     queryKey: [
@@ -156,9 +157,6 @@ export function ApiKeysTable() {
     data: apiKeys,
     columns,
     enableRowSelection: true,
-    // Key selection by stable id (not row index) so a stale selection can't
-    // re-target a different key on another page under manualPagination —
-    // critical for the destructive bulk delete.
     getRowId: (row) => String(row.id),
     columnFilters,
     columnVisibilityStorageKey: API_KEYS_COLUMN_VISIBILITY_STORAGE_KEY,
@@ -176,14 +174,80 @@ export function ApiKeysTable() {
 
   const isFiltered = shouldSearch || status !== undefined
 
+  const activeFilterTokens = useMemo<ActiveFilterToken[]>(() => {
+    const tokens: ActiveFilterToken[] = []
+    if (globalFilter?.trim()) {
+      tokens.push({
+        id: 'name',
+        category: t('Name'),
+        value: globalFilter.trim(),
+        onRemove: () => onGlobalFilterChange?.(''),
+      })
+    }
+    if (tokenFilter.trim()) {
+      tokens.push({
+        id: 'token',
+        category: t('API key'),
+        value: tokenFilter.trim(),
+        onRemove: () => {
+          setTokenFilterInput('')
+          onColumnFiltersChange(
+            columnFilters.filter((item) => item.id !== '_tokenSearch')
+          )
+        },
+      })
+    }
+    if (status !== undefined) {
+      const statusOption = API_KEY_STATUS_OPTIONS.find(
+        (opt) => Number(opt.value) === status
+      )
+      tokens.push({
+        id: 'status',
+        category: t('Status'),
+        value: statusOption ? t(statusOption.label) : String(status),
+        onRemove: () =>
+          onColumnFiltersChange(
+            columnFilters.filter((item) => item.id !== 'status')
+          ),
+      })
+    }
+    return tokens
+  }, [
+    columnFilters,
+    globalFilter,
+    onColumnFiltersChange,
+    onGlobalFilterChange,
+    setTokenFilterInput,
+    status,
+    t,
+    tokenFilter,
+  ])
+
+  const handleClearAllFilters = () => {
+    onGlobalFilterChange?.('')
+    setTokenFilterInput('')
+    onColumnFiltersChange([])
+  }
+
   return (
     <VStack gap={4} className='min-w-0'>
       {!isError && (
-        <ApiKeysOverview
-          keys={apiKeys}
-          total={data?.total ?? 0}
-          isLoading={isLoading}
-          filtered={isFiltered}
+        <>
+          <ApiKeysOverview
+            keys={apiKeys}
+            total={data?.total ?? 0}
+            isLoading={isLoading}
+            filtered={isFiltered}
+          />
+          <ClientIntegrationWorkbench keys={apiKeys} isLoading={isLoading} />
+        </>
+      )}
+      {activeFilterTokens.length > 0 && (
+        <FilterTokenBar
+          tokens={activeFilterTokens}
+          onClearAll={handleClearAllFilters}
+          clearAllLabel={t('Reset filters')}
+          ariaLabel={t('Active key filters')}
         />
       )}
       <DataTablePage
@@ -214,7 +278,7 @@ export function ApiKeysTable() {
         defaultViewMode='card'
         enableCardView
         viewModeStorageKey='api-keys:view-mode'
-        cardGridClassName='grid grid-cols-[repeat(auto-fill,minmax(min(100%,19rem),1fr))] items-start gap-3 sm:gap-4 [&>[data-slot=data-table-card]]:min-w-0 [&>[data-slot=data-table-card]]:p-4'
+        cardGridClassName='grid grid-cols-[repeat(auto-fill,minmax(min(100%,19.5rem),1fr))] items-start gap-3 sm:gap-4 [&>[data-slot=data-table-card]]:carbon-plate [&>[data-slot=data-table-card]]:min-w-0 [&>[data-slot=data-table-card]]:p-4'
         renderCard={(row) => <ApiKeyCard row={row} />}
         getColumnClassName={(id) =>
           id === 'select' ? 'max-[641px]:hidden' : undefined

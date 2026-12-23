@@ -198,18 +198,28 @@ export function EmailBindDialog({
         </div>
 
         {open && isCaptchaEnabled && (
-          <CaptchaWidget
-            key={captchaWidgetKey}
-            onVerify={setCaptchaToken}
-            onExpire={() => setCaptchaToken('')}
-          />
+          <div
+            className={
+              captchaProvider === 'geetest'
+                ? 'w-full min-w-0'
+                : 'w-full min-w-0 overflow-x-auto'
+            }
+          >
+            <CaptchaWidget
+              key={captchaWidgetKey}
+              geetestProduct='popup'
+              onVerify={setCaptchaToken}
+              onExpire={() => setCaptchaToken('')}
+            />
+          </div>
         )}
 
         <div className='space-y-2'>
           <Label htmlFor='code'>{t('Verification Code')}</Label>
-          <div className='flex gap-2'>
+          <div className='flex flex-wrap gap-2'>
             <Input
               id='code'
+              className='min-w-0 flex-[1_1_9rem]'
               value={code}
               onChange={(e) => setCode(e.target.value)}
               placeholder={t('Enter code')}
@@ -219,6 +229,7 @@ export function EmailBindDialog({
             <Button
               type='button'
               variant='outline'
+              className='max-w-full shrink-0'
               onClick={handleSendCode}
               disabled={
                 loading || sendingCode || isActive || !email || !captchaReady

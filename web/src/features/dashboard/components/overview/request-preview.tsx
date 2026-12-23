@@ -94,8 +94,6 @@ export function RequestPreview(props: {
     setIsCopying(true)
     try {
       const result = await fetchTokenKey(props.example.keyId)
-      // The preview is keyed to its owner, key, endpoint and model. A late
-      // response belongs to the closed preview, not to the next session.
       if (!active.current) return
       const key = result.success && result.data?.key ? result.data.key : ''
       if (!key) {
@@ -124,17 +122,18 @@ export function RequestPreview(props: {
   return (
     <section
       aria-label={t('First API request')}
-      className='bg-muted/60 min-w-0 rounded-lg p-4 sm:p-5'
+      className='carbon-deck-surface min-w-0 overflow-hidden rounded-xl border'
     >
-      <div className='flex flex-wrap items-center justify-between gap-3'>
-        <div className='flex min-w-0 items-center gap-2'>
-          <TerminalSquare
-            className='text-primary size-5 shrink-0'
-            aria-hidden
-          />
+      <div className='flex flex-wrap items-center justify-between gap-3 border-b border-white/10 px-4 py-3 sm:px-5'>
+        <div className='flex min-w-0 items-center gap-2.5'>
+          <span className='flex size-7 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/5 text-(--carbon-signal)'>
+            <TerminalSquare className='size-4' aria-hidden />
+          </span>
           <div className='min-w-0 [overflow-wrap:anywhere]'>
-            <h4 className='text-sm font-semibold'>{t('First API request')}</h4>
-            <div className='text-muted-foreground text-xs'>
+            <h4 className='text-sm font-semibold text-(--carbon-deck-foreground)'>
+              {t('First API request')}
+            </h4>
+            <div className='font-mono text-[11px] text-(--carbon-deck-muted)'>
               {props.example.keyId
                 ? props.example.keyName
                 : t('Create an API key to unlock the real request')}
@@ -145,7 +144,7 @@ export function RequestPreview(props: {
           <Button
             variant='outline'
             size='sm'
-            className='h-auto min-h-9 max-w-full gap-1.5 px-3 text-xs whitespace-normal'
+            className='h-auto min-h-8 max-w-full gap-1.5 border-white/15 bg-white/10 px-3 text-xs whitespace-normal text-(--carbon-deck-foreground) hover:bg-white/20 hover:text-white'
             disabled={isCopying}
             onClick={() => {
               if (needsConfirmation) setConfirming(true)
@@ -157,7 +156,12 @@ export function RequestPreview(props: {
           </Button>
         )}
         {!props.example.keyId && (
-          <Button size='sm' variant='outline' render={<Link to='/keys' />}>
+          <Button
+            size='sm'
+            variant='outline'
+            className='border-white/15 bg-white/10 text-(--carbon-deck-foreground) hover:bg-white/20 hover:text-white'
+            render={<Link to='/keys' />}
+          >
             {t('Create API Key')}
           </Button>
         )}
@@ -182,29 +186,31 @@ export function RequestPreview(props: {
           }}
         />
       )}
-      <pre
-        tabIndex={0}
-        aria-label={t('First API request')}
-        className='bg-card focus-visible:ring-ring my-3 max-w-full overflow-x-auto rounded-md border p-3 font-mono text-xs leading-6 outline-none focus-visible:ring-2'
-      >
-        <code>{previewCurl}</code>
-      </pre>
-      <dl className='grid gap-2 border-t pt-3 text-xs'>
-        {props.signals.map((signal) => (
-          <div
-            key={signal.label}
-            className='flex flex-wrap items-center justify-between gap-x-3 gap-y-1'
-          >
-            <dt className='text-muted-foreground flex items-center gap-2'>
-              <signal.icon className='size-3.5' aria-hidden />
-              {signal.label}
-            </dt>
-            <dd className='font-medium [overflow-wrap:anywhere]'>
-              {signal.value}
-            </dd>
-          </div>
-        ))}
-      </dl>
+      <div className='p-3.5 sm:p-4'>
+        <pre
+          tabIndex={0}
+          aria-label={t('First API request')}
+          className='focus-visible:ring-ring max-w-full overflow-x-auto rounded-lg border border-white/10 bg-black/30 p-3 font-mono text-xs leading-6 text-(--carbon-deck-foreground) outline-none focus-visible:ring-2'
+        >
+          <code>{previewCurl}</code>
+        </pre>
+        <dl className='mt-3 grid grid-cols-1 gap-2 border-t border-white/10 pt-3 text-xs sm:grid-cols-3'>
+          {props.signals.map((signal) => (
+            <div
+              key={signal.label}
+              className='rounded-md border border-white/8 bg-white/[0.03] px-2.5 py-2'
+            >
+              <dt className='flex items-center gap-1.5 text-[11px] text-(--carbon-deck-muted)'>
+                <signal.icon className='size-3' aria-hidden />
+                {signal.label}
+              </dt>
+              <dd className='mt-0.5 font-mono text-xs font-medium [overflow-wrap:anywhere] text-(--carbon-deck-foreground)'>
+                {signal.value}
+              </dd>
+            </div>
+          ))}
+        </dl>
+      </div>
     </section>
   )
 }

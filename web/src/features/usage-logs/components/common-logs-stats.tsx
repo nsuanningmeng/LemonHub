@@ -67,24 +67,38 @@ export function CommonLogsStats() {
     {
       label: t('Usage'),
       value: sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••',
+      tone: 'text-tone-violet-strong',
     },
-    { label: t('RPM'), value: stats?.rpm || 0 },
-    { label: t('TPM'), value: stats?.tpm || 0 },
+    {
+      label: t('RPM'),
+      value: stats?.rpm || 0,
+      tone: 'text-tone-teal-strong',
+    },
+    {
+      label: t('TPM'),
+      value: stats?.tpm || 0,
+      tone: 'text-tone-blue-strong',
+    },
   ]
 
   return (
     <dl
-      className='flex min-w-0 flex-wrap items-center gap-x-5 gap-y-2 sm:gap-x-8'
+      className='flex min-w-0 flex-wrap items-center gap-2 sm:gap-2.5'
       aria-busy={isLoading}
     >
       {metrics.map((metric) => (
-        <div key={metric.label} className='min-w-0 flex-1 sm:flex-auto'>
-          <dt className='text-muted-foreground text-xs font-medium'>
+        <div
+          key={metric.label}
+          className='carbon-inset flex min-w-22 flex-1 items-baseline justify-between gap-2.5 px-2.5 py-1.5 sm:flex-initial'
+        >
+          <dt className='text-muted-foreground font-mono text-[11px] font-medium uppercase'>
             {metric.label}
           </dt>
-          <dd className='mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums sm:text-lg'>
+          <dd
+            className={`carbon-mono text-sm font-semibold tracking-tight wrap-anywhere tabular-nums sm:text-base ${metric.tone}`}
+          >
             {isLoading ? (
-              <Skeleton className='h-6 w-16 max-w-full' />
+              <Skeleton className='h-5 w-14 max-w-full' />
             ) : (
               metric.value
             )}

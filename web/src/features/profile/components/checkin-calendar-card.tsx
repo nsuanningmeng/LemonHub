@@ -262,9 +262,10 @@ export function CheckinCalendarCard({
         <div className='text-muted-foreground text-sm'>
           {t('Please complete the security check to continue.')}
         </div>
-        <div className='flex justify-center py-4'>
+        <div className='w-full min-w-0 py-4'>
           <CaptchaWidget
             key={captchaWidgetKey}
+            geetestProduct='popup'
             onVerify={(token) => {
               doCheckin(token)
             }}

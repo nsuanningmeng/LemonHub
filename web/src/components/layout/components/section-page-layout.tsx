@@ -60,6 +60,7 @@ SectionPageLayoutBreadcrumb.displayName = 'SectionPageLayout.Breadcrumb'
 export type SectionPageLayoutProps = {
   children: ReactNode
   fixedContent?: boolean
+  eyebrow?: ReactNode
 }
 
 export function SectionPageLayout(props: SectionPageLayoutProps) {
@@ -92,23 +93,29 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
   return (
     <PageFooterProvider container={footerContainer}>
       <Main className={!fixedLayout ? 'overflow-y-auto' : undefined}>
-        <div className='shrink-0 px-3 pt-4 pb-3 @xl/content:px-5 @3xl/content:px-7 @3xl/content:pt-6 @3xl/content:pb-4 [@media(max-height:30rem)]:py-1.5!'>
+        <div
+          data-slot='carbon-workspace-header'
+          className='bg-card/55 border-border/80 shrink-0 border-b px-3 py-3 @xl/content:px-5 @3xl/content:px-7 @3xl/content:py-3.5 [@media(max-height:30rem)]:py-1.5!'
+        >
           {breadcrumb != null && (
-            <div className='mb-2 sm:mb-3'>{breadcrumb}</div>
+            <div className='mb-1.5 sm:mb-2'>{breadcrumb}</div>
+          )}
+          {props.eyebrow != null && (
+            <div className='carbon-kicker mb-1'>{props.eyebrow}</div>
           )}
           <div className='flex flex-wrap items-center justify-between gap-x-3 gap-y-2 sm:gap-x-4'>
             <div className='min-w-0 flex-1 basis-32'>
-              <h1 className='text-xl font-bold tracking-tight wrap-anywhere @xl/content:text-2xl'>
+              <h1 className='text-lg font-bold tracking-tight wrap-anywhere @xl/content:text-xl'>
                 {title}
               </h1>
               {description && (
-                <p className='text-muted-foreground mt-1 max-w-prose text-sm leading-relaxed'>
+                <p className='text-muted-foreground mt-0.5 max-w-2xl text-xs leading-relaxed sm:text-sm'>
                   {description}
                 </p>
               )}
             </div>
             {actions != null && (
-              <div className='flex max-w-full min-w-0 flex-wrap items-center gap-2 @xl/content:justify-end @3xl/content:gap-x-3'>
+              <div className='flex max-w-full min-w-0 flex-wrap items-center gap-2 @xl/content:justify-end @3xl/content:gap-x-2.5'>
                 {actions}
               </div>
             )}
@@ -117,7 +124,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
 
         <div
           className={cn(
-            'min-w-0 px-3 pt-1 pb-4 @xl/content:px-5 @3xl/content:px-7 @3xl/content:pb-6 [@media(max-height:30rem)]:pb-1!',
+            'min-w-0 px-3 pt-3 pb-4 @xl/content:px-5 @3xl/content:px-7 @3xl/content:pt-4 @3xl/content:pb-6 [@media(max-height:30rem)]:pb-1!',
             fixedLayout ? 'min-h-0 flex-1' : 'shrink-0',
             fixedLayout &&
               (props.fixedContent ? 'overflow-hidden' : 'overflow-auto')
@@ -128,7 +135,7 @@ export function SectionPageLayout(props: SectionPageLayoutProps) {
 
         <div
           ref={setFooterContainer}
-          className='bg-card shrink-0 border-t px-3 py-2.5 empty:hidden @xl/content:px-5 @3xl/content:px-7 @3xl/content:py-3 [@media(max-height:30rem)]:py-1!'
+          className='bg-card/90 border-border/85 shrink-0 border-t px-3 py-2 empty:hidden @xl/content:px-5 @3xl/content:px-7 @3xl/content:py-2.5 [@media(max-height:30rem)]:py-1!'
         />
       </Main>
     </PageFooterProvider>

@@ -131,7 +131,26 @@ export function Tickets() {
           </Button>
         </SectionPageLayout.Actions>
         <SectionPageLayout.Content>
-          <div className='bg-card mx-auto flex w-full max-w-5xl flex-col divide-y overflow-hidden rounded-xl border'>
+          <div className='carbon-plate mx-auto flex w-full max-w-5xl flex-col divide-y overflow-hidden'>
+            {enabled && listQuery.isSuccess && (
+              <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs'>
+                <span className='carbon-kicker'>
+                  {t('Support Tickets')} ({total})
+                </span>
+                {status !== ALL_STATUS && tickets.length > 0 && (
+                  <button
+                    type='button'
+                    onClick={() => {
+                      setStatus(ALL_STATUS)
+                      setPage(1)
+                    }}
+                    className='text-primary font-medium hover:underline'
+                  >
+                    {t('Clear filters')}
+                  </button>
+                )}
+              </div>
+            )}
             {!enabled && (
               <EmptyState
                 title={t('Support tickets are currently disabled.')}
@@ -172,11 +191,14 @@ export function Tickets() {
                   key={ticket.id}
                   type='button'
                   onClick={() => setDetailId(ticket.id)}
-                  className='hover:bg-muted/60 focus-visible:ring-ring flex w-full items-center gap-3 px-4 py-3 text-start transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
+                  className='hover:bg-muted/50 focus-visible:ring-ring flex w-full items-center gap-3 px-4 py-3.5 text-start transition-colors focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
                 >
                   <div className='min-w-0 flex-1'>
-                    <div className='flex min-w-0 flex-col items-start gap-1 sm:flex-row sm:items-center sm:gap-3'>
-                      <span className='max-w-full truncate font-medium'>
+                    <div className='flex min-w-0 flex-col items-start gap-1.5 sm:flex-row sm:items-center sm:gap-2.5'>
+                      <span className='carbon-mono text-muted-foreground shrink-0 rounded border px-1.5 py-0.5 text-[11px]'>
+                        #{ticket.id}
+                      </span>
+                      <span className='max-w-full truncate font-semibold'>
                         {ticket.title}
                       </span>
                       <div className='flex shrink-0 items-center gap-2'>
@@ -184,12 +206,14 @@ export function Tickets() {
                         <TicketStatusBadge status={ticket.status} />
                       </div>
                     </div>
-                    <div className='text-muted-foreground mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs'>
-                      <span>{typeNameOf(ticket.type)}</span>
-                      <span>
+                    <div className='text-muted-foreground mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs'>
+                      <span className='font-medium text-(--foreground)/80'>
+                        {typeNameOf(ticket.type)}
+                      </span>
+                      <span className='carbon-mono'>
                         {t('Messages')}: {ticket.message_num ?? 0}
                       </span>
-                      <span>
+                      <span className='carbon-mono'>
                         {t('Last activity')}:{' '}
                         {formatTimestamp(
                           ticket.last_reply_at || ticket.updated_at

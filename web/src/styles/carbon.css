@@ -1,0 +1,225 @@
+/*
+Copyright (C) 2023-2026 QuantumNous
+
+This program is free software: you can redistribute it and/or modify
+it under the terms of the GNU Affero General Public License as
+published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version.
+
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+GNU Affero General Public License for more details.
+
+You should have received a copy of the GNU Affero General Public License
+along with this program. If not, see <https://www.gnu.org/licenses/>.
+
+For commercial licensing, please contact support@quantumnous.com
+*/
+/*
+ * LemonHub Carbon — Gateway Instrument Design System
+ *
+ * Color tokens sourced verbatim from IBM Carbon Design System v11
+ * (@carbon/colors & @carbon/themes UI Shell Gray 100 / Gray 10, Apache-2.0):
+ * https://www.carbondesignsystem.com/building-blocks/foundations/color/tokens
+ */
+
+:root {
+  --font-mono:
+    'IBM Plex Mono', 'JetBrains Mono', 'SFMono-Regular', 'Cascadia Code',
+    ui-monospace, Menlo, Monaco, Consolas, 'Liberation Mono', 'Courier New',
+    monospace;
+
+  /* Official IBM Carbon UI Shell Header & Dark Deck (Gray 100 / Gray 90) */
+  --carbon-deck: #161616; /* Carbon Gray 100 */
+  --carbon-deck-elevated: #262626; /* Carbon Gray 90 */
+  --carbon-deck-foreground: #f4f4f4; /* Carbon Gray 10 */
+  --carbon-deck-muted: #c6c6c6; /* Carbon Gray 30 */
+  --carbon-deck-border: #393939; /* Carbon Gray 80 */
+  --carbon-signal: #78a9ff; /* Carbon Blue 40 ($link-inverse) */
+  --carbon-signal-ink: #161616; /* Carbon Gray 100 */
+
+  /* Architectural workspace surfaces (Carbon Gray 10 Light Layering) */
+  --carbon-subrail: #ffffff; /* Carbon White ($layer-01) */
+  --carbon-plate: var(--card);
+  --carbon-inset: #f4f4f4; /* Carbon Gray 10 ($field-01 / recessed layer) */
+  --carbon-hairline: var(--border);
+}
+
+.dark {
+  --carbon-deck: #161616; /* Carbon Gray 100 */
+  --carbon-deck-elevated: #262626; /* Carbon Gray 90 */
+  --carbon-deck-foreground: #f4f4f4; /* Carbon Gray 10 */
+  --carbon-deck-muted: #c6c6c6; /* Carbon Gray 30 */
+  --carbon-deck-border: #393939; /* Carbon Gray 80 */
+  --carbon-signal: #78a9ff; /* Carbon Blue 40 ($link-inverse) */
+  --carbon-signal-ink: #161616; /* Carbon Gray 100 */
+
+  /* Architectural workspace surfaces (Carbon Gray 100 Dark Layering) */
+  --carbon-subrail: #262626; /* Carbon Gray 90 ($layer-01) */
+  --carbon-plate: var(--card);
+  --carbon-inset: #161616; /* Carbon Gray 100 ($field-02 recessed layer) */
+  --carbon-hairline: var(--border);
+}
+
+/* Harmonize deck signal accent when a user selects a custom color preset */
+body[data-theme-preset]:not([data-theme-preset='default']) {
+  --carbon-signal: color-mix(in oklab, var(--primary) 72%, #ffffff);
+  --carbon-signal-ink: #161616;
+  --carbon-subrail: color-mix(in oklab, var(--card) 88%, var(--background));
+  --carbon-inset: color-mix(in oklab, var(--muted) 65%, var(--background));
+}
+
+@layer components {
+  .carbon-deck-surface {
+    background-color: var(--carbon-deck);
+    color: var(--carbon-deck-foreground);
+    border-color: var(--carbon-deck-border);
+  }
+
+  .carbon-subrail-surface {
+    background-color: var(--carbon-subrail);
+    border-color: var(--border);
+  }
+
+  .carbon-plate {
+    background-color: var(--carbon-plate);
+    color: var(--card-foreground);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+    box-shadow:
+      0 1px 0 0 color-mix(in oklab, #ffffff 60%, transparent) inset,
+      0 1px 2px 0 color-mix(in oklab, #000000 4%, transparent);
+    @media (prefers-reduced-motion: no-preference) {
+      transition:
+        border-color 200ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        translate 200ms cubic-bezier(0.22, 1, 0.36, 1);
+    }
+  }
+
+  .dark .carbon-plate {
+    box-shadow:
+      0 1px 0 0 color-mix(in oklab, #ffffff 4%, transparent) inset,
+      0 2px 6px 0 color-mix(in oklab, #000000 28%, transparent);
+  }
+
+  .carbon-plate-interactive:hover {
+    border-color: color-mix(in oklab, var(--primary) 42%, var(--border));
+    box-shadow:
+      0 1px 0 0 color-mix(in oklab, #ffffff 60%, transparent) inset,
+      0 6px 16px -6px color-mix(in oklab, var(--primary) 14%, transparent);
+    @media (prefers-reduced-motion: no-preference) {
+      translate: 0 -1px;
+    }
+  }
+
+  .dark .carbon-plate-interactive:hover {
+    border-color: color-mix(in oklab, var(--primary) 48%, var(--border));
+    box-shadow:
+      0 1px 0 0 color-mix(in oklab, #ffffff 6%, transparent) inset,
+      0 8px 20px -6px color-mix(in oklab, #000000 45%, transparent);
+  }
+
+  .carbon-inset {
+    background-color: var(--carbon-inset);
+    border: 1px solid color-mix(in oklab, var(--border) 88%, transparent);
+    border-radius: var(--radius-md);
+  }
+
+  .carbon-kicker {
+    font-family: var(--font-mono);
+    font-size: 0.6875rem;
+    font-weight: 600;
+    letter-spacing: 0.07em;
+    text-transform: uppercase;
+    color: var(--muted-foreground);
+  }
+
+  .carbon-mono {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .carbon-chip {
+    display: inline-flex;
+    align-items: safe center;
+    gap: 0.375rem;
+    min-block-size: 1.75rem;
+    padding-inline: 0.625rem 0.375rem;
+    border-radius: 9999px;
+    border: 1px solid color-mix(in oklab, var(--primary) 32%, var(--border));
+    background-color: color-mix(in oklab, var(--primary) 9%, var(--card));
+    color: var(--foreground);
+    font-size: 0.75rem;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .carbon-meter-track {
+    position: relative;
+    display: flex;
+    overflow: clip;
+    block-size: 0.5rem;
+    inline-size: 100%;
+    border-radius: 9999px;
+    background-color: color-mix(
+      in oklab,
+      var(--foreground) 10%,
+      var(--background)
+    );
+  }
+
+  .carbon-meter-segment {
+    block-size: 100%;
+    transform-origin: left center;
+    @media (prefers-reduced-motion: no-preference) {
+      transition:
+        width 320ms cubic-bezier(0.22, 1, 0.36, 1),
+        scale 320ms cubic-bezier(0.22, 1, 0.36, 1);
+      @starting-style {
+        scale: 0 1;
+      }
+    }
+  }
+}
+
+@media (forced-colors: active) {
+  .carbon-plate,
+  .carbon-inset,
+  .carbon-chip {
+    border: 1px solid CanvasText;
+  }
+
+  .carbon-meter-track {
+    border: 1px solid CanvasText;
+  }
+
+  .carbon-meter-segment {
+    background-color: Highlight !important;
+  }
+}
+
+@media (min-width: 1280px) {
+  [data-theme-content-layout='centered']
+    main#content
+    > [data-slot='workspace-page'] {
+    max-width: var(--max-content-width, 1280px);
+    margin-inline: auto;
+    width: 100%;
+  }
+}
+
+altcha-widget {
+  display: block;
+  width: 100%;
+  max-width: 100%;
+  --altcha-max-width: 100%;
+  --altcha-border-width: 1px;
+  --altcha-border-radius: var(--radius-md);
+  --altcha-color-base: var(--card);
+  --altcha-color-border: var(--border);
+  --altcha-color-text: var(--foreground);
+  --altcha-color-border-focus: var(--ring);
+  --altcha-color-error-text: var(--destructive);
+}

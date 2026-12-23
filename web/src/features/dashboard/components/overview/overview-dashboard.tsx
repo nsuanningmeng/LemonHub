@@ -36,6 +36,10 @@ import {
 import { useLayoutEffect, useId, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  CopyFeedbackButton,
+  resolveTrustedGatewayOrigin,
+} from '@/components/carbon'
 import { SectionPageLayout } from '@/components/layout'
 import {
   CardStaggerContainer,
@@ -61,6 +65,7 @@ import {
 import { AnnouncementsPanel } from './announcements-panel'
 import { ApiInfoPanel } from './api-info-panel'
 import { FAQPanel } from './faq-panel'
+import { OverviewDataTables } from './overview-data-tables'
 import { PerformanceHealthPanel } from './performance-health-panel'
 import {
   RequestPreview,
@@ -82,6 +87,7 @@ type DashboardActionPath =
   | '/pricing'
 
 interface StartStep {
+  indexLabel: string
   title: string
   description: string
   to: DashboardActionPath
@@ -120,8 +126,6 @@ function normalizeEndpoint(sourceUrl?: string): string {
 
   try {
     const url = new URL(sourceUrl)
-    // Use a canonical HTTP URL only. Configuration must never become a curl
-    // option, embed credentials or send a key to an insecure remote host.
     if (
       (url.protocol !== 'https:' &&
         (url.protocol !== 'http:' || url.origin !== origin)) ||
@@ -157,28 +161,40 @@ function StartStepItem(props: { step: StartStep }) {
     <li>
       <Link
         to={props.step.to}
-        className='group hover:bg-muted focus-visible:ring-ring flex items-center gap-3 rounded-md px-2 py-2.5 outline-none focus-visible:ring-2'
+        className={cn(
+          'group focus-visible:ring-ring flex items-start gap-3 rounded-lg border p-3 outline-none focus-visible:ring-2 motion-safe:transition-colors',
+          props.step.completed
+            ? 'border-success/25 bg-success/[0.04] hover:bg-success/[0.08]'
+            : 'bg-card hover:bg-muted/60 hover:border-primary/30'
+        )}
       >
-        <Icon
+        <span
           className={cn(
-            'size-4 shrink-0',
-            props.step.completed ? 'text-success' : 'text-muted-foreground'
+            'mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border font-mono text-xs font-semibold',
+            props.step.completed
+              ? 'border-success/40 bg-success/15 text-success'
+              : 'bg-muted text-muted-foreground'
           )}
-          aria-hidden='true'
-        />
+        >
+          {props.step.completed ? (
+            <Icon className='size-3.5' aria-hidden='true' />
+          ) : (
+            <span aria-hidden='true'>{props.step.indexLabel}</span>
+          )}
+        </span>
         <span className='min-w-0 flex-1'>
-          <span className='block text-sm font-medium'>
+          <span className='block text-sm font-semibold'>
             {props.step.title}
             {props.step.completed && (
               <span className='sr-only'> ({t('Completed')})</span>
             )}
           </span>
-          <span className='text-muted-foreground block text-xs leading-relaxed'>
+          <span className='text-muted-foreground mt-0.5 block text-xs leading-relaxed'>
             {props.step.description}
           </span>
         </span>
         <ArrowRight
-          className='text-muted-foreground size-3.5 shrink-0'
+          className='text-muted-foreground mt-1 size-3.5 shrink-0 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5'
           aria-hidden='true'
         />
       </Link>
@@ -196,10 +212,10 @@ function QuickActionItem(props: { action: QuickAction }) {
       className={buttonVariants({
         variant: 'ghost',
         className:
-          'h-auto min-w-0 items-start justify-start gap-2.5 px-2 py-2.5 text-left whitespace-normal',
+          'carbon-inset hover:border-primary/30 hover:bg-accent/60 h-auto min-w-0 items-start justify-start gap-2.5 px-3 py-2.5 text-left whitespace-normal',
       })}
     >
-      <span className='text-muted-foreground mt-0.5 shrink-0'>
+      <span className='text-primary mt-0.5 shrink-0'>
         <Icon className='size-4' aria-hidden='true' />
       </span>
       <span className='flex min-w-0 flex-1 flex-col gap-0.5'>
@@ -219,14 +235,15 @@ function CompactQuickAction(props: { action: QuickAction }) {
 
   return (
     <Link
+      aria-label={props.action.title}
       to={props.action.to}
       title={props.action.description}
-      className='group bg-card hover:bg-accent hover:border-primary/30 focus-visible:ring-ring flex min-w-0 items-center gap-2 rounded-lg border px-3 py-3.5 text-sm font-medium wrap-anywhere outline-none focus-visible:ring-2 motion-safe:transition-colors'
+      className='group bg-background hover:bg-accent hover:border-primary/35 focus-visible:ring-ring inline-flex min-h-9 min-w-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium wrap-anywhere outline-none focus-visible:ring-2 motion-safe:transition-colors'
     >
-      <Icon className='text-primary size-4 shrink-0' aria-hidden />
+      <Icon className='text-primary size-3.5 shrink-0' aria-hidden />
       <span>{props.action.title}</span>
       <ArrowRight
-        className='text-muted-foreground ms-auto size-4 shrink-0 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5'
+        className='text-muted-foreground ms-0.5 size-3.5 shrink-0 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5'
         aria-hidden
       />
     </Link>
@@ -308,9 +325,21 @@ export function OverviewDashboard() {
     [apiKeysQuery.data]
   )
 
+  const trustedOrigin = useMemo(
+    () =>
+      resolveTrustedGatewayOrigin(
+        typeof status?.server_address === 'string'
+          ? status.server_address
+          : undefined
+      ),
+    [status?.server_address]
+  )
+  const gatewayBaseUrl = `${trustedOrigin}/v1`
+
   const allStartSteps = useMemo<StartStep[]>(
     () => [
       {
+        indexLabel: '1',
         title: t('Create API Key'),
         description: t('Create a key for your app or service'),
         to: '/keys',
@@ -318,6 +347,7 @@ export function OverviewDashboard() {
         completed: Boolean(preferredKey),
       },
       {
+        indexLabel: '2',
         title: t('Add credits'),
         description: t('Keep enough balance before production traffic'),
         to: '/wallet',
@@ -325,6 +355,7 @@ export function OverviewDashboard() {
         completed: remainQuota > 0 || usedQuota > 0,
       },
       {
+        indexLabel: '3',
         title: t('Send a request'),
         description: t('Verify routing with Playground or your client'),
         to: '/playground',
@@ -471,9 +502,9 @@ export function OverviewDashboard() {
         {hasSetupSteps && setupStatusReady && setupComplete && (
           <Button
             ref={setupGuideToggleRef}
-            variant='ghost'
+            variant='outline'
             size='sm'
-            className='text-muted-foreground hover:text-foreground h-auto min-h-7 max-w-[60vw] whitespace-normal'
+            className='h-auto min-h-8 max-w-[60vw] whitespace-normal'
             aria-expanded={setupGuideExpanded}
             aria-controls={setupGuideId}
             onClick={handleSetupGuideToggle}
@@ -484,7 +515,7 @@ export function OverviewDashboard() {
         {showPlayground && (
           <Link
             to='/playground'
-            className={buttonVariants({ size: 'sm', variant: 'outline' })}
+            className={buttonVariants({ size: 'sm', variant: 'default' })}
           >
             {t('Open playground')}
           </Link>
@@ -492,97 +523,51 @@ export function OverviewDashboard() {
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
         <div className='@container/overview flex min-w-0 flex-col gap-4'>
-          <SummaryCards />
-          <div id={setupGuideId} hidden={!setupGuideExpanded}>
-            {setupGuideExpanded && (
-              <FadeIn className='bg-card rounded-xl border'>
-                <div className='flex flex-wrap items-start justify-between gap-3 border-b p-4 sm:px-5'>
-                  <h3 className='text-base font-semibold tracking-tight'>
-                    {t('Build on your API gateway in minutes')}
-                  </h3>
-                  <div className='flex flex-wrap gap-2'>
-                    <Button
-                      variant='ghost'
-                      size='sm'
-                      ref={incompleteToggleRef}
-                      aria-expanded={setupGuideExpanded}
-                      aria-controls={setupGuideId}
-                      onClick={handleSetupGuideToggle}
-                    >
-                      <ChevronUp data-icon='inline-start' />
-                      {t('Hide setup guide')}
-                    </Button>
-                    {showKeys && (
-                      <Button size='sm' render={<Link to='/keys' />}>
-                        <KeyRound data-icon='inline-start' />
-                        {t('Create API Key')}
-                      </Button>
-                    )}
-                  </div>
-                </div>
-                <div
-                  className={cn(
-                    'grid min-w-0 grid-cols-1 items-start gap-4 p-3 sm:p-5',
-                    showKeys &&
-                      '@min-[44rem]/overview:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)] @min-[44rem]/overview:gap-6'
-                  )}
-                >
-                  <div className='min-w-0'>
-                    <h4 className='px-2 text-sm font-semibold'>
-                      {t('Setup guide')}
-                    </h4>
-                    <ol className='mt-2 divide-y'>
-                      {startSteps.map((step) => (
-                        <StartStepItem key={step.to} step={step} />
-                      ))}
-                    </ol>
-                  </div>
-                  {showKeys && (
-                    <RequestPreview
-                      key={JSON.stringify([
-                        user?.id,
-                        requestExample.keyId,
-                        requestExample.endpoint,
-                        requestExample.model,
-                      ])}
-                      example={requestExample}
-                      signals={heroSignals}
-                    />
-                  )}
-                </div>
-                <div
-                  role='region'
+          <div className='carbon-plate flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5'>
+            <div className='flex min-w-0 flex-wrap items-center gap-2.5'>
+              <span className='carbon-kicker'>{t('API Base URL')}</span>
+              <code className='carbon-inset carbon-mono max-w-full truncate px-2.5 py-1 text-xs font-medium'>
+                {gatewayBaseUrl}
+              </code>
+              <CopyFeedbackButton
+                value={gatewayBaseUrl}
+                label={t('Click to copy')}
+                copiedLabel={t('Copied')}
+                size='xs'
+                variant='default'
+              />
+            </div>
+
+            {!setupGuideExpanded &&
+              setupComplete &&
+              visibleQuickActions.length > 0 && (
+                <section
                   aria-label={t('Workspace shortcuts')}
-                  className='border-t px-3 py-3 sm:px-5'
+                  className='flex flex-wrap items-center gap-1.5'
                 >
-                  <h4 className='px-2 text-sm font-semibold'>
-                    {t('Recommended actions')}
-                  </h4>
-                  <div className='mt-1 grid grid-cols-[repeat(auto-fit,minmax(min(100%,12rem),1fr))]'>
-                    {visibleQuickActions.map((action) => (
-                      <QuickActionItem key={action.to} action={action} />
-                    ))}
-                  </div>
-                </div>
-              </FadeIn>
-            )}
+                  {visibleQuickActions.map((action) => (
+                    <CompactQuickAction key={action.to} action={action} />
+                  ))}
+                </section>
+              )}
           </div>
+
           {!setupGuideExpanded && !setupComplete && (
-            <div className='bg-card rounded-xl border px-4 py-3 sm:px-5'>
+            <div className='carbon-plate px-4 py-3 sm:px-5'>
               <div className='relative flex flex-wrap items-center justify-between gap-3'>
                 <div className='flex min-w-0 items-center gap-3'>
-                  <span className='bg-muted flex size-9 shrink-0 items-center justify-center rounded-md'>
+                  <span className='bg-muted flex size-9 shrink-0 items-center justify-center rounded-md border'>
                     <TerminalSquare
-                      className='text-muted-foreground size-4'
+                      className='text-primary size-4'
                       aria-hidden='true'
                     />
                   </span>
                   <div className='min-w-0'>
-                    <div className='flex items-center gap-2'>
+                    <div className='flex flex-wrap items-center gap-2'>
                       <h3 className='text-sm font-semibold wrap-anywhere'>
                         {t('Setup guide')}
                       </h3>
-                      <span className='text-muted-foreground text-xs tabular-nums'>
+                      <span className='carbon-mono text-muted-foreground rounded-full border px-2 py-0.5 text-xs tabular-nums'>
                         {t('Setup progress: {{completed}}/{{total}}', {
                           completed: completedStepCount,
                           total: startSteps.length,
@@ -620,18 +605,85 @@ export function OverviewDashboard() {
             </div>
           )}
 
-          {!setupGuideExpanded &&
-            setupComplete &&
-            visibleQuickActions.length > 0 && (
-              <section
-                aria-label={t('Workspace shortcuts')}
-                className='grid grid-cols-[repeat(auto-fit,minmax(min(100%,10rem),1fr))] gap-2'
-              >
-                {visibleQuickActions.map((action) => (
-                  <CompactQuickAction key={action.to} action={action} />
-                ))}
-              </section>
+          <div id={setupGuideId} hidden={!setupGuideExpanded}>
+            {setupGuideExpanded && (
+              <FadeIn className='carbon-plate overflow-hidden'>
+                <div className='bg-muted/30 flex flex-wrap items-start justify-between gap-3 border-b p-4 sm:px-5'>
+                  <div className='space-y-0.5'>
+                    <div className='carbon-kicker'>{t('Setup guide')}</div>
+                    <h3 className='text-base font-semibold tracking-tight'>
+                      {t('Build on your API gateway in minutes')}
+                    </h3>
+                  </div>
+                  <div className='flex flex-wrap gap-2'>
+                    <Button
+                      variant='ghost'
+                      size='sm'
+                      ref={incompleteToggleRef}
+                      aria-expanded={setupGuideExpanded}
+                      aria-controls={setupGuideId}
+                      onClick={handleSetupGuideToggle}
+                    >
+                      <ChevronUp data-icon='inline-start' />
+                      {t('Hide setup guide')}
+                    </Button>
+                    {showKeys && (
+                      <Button size='sm' render={<Link to='/keys' />}>
+                        <KeyRound data-icon='inline-start' />
+                        {t('Create API Key')}
+                      </Button>
+                    )}
+                  </div>
+                </div>
+                <div
+                  className={cn(
+                    'grid min-w-0 grid-cols-1 items-start gap-4 p-3.5 sm:p-5',
+                    showKeys &&
+                      '@min-[46rem]/overview:grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)] @min-[46rem]/overview:gap-5'
+                  )}
+                >
+                  <div className='min-w-0'>
+                    <h4 className='sr-only'>{t('Setup guide')}</h4>
+                    <ol className='space-y-2.5'>
+                      {startSteps.map((step) => (
+                        <StartStepItem key={step.to} step={step} />
+                      ))}
+                    </ol>
+                  </div>
+                  {showKeys && (
+                    <RequestPreview
+                      key={JSON.stringify([
+                        user?.id,
+                        requestExample.keyId,
+                        requestExample.endpoint,
+                        requestExample.model,
+                      ])}
+                      example={requestExample}
+                      signals={heroSignals}
+                    />
+                  )}
+                </div>
+                <div
+                  role='region'
+                  aria-label={t('Workspace shortcuts')}
+                  className='bg-muted/20 border-t px-3.5 py-3 sm:px-5'
+                >
+                  <h4 className='carbon-kicker mb-2'>
+                    {t('Recommended actions')}
+                  </h4>
+                  <div className='grid grid-cols-[repeat(auto-fit,minmax(min(100%,13rem),1fr))] gap-2'>
+                    {visibleQuickActions.map((action) => (
+                      <QuickActionItem key={action.to} action={action} />
+                    ))}
+                  </div>
+                </div>
+              </FadeIn>
             )}
+          </div>
+
+          <SummaryCards />
+
+          <OverviewDataTables />
 
           {showContentPanels && (
             <CardStaggerContainer className='grid grid-cols-1 gap-4 @min-[46rem]/overview:grid-cols-2 @min-[46rem]/overview:[&>:last-child:nth-child(odd)]:col-span-2'>

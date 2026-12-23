@@ -36,6 +36,11 @@ import {
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import {
+  CopyFeedbackButton,
+  ProportionalMeter,
+  type MeterSegment,
+} from '@/components/carbon'
 import { CopyButton } from '@/components/copy-button'
 import { Dialog } from '@/components/dialog'
 import { StatusBadge, type StatusBadgeProps } from '@/components/status-badge'
@@ -496,8 +501,50 @@ function TokenBreakdown(props: { log: UsageLog; other: LogOtherData }) {
     })
   }
 
+  const prismSegments: MeterSegment[] = (
+    [
+      {
+        id: 'prompt',
+        label: t('Input Tokens'),
+        value: promptTokens,
+        formattedValue: promptTokens.toLocaleString(),
+        tone: 'primary',
+      },
+      {
+        id: 'cache-read',
+        label: t('Cache Read'),
+        value: cacheRead,
+        formattedValue: cacheRead.toLocaleString(),
+        tone: 'info',
+      },
+      {
+        id: 'cache-write',
+        label: t('Cache Write'),
+        value: cacheWrite,
+        formattedValue: cacheWrite.toLocaleString(),
+        tone: 'citrus',
+      },
+      {
+        id: 'completion',
+        label: t('Output Tokens'),
+        value: completionTokens,
+        formattedValue: completionTokens.toLocaleString(),
+        tone: 'warning',
+      },
+    ] as MeterSegment[]
+  ).filter((seg) => seg.value > 0)
+
   return (
     <DetailSection label={t('Token Breakdown')}>
+      {prismSegments.length > 0 && (
+        <div className='pb-1.5'>
+          <ProportionalMeter
+            segments={prismSegments}
+            showLegend={false}
+            ariaLabel={t('Token composition')}
+          />
+        </div>
+      )}
       {rows.map((row) => (
         <DetailRow key={row.label} label={row.label} value={row.value} mono />
       ))}
@@ -650,6 +697,27 @@ export function DetailsDialog(props: DetailsDialogProps) {
     other?.reasoning_effort
   )
 
+  const settledGroup = props.log.group || other?.group || ''
+  const affinitySelectedGroup =
+    other?.admin_info?.channel_affinity?.selected_group ||
+    other?.admin_info?.channel_affinity?.using_group ||
+    ''
+  const hasWalletSplit =
+    isSubscription &&
+    other?.wallet_quota_deducted != null &&
+    other.wallet_quota_deducted > 0
+  let fundingSourceText = t('Wallet balance')
+  if (hasWalletSplit) {
+    fundingSourceText = t('Subscription + Wallet')
+  } else if (isSubscription) {
+    fundingSourceText = t('Subscription')
+  }
+
+  const shareableTraceUrl =
+    props.log.request_id && typeof window !== 'undefined'
+      ? `${window.location.origin}/usage-logs/common?requestId=${encodeURIComponent(props.log.request_id)}`
+      : ''
+
   return (
     <Dialog
       open={props.open}
@@ -669,15 +737,83 @@ export function DetailsDialog(props: DetailsDialogProps) {
       contentClassName={cn(
         'min-w-0 overflow-hidden',
         'max-sm:max-h-[calc(100dvh-1.5rem)] max-sm:w-[calc(100vw-1.5rem)] max-sm:max-w-[calc(100vw-1.5rem)] max-sm:p-4',
-        isTieredBilling ? 'sm:max-w-4xl lg:max-w-5xl' : 'sm:max-w-lg'
+        'sm:top-3 sm:right-3 sm:bottom-3 sm:left-auto sm:translate-x-0 sm:translate-y-0 sm:h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-1.5rem)]',
+        isTieredBilling ? 'sm:max-w-3xl lg:max-w-4xl' : 'sm:max-w-xl'
       )}
-      headerClassName='max-sm:gap-1'
+      headerClassName='border-b pb-3 max-sm:gap-1'
       titleClassName='flex items-center gap-2 text-base'
       descriptionClassName='sr-only'
-      contentHeight='min(72dvh, 720px)'
-      bodyClassName='pr-2 sm:pr-4'
+      contentHeight='calc(100dvh - 7.5rem)'
+      bodyClassName='pr-2 sm:pr-3'
     >
-      <div className='w-full max-w-full min-w-0 space-y-2.5 overflow-x-hidden py-1 sm:space-y-3'>
+      <div className='w-full max-w-full min-w-0 space-y-3 overflow-x-hidden py-1'>
+        {(isConsume || props.log.type === 5 || isRefund) && (
+          <div className='carbon-deck-surface space-y-2.5 rounded-xl border p-3.5'>
+            <div className='flex flex-wrap items-start justify-between gap-2'>
+              <div>
+                <div className='text-[11px] font-medium text-(--carbon-deck-muted)'>
+                  {t('Request Cost')}
+                </div>
+                <div className='carbon-mono mt-0.5 text-xl font-semibold text-(--carbon-deck-foreground) tabular-nums'>
+                  {formatLogQuota(props.log.quota)}
+                </div>
+              </div>
+              <div className='flex flex-wrap items-center gap-1.5'>
+                {isConsume && (
+                  <span className='rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-(--carbon-deck-foreground)'>
+                    {fundingSourceText}
+                  </span>
+                )}
+                {shareableTraceUrl && (
+                  <CopyFeedbackButton
+                    value={shareableTraceUrl}
+                    label={t('Copy link')}
+                    copiedLabel={t('Copied')}
+                    size='xs'
+                    variant='deck'
+                  />
+                )}
+              </div>
+            </div>
+
+            {(settledGroup ||
+              affinitySelectedGroup ||
+              other?.group_ratio != null ||
+              channelChain) && (
+              <div className='grid grid-cols-1 gap-2 border-t border-white/10 pt-2.5 text-xs sm:grid-cols-2'>
+                <div className='rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5'>
+                  <div className='text-[11px] text-(--carbon-deck-muted)'>
+                    {t('Group & Multiplier')}
+                  </div>
+                  <div className='carbon-mono mt-0.5 font-medium text-(--carbon-deck-foreground)'>
+                    {settledGroup || 'default'}
+                    {other?.group_ratio != null && (
+                      <span className='text-(--carbon-signal)'>
+                        {' '}
+                        ×{formatRatio(other.group_ratio)}
+                      </span>
+                    )}
+                  </div>
+                </div>
+                <div className='rounded-md border border-white/10 bg-white/[0.04] px-2.5 py-1.5'>
+                  <div className='text-[11px] text-(--carbon-deck-muted)'>
+                    {t('Channel Route')}
+                  </div>
+                  <div className='carbon-mono mt-0.5 truncate font-medium text-(--carbon-deck-foreground)'>
+                    {channelChain && `${t('Tried')}: ${channelChain}`}
+                    {!channelChain &&
+                      affinitySelectedGroup &&
+                      `${t('Affinity')}: ${affinitySelectedGroup}`}
+                    {!channelChain &&
+                      !affinitySelectedGroup &&
+                      t('Connected directly')}
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
         {/* Overview section - key identifiers */}
         <div className='min-w-0 space-y-1'>
           {props.log.request_id && (

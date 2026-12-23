@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { Megaphone, Pause, Play } from 'lucide-react'
+import { Pause, Play, Radio } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -65,12 +65,14 @@ export function AnnouncementBanner() {
     <>
       <section
         aria-label={t('Latest announcements')}
-        className='announcement-banner border-warning/25 bg-warning/10 text-foreground mx-3 mt-2 flex min-w-0 shrink-0 items-center gap-2 overflow-hidden rounded-lg border px-2 sm:mx-4 sm:gap-3 sm:px-3'
+        className='announcement-banner border-border/80 bg-muted/50 text-foreground flex min-h-8 min-w-0 shrink-0 items-center gap-2 overflow-hidden border-b px-3 sm:gap-3 sm:px-5'
         data-paused={isPaused || selectedAnnouncement !== null}
       >
-        <div className='text-foreground flex shrink-0 items-center gap-2 text-sm font-semibold'>
-          <Megaphone aria-hidden='true' className='text-warning size-4' />
-          <span className='hidden sm:inline'>{t('Latest announcements')}</span>
+        <div className='text-foreground flex shrink-0 items-center gap-1.5 text-xs font-semibold'>
+          <Radio aria-hidden='true' className='text-primary size-3.5' />
+          <span className='carbon-kicker hidden sm:inline'>
+            {t('Latest announcements')}
+          </span>
         </div>
         <div className='announcement-banner-viewport min-w-0 flex-1'>
           <div
@@ -89,7 +91,7 @@ export function AnnouncementBanner() {
                     key={item.id ?? `${item.publishDate ?? ''}:${item.content}`}
                     type='button'
                     tabIndex={isCopy ? -1 : 0}
-                    className='focus-visible:ring-ring flex min-h-10 shrink-0 items-center gap-2 rounded-sm px-1 text-left text-sm font-medium whitespace-nowrap underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
+                    className='focus-visible:ring-ring flex min-h-8 shrink-0 items-center gap-2 rounded-sm px-1 text-left text-xs font-medium whitespace-nowrap underline-offset-4 hover:underline focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset'
                     onClick={() => setSelectedAnnouncement(item)}
                     onPointerDown={
                       isCopy ? (event) => event.preventDefault() : undefined
@@ -114,16 +116,16 @@ export function AnnouncementBanner() {
           type='button'
           variant='ghost'
           size='icon'
-          className='size-9 shrink-0 motion-reduce:hidden'
+          className='size-7 shrink-0 motion-reduce:hidden'
           aria-label={pauseLabel}
           title={pauseLabel}
           aria-pressed={isPaused}
           onClick={() => setIsPaused((paused) => !paused)}
         >
           {isPaused ? (
-            <Play aria-hidden='true' />
+            <Play aria-hidden='true' className='size-3.5' />
           ) : (
-            <Pause aria-hidden='true' />
+            <Pause aria-hidden='true' className='size-3.5' />
           )}
         </Button>
       </section>

@@ -23,6 +23,7 @@ import { Eye, EyeOff } from 'lucide-react'
 import { useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { FilterTokenBar, type ActiveFilterToken } from '@/components/carbon'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -45,6 +46,10 @@ import { getDefaultTimeRange } from '../lib/utils'
 import type { CommonLogFilters } from '../types'
 import { CommonLogsStats } from './common-logs-stats'
 import { CompactDateTimeRangePicker } from './compact-date-time-range-picker'
+import {
+  LogsAttributionRibbon,
+  type AttributionRowLike,
+} from './logs-attribution-ribbon'
 import {
   LogsFilterField,
   LogsFilterInput,
@@ -409,11 +414,187 @@ export function CommonLogsFilterBar<TData>(
     </>
   )
 
+  const applyPatchAndNavigate = useCallback(
+    (
+      nextFilters: CommonLogFilters,
+      nextLogType: LogTypeValue = activeDraft.logType
+    ) => {
+      const filterParams = buildSearchParams(nextFilters, 'common')
+      navigate({
+        to: '/usage-logs/$section',
+        params: { section: 'common' },
+        search: {
+          ...filterParams,
+          type: [nextLogType],
+          page: 1,
+        },
+      })
+      queryClient.invalidateQueries({ queryKey: ['logs'] })
+      queryClient.invalidateQueries({ queryKey: ['usage-logs-stats'] })
+    },
+    [activeDraft.logType, navigate, queryClient]
+  )
+
+  const committedFilters = searchState.filters
+  const committedType = searchState.logType
+  const maskIfHidden = useCallback(
+    (val: string) => (sensitiveVisible ? val : '••••'),
+    [sensitiveVisible]
+  )
+
+  const activeFilterTokens = useMemo<ActiveFilterToken[]>(() => {
+    const list: ActiveFilterToken[] = []
+    if (committedType !== LOG_TYPE_ALL_VALUE) {
+      const typeLabel =
+        logTypeItems.find((item) => item.value === committedType)?.label ??
+        committedType
+      list.push({
+        id: 'type',
+        category: t('Log Type'),
+        value: typeLabel,
+        onRemove: () =>
+          applyPatchAndNavigate(committedFilters, LOG_TYPE_ALL_VALUE),
+      })
+    }
+    if (committedFilters.model) {
+      list.push({
+        id: 'model',
+        category: t('Model Name'),
+        value: committedFilters.model,
+        onRemove: () =>
+          applyPatchAndNavigate(
+            { ...committedFilters, model: undefined },
+            committedType
+          ),
+      })
+    }
+    if (committedFilters.group) {
+      list.push({
+        id: 'group',
+        category: t('Group'),
+        value: maskIfHidden(committedFilters.group),
+        onRemove: () =>
+          applyPatchAndNavigate(
+            { ...committedFilters, group: undefined },
+            committedType
+          ),
+      })
+    }
+    if (committedFilters.token) {
+      list.push({
+        id: 'token',
+        category: t('Token Name'),
+        value: maskIfHidden(committedFilters.token),
+        onRemove: () =>
+          applyPatchAndNavigate(
+            { ...committedFilters, token: undefined },
+            committedType
+          ),
+      })
+    }
+    if (isAdmin && committedFilters.username) {
+      list.push({
+        id: 'username',
+        category: t('Username'),
+        value: maskIfHidden(committedFilters.username),
+        onRemove: () =>
+          applyPatchAndNavigate(
+            { ...committedFilters, username: undefined },
+            committedType
+          ),
+      })
+    }
+    if (isAdmin && committedFilters.channel) {
+      list.push({
+        id: 'channel',
+        category: t('Channel ID'),
+        value: committedFilters.channel,
+        onRemove: () =>
+          applyPatchAndNavigate(
+            { ...committedFilters, channel: undefined },
+            committedType
+          ),
+      })
+    }
+    if (committedFilters.requestId) {
+      list.push({
+        id: 'requestId',
+        category: t('Request ID'),
+        value: committedFilters.requestId,
+        onRemove: () =>
+          applyPatchAndNavigate(
+            { ...committedFilters, requestId: undefined },
+            committedType
+          ),
+      })
+    }
+    if (committedFilters.upstreamRequestId) {
+      list.push({
+        id: 'upstreamRequestId',
+        category: t('Upstream Request ID'),
+        value: committedFilters.upstreamRequestId,
+        onRemove: () =>
+          applyPatchAndNavigate(
+            { ...committedFilters, upstreamRequestId: undefined },
+            committedType
+          ),
+      })
+    }
+    return list
+  }, [
+    applyPatchAndNavigate,
+    committedFilters,
+    committedType,
+    isAdmin,
+    logTypeItems,
+    maskIfHidden,
+    t,
+  ])
+
+  const pageRows = props.table
+    .getRowModel()
+    .rows.map((row) => row.original as AttributionRowLike)
+
+  const footerRibbon =
+    activeFilterTokens.length > 0 || pageRows.length > 0 ? (
+      <div className='flex min-w-0 flex-col gap-2 pt-0.5'>
+        {activeFilterTokens.length > 0 && (
+          <FilterTokenBar
+            tokens={activeFilterTokens}
+            onClearAll={handleReset}
+            clearAllLabel={t('Reset')}
+            ariaLabel={t('Active log filters')}
+          />
+        )}
+        {pageRows.length > 0 && (
+          <LogsAttributionRibbon
+            rows={pageRows}
+            activeModel={committedFilters.model}
+            activeGroup={committedFilters.group}
+            sensitiveVisible={sensitiveVisible}
+            onSelectModel={(model) =>
+              applyPatchAndNavigate(
+                { ...committedFilters, model: model || undefined },
+                committedType
+              )
+            }
+            onSelectGroup={(group) =>
+              applyPatchAndNavigate(
+                { ...committedFilters, group: group || undefined },
+                committedType
+              )
+            }
+          />
+        )}
+      </div>
+    ) : null
+
   return (
     <LogsFilterToolbar
       table={props.table}
       stats={<CommonLogsStats />}
       actionStart={sensitiveToggle}
+      footerRibbon={footerRibbon}
       primaryFilters={
         <>
           {dateRangeFilter}

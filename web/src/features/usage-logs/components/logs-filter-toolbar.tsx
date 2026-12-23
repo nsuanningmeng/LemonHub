@@ -46,6 +46,7 @@ interface LogsFilterToolbarProps<TData> {
   mobileFilterCount?: number
   stats?: ReactNode
   actionStart?: ReactNode
+  footerRibbon?: ReactNode
   hasActiveFilters: boolean
   hasAdvancedActiveFilters?: boolean
   advancedFilterCount?: number
@@ -194,6 +195,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
             </Button>
             <DataTableViewOptions table={props.table} />
           </div>
+          {props.footerRibbon}
         </div>
 
         <DrawerContent className='max-h-[85dvh] p-0'>
@@ -238,7 +240,10 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
 
   return (
     <div
-      className={cn('flex min-w-0 shrink-0 flex-col gap-3', props.className)}
+      className={cn(
+        'carbon-plate flex min-w-0 shrink-0 flex-col gap-2.5 p-3 sm:p-3.5',
+        props.className
+      )}
     >
       <div className='flex flex-wrap items-start gap-2'>
         <div className='grid min-w-0 flex-[1_1_20rem] grid-cols-1 gap-2 sm:grid-cols-[repeat(auto-fit,minmax(min(45%,9rem),1fr))]'>
@@ -280,6 +285,7 @@ export function LogsFilterToolbar<TData>(props: LogsFilterToolbarProps<TData>) {
           <DataTableViewOptions table={props.table} />
         </div>
       </div>
+      {props.footerRibbon}
     </div>
   )
 }

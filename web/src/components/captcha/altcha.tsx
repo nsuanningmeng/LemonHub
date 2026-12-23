@@ -25,6 +25,8 @@ import 'altcha/i18n/ja'
 import 'altcha/i18n/ru'
 import 'altcha/i18n/vi'
 
+import { cn } from '@/lib/utils'
+
 import type { CaptchaChannelProps } from './types'
 
 declare module 'react' {
@@ -85,7 +87,7 @@ export function Altcha({ onVerify, onExpire, className }: CaptchaChannelProps) {
       language={altchaLanguage()}
       hidelogo
       hidefooter
-      className={className}
+      className={cn('block w-full min-w-0', className)}
     />
   )
 }
