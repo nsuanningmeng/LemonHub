@@ -8,7 +8,11 @@ import (
 	"github.com/QuantumNous/new-api/model"
 )
 
-const rewardDistributionTaskType = "reward_distribution"
+const (
+	rewardDistributionTaskType = "reward_distribution"
+	rewardDistributionPause    = 25 * time.Millisecond
+	rewardProgressInterval     = 2 * time.Second
+)
 
 type rewardDistributionHandler struct{}
 
@@ -30,27 +34,48 @@ func WakeRewardDistribution() {
 }
 
 func (rewardDistributionHandler) Run(ctx context.Context, task *model.SystemTask, runnerID string) {
-	total := model.RewardDistributionResult{}
-	for {
+	var total, reported model.RewardDistributionResult
+	var lastReport time.Time
+	var runErr error
+	for runErr == nil {
 		result, err := model.RunRewardDistributionPass(ctx, 100)
 		if err != nil {
-			failSystemTask(task, runnerID, err)
-			return
+			runErr = err
+			break
 		}
 		total.EventsProcessed += result.EventsProcessed
 		total.CampaignsProcessed += result.CampaignsProcessed
+		if !result.More {
+			break
+		}
+		// Each pass commits its own cursors. Only the task's progress display
+		// is throttled here, independently of the runner's lease heartbeat.
+		if time.Since(lastReport) >= rewardProgressInterval {
+			if err := model.UpdateSystemTaskState(task.TaskID, runnerID, total); err != nil {
+				failSystemTask(task, runnerID, err)
+				return
+			}
+			lastReport = time.Now()
+			reported = total
+		}
+		// Leave room for foreground writes without waiting a scheduler cycle.
+		select {
+		case <-ctx.Done():
+			runErr = ctx.Err()
+		case <-time.After(rewardDistributionPause):
+		}
+	}
+	if reported != total || (runErr == nil && lastReport.IsZero()) {
 		if err := model.UpdateSystemTaskState(task.TaskID, runnerID, total); err != nil {
 			failSystemTask(task, runnerID, err)
 			return
 		}
-		if !result.More {
-			if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, total, ""); err != nil {
-				common.SysError("reward distribution completion failed: " + err.Error())
-			}
-			return
-		}
-		// Batches are bounded and cancellable, while a busy source queue keeps
-		// draining under the same renewed lease instead of being rate-limited
-		// to one batch every scheduler interval.
+	}
+	if runErr != nil {
+		failSystemTask(task, runnerID, runErr)
+		return
+	}
+	if err := model.FinishSystemTask(task.TaskID, runnerID, model.SystemTaskStatusSucceeded, total, ""); err != nil {
+		common.SysError("reward distribution completion failed: " + err.Error())
 	}
 }

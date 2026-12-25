@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -43,11 +45,17 @@ const (
 // Registration is explicit so isolated legacy model tests need not migrate
 // unrelated infrastructure. Every production node MUST call
 // InitializeRewardActivityCapture after both databases have been initialized.
-// No schema inspection or campaign-cache lookup is performed on the hot path.
+// Database capabilities are checked at startup, never on each request.
 var rewardActivityStores = struct {
 	sync.RWMutex
-	ready map[*sql.DB]struct{}
-}{ready: make(map[*sql.DB]struct{})}
+	ready map[*sql.DB]*rewardActivityStore
+}{ready: make(map[*sql.DB]*rewardActivityStore)}
+
+type rewardActivityStore struct {
+	// Never cache absence. Once a campaign is seen or the check is
+	// inconclusive, capture all events, including delayed deliveries.
+	checkIdle atomic.Bool
+}
 
 var rewardActivitySingleRowTurn atomic.Uint32
 
@@ -60,23 +68,27 @@ func registerRewardActivityStore(db *gorm.DB) error {
 		return err
 	}
 	rewardActivityStores.Lock()
-	rewardActivityStores.ready[connection] = struct{}{}
+	rewardActivityStores.ready[connection] = &rewardActivityStore{}
 	rewardActivityStores.Unlock()
 	return nil
 }
 
-func rewardActivityCaptureEnabled(db *gorm.DB) bool {
+func registeredRewardActivityStore(db *gorm.DB) *rewardActivityStore {
 	if db == nil {
-		return false
+		return nil
 	}
 	connection, err := db.DB()
 	if err != nil {
-		return false
+		return nil
 	}
 	rewardActivityStores.RLock()
-	_, ready := rewardActivityStores.ready[connection]
+	store := rewardActivityStores.ready[connection]
 	rewardActivityStores.RUnlock()
-	return ready
+	return store
+}
+
+func rewardActivityCaptureEnabled(db *gorm.DB) bool {
+	return registeredRewardActivityStore(db) != nil
 }
 
 // MigrateRewardActivityEvents only creates the small source queue. It does not
@@ -109,7 +121,40 @@ func InitializeRewardActivityCapture() error {
 			return fmt.Errorf("initialize reward activity capture: %w", err)
 		}
 	}
+	// Only a shared SQL store can order the log commit against campaign
+	// creation in the same transaction. Split stores retain the durable outbox.
+	if DB == LOG_DB && !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		store := registeredRewardActivityStore(DB)
+		switch common.MainDatabaseType() {
+		case common.DatabaseTypeSQLite:
+			store.checkIdle.Store(true)
+		case common.DatabaseTypeMySQL:
+			// MySQL 8 InnoDB supports NOWAIT and next-key locking at
+			// REPEATABLE READ. On other engines keep capturing unconditionally.
+			var info struct{ Version, Engine string }
+			err := DB.Raw("SELECT VERSION() AS version, engine AS engine FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name = 'reward_campaigns'").Scan(&info).Error
+			if err == nil && strings.HasPrefix(info.Version, "8.") && !strings.Contains(info.Version, "TiDB") && info.Engine == "InnoDB" {
+				store.checkIdle.Store(true)
+			}
+		}
+	}
 	return nil
+}
+
+// Called after INSERT logs, before commit. SQLite already holds the single
+// writer slot. On InnoDB an empty locking read protects the continuous index
+// range until commit. A concurrent first campaign must either see this log
+// in its initial backfill or have its event captured. An ordinary SELECT
+// (or caching "no campaigns") can miss a late commit on another node.
+func noContinuousRewards(tx *gorm.DB) bool {
+	query := "SELECT id FROM reward_campaigns WHERE continuous = 1 LIMIT 1"
+	if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		query = "SELECT id FROM reward_campaigns FORCE INDEX (idx_reward_continuous) WHERE continuous = 1 LIMIT 1 FOR SHARE NOWAIT"
+	}
+	var id int
+	// A busy row or any inconclusive result falls back to the regular outbox.
+	result := tx.Raw(query).Scan(&id)
+	return result.Error == nil && result.RowsAffected == 0
 }
 
 func recordRewardTopUpActivity(tx *gorm.DB, topUp *TopUp) error {
@@ -132,7 +177,8 @@ func createLogWithRewardActivity(log *Log) error {
 	if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
 		store = DB
 	}
-	if !rewardActivityCaptureEnabled(store) {
+	capture := registeredRewardActivityStore(store)
+	if capture == nil {
 		return LOG_DB.Create(log).Error
 	}
 	event := RewardActivityEvent{
@@ -140,14 +186,25 @@ func createLogWithRewardActivity(log *Log) error {
 		RequestID: log.RequestId, CreatedAt: common.GetTimestamp(),
 	}
 	if !common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		checkIdle := DB == LOG_DB && capture.checkIdle.Load()
+		var options *sql.TxOptions
+		if checkIdle && common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+			options = &sql.TxOptions{Isolation: sql.LevelRepeatableRead}
+		}
 		return LOG_DB.Transaction(func(tx *gorm.DB) error {
 			if err := tx.Create(log).Error; err != nil {
 				return err
 			}
+			if checkIdle {
+				if noContinuousRewards(tx) {
+					return nil
+				}
+				capture.checkIdle.Store(false)
+			}
 			event.SourceID = int64(log.Id)
 			event.Confirmed = true
 			return tx.Create(&event).Error
-		})
+		}, options)
 	}
 	// Do not write an untracked ClickHouse log when its durable intent fails.
 	// A log failure or an uncertain response leaves the intent for reconciliation.
@@ -252,22 +309,51 @@ func ListPendingRewardActivityEvents(ctx context.Context, limit int) ([]PendingR
 }
 
 func AckRewardActivityEvent(ctx context.Context, item PendingRewardActivityEvent) error {
-	var db *gorm.DB
-	switch item.Source {
-	case RewardActivitySourceMain:
-		db = DB
-	case RewardActivitySourceLog:
-		if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
-			return errors.New("ClickHouse reward activity intents are stored in the main database")
+	return ackRewardActivityEvents(ctx, []PendingRewardActivityEvent{item})
+}
+
+// Validate the whole delivery before deleting from either store. Each batch
+// commits independently, so retrying after a later failure must be harmless.
+func ackRewardActivityEvents(ctx context.Context, items []PendingRewardActivityEvent) error {
+	var mainEvents, logEvents []*RewardActivityEvent
+	for i := range items {
+		item := &items[i]
+		switch item.Source {
+		case RewardActivitySourceMain:
+			mainEvents = append(mainEvents, &item.Event)
+		case RewardActivitySourceLog:
+			if common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+				return errors.New("ClickHouse reward activity intents are stored in the main database")
+			}
+			logEvents = append(logEvents, &item.Event)
+		default:
+			return errors.New("invalid reward activity source")
 		}
-		db = LOG_DB
-	default:
-		return errors.New("invalid reward activity source")
+		if item.Event.Id <= 0 || !item.Event.Confirmed {
+			return errors.New("invalid reward activity acknowledgement")
+		}
 	}
-	if item.Event.Id <= 0 || !item.Event.Confirmed {
-		return errors.New("invalid reward activity acknowledgement")
+
+	for _, store := range []struct {
+		db     *gorm.DB
+		events []*RewardActivityEvent
+	}{{DB, mainEvents}, {LOG_DB, logEvents}} {
+		// Five parameters per event plus one for confirmed fits even SQLite's
+		// older 999-parameter limit. Expose the primary key range directly to
+		// MySQL while retaining the full identity check for each individual ID.
+		for batch := range slices.Chunk(store.events, 100) {
+			ids := make([]int64, len(batch))
+			identities := make([][]any, len(batch))
+			for i, event := range batch {
+				ids[i] = event.Id
+				identities[i] = []any{event.Id, event.Kind, event.UserID, event.OccurredAt}
+			}
+			if err := store.db.WithContext(ctx).Where("id IN ? AND confirmed = ?", ids, true).
+				Where("(id, kind, user_id, occurred_at) IN ?", identities).
+				Delete(&RewardActivityEvent{}).Error; err != nil {
+				return err
+			}
+		}
 	}
-	return db.WithContext(ctx).Where("id = ? AND kind = ? AND user_id = ? AND occurred_at = ? AND confirmed = ?",
-		item.Event.Id, item.Event.Kind, item.Event.UserID, item.Event.OccurredAt, true).
-		Delete(&RewardActivityEvent{}).Error
+	return nil
 }

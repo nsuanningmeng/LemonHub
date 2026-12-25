@@ -18,17 +18,15 @@ func backfillRewardTopups(ctx context.Context, campaign RewardCampaign, state Re
 		return err
 	}
 	cursor := state.TopupCursorID
-	seen := make(map[int]struct{}, len(rows))
+	evidence := make(rewardEvidence, len(rows))
 	for _, row := range rows {
 		if row.SiteId == 0 && row.UserId > 0 && row.Status == common.TopUpStatusSuccess && row.ClawedBackQuota == 0 && row.CompleteTime >= campaign.StartTime && row.CompleteTime < state.BackfillEnd {
-			if _, exists := seen[row.UserId]; !exists {
-				if err := recordRewardDistributionCandidate(ctx, campaign.Id, row.UserId, "topup", row.CompleteTime); err != nil {
-					return err
-				}
-				seen[row.UserId] = struct{}{}
-			}
+			evidence.add(row.UserId, "topup", row.CompleteTime)
 		}
 		cursor = int64(row.Id)
+	}
+	if err := evidence.distribute(ctx, campaign); err != nil {
+		return err
 	}
 	return DB.WithContext(ctx).Model(&RewardDistributionState{}).
 		Where("campaign_id = ? AND topup_cursor_id = ? AND topup_done = ?", campaign.Id, state.TopupCursorID, false).
@@ -59,39 +57,49 @@ func backfillRewardUsage(ctx context.Context, campaign RewardCampaign, state Rew
 	if err := query.Limit(limit).Find(&rows).Error; err != nil {
 		return err
 	}
-	seen := make(map[int]struct{}, len(rows))
+	evidence := make(rewardEvidence, len(rows))
 	at, id, key, userID := state.UsageCursorAt, state.UsageCursorID, state.UsageCursorKey, state.UsageCursorUserID
 	for _, row := range rows {
 		if row.SiteId == 0 && row.Type == LogTypeConsume && row.UserId > 0 {
-			if _, exists := seen[row.UserId]; !exists {
-				if err := recordRewardDistributionCandidate(ctx, campaign.Id, row.UserId, "usage", row.CreatedAt); err != nil {
-					return err
-				}
-				seen[row.UserId] = struct{}{}
-			}
+			evidence.add(row.UserId, "usage", row.CreatedAt)
 		}
 		at, id, key, userID = row.CreatedAt, int64(row.Id), row.RequestId, row.UserId
+	}
+	if err := evidence.distribute(ctx, campaign); err != nil {
+		return err
 	}
 	return DB.WithContext(ctx).Model(&RewardDistributionState{}).
 		Where("campaign_id = ? AND usage_cursor_at = ? AND usage_cursor_id = ? AND usage_cursor_key = ? AND usage_cursor_user_id = ? AND usage_done = ?", campaign.Id, state.UsageCursorAt, state.UsageCursorID, state.UsageCursorKey, state.UsageCursorUserID, false).
 		Updates(map[string]interface{}{"usage_cursor_at": at, "usage_cursor_id": id, "usage_cursor_key": key, "usage_cursor_user_id": userID, "usage_done": len(rows) < limit}).Error
 }
 
-func retryRewardDistributionCandidates(ctx context.Context, state RewardDistributionState, limit int) error {
+func (candidate RewardDistributionCandidate) missingSecondSource(audience string) bool {
+	return audience == "both" && (!candidate.HasTopup || !candidate.HasUsage)
+}
+
+func retryRewardDistributionCandidates(ctx context.Context, state RewardDistributionState, audience string, limit int) error {
 	var candidates []RewardDistributionCandidate
-	if err := DB.WithContext(ctx).Where("campaign_id = ? AND granted_at = ? AND id > ?", state.CampaignID, 0, state.CandidateCursorID).
-		Order("id").Limit(limit).Find(&candidates).Error; err != nil {
+	// Filter after paging because neither evidence flag is indexed. Looking
+	// ahead one row lets an exactly full final page start its cooldown immediately.
+	if err := DB.WithContext(ctx).Select("id, user_id, has_topup, has_usage").
+		Where("campaign_id = ? AND granted_at = ? AND id > ?", state.CampaignID, 0, state.CandidateCursorID).
+		Order("id").Limit(limit + 1).Find(&candidates).Error; err != nil {
 		return err
 	}
 	cursor := int64(0)
-	for _, candidate := range candidates {
+	for _, candidate := range candidates[:min(len(candidates), limit)] {
+		cursor = candidate.Id
+		// A second source always attempts delivery when saved, even if this
+		// page raced that write. No grant transaction can help before then.
+		if candidate.missingSecondSource(audience) {
+			continue
+		}
 		if err := grantRewardDistributionCandidate(ctx, state.CampaignID, candidate.UserID, common.GetTimestamp); err != nil {
 			return err
 		}
-		cursor = candidate.Id
 	}
 	nextCheck := int64(0)
-	if len(candidates) < limit {
+	if len(candidates) <= limit {
 		cursor = 0
 		// Missing AND evidence and disabled accounts are durable but cannot
 		// improve by tight-looping while unrelated source events are drained.

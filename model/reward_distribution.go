@@ -7,7 +7,6 @@ import (
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
-	"gorm.io/gorm/clause"
 )
 
 const rewardDistributionBatchSize = 100
@@ -140,49 +139,7 @@ func ProcessRewardActivityEvent(ctx context.Context, event RewardActivityEvent) 
 	if !event.Confirmed || event.UserID <= 0 || (event.Kind != "topup" && event.Kind != "usage") {
 		return nil
 	}
-	var afterID int
-	for {
-		var campaigns []RewardCampaign
-		if err := DB.WithContext(ctx).Where("continuous = ? AND id > ? AND start_time <= ? AND end_time > ?", true, afterID, event.OccurredAt, event.OccurredAt).
-			Where("audience IN ?", []string{event.Kind, "both", "either"}).
-			Where("NOT EXISTS (SELECT 1 FROM user_rewards WHERE user_rewards.campaign_id = reward_campaigns.id AND user_rewards.user_id = ?)", event.UserID).Order("id").Limit(rewardDistributionBatchSize).Find(&campaigns).Error; err != nil {
-			return err
-		}
-		for _, campaign := range campaigns {
-			if err := recordRewardDistributionCandidate(ctx, campaign.Id, event.UserID, event.Kind, event.OccurredAt); err != nil {
-				return err
-			}
-			afterID = campaign.Id
-		}
-		if len(campaigns) < rewardDistributionBatchSize {
-			return nil
-		}
-	}
-}
-
-func recordRewardDistributionCandidate(ctx context.Context, campaignID, userID int, kind string, occurredAt int64) error {
-	candidate := RewardDistributionCandidate{CampaignID: campaignID, UserID: userID}
-	field := "has_usage"
-	timeField := "usage_occurred_at"
-	candidate.UsageOccurredAt = occurredAt
-	candidate.HasUsage = kind == "usage"
-	candidate.HasTopup = kind == "topup"
-	if candidate.HasTopup {
-		field = "has_topup"
-		timeField = "topup_occurred_at"
-		candidate.TopupOccurredAt = occurredAt
-		candidate.UsageOccurredAt = 0
-	}
-	if err := DB.WithContext(ctx).Clauses(clause.OnConflict{
-		Columns: []clause.Column{{Name: "campaign_id"}, {Name: "user_id"}},
-		DoUpdates: clause.Assignments(map[string]interface{}{
-			field:     true,
-			timeField: gorm.Expr("CASE WHEN reward_distribution_candidates."+timeField+" = 0 OR reward_distribution_candidates."+timeField+" > ? THEN ? ELSE reward_distribution_candidates."+timeField+" END", occurredAt, occurredAt),
-		}),
-	}).Create(&candidate).Error; err != nil {
-		return err
-	}
-	return grantRewardDistributionCandidate(ctx, campaignID, userID, common.GetTimestamp)
+	return processRewardActivityEvents(ctx, []PendingRewardActivityEvent{{Event: event}})
 }
 
 func grantRewardDistributionCandidate(ctx context.Context, campaignID, userID int, now func() int64) error {
@@ -198,7 +155,7 @@ func grantRewardDistributionCandidate(ctx context.Context, campaignID, userID in
 		if err := lockForUpdate(tx).Where("id = ?", campaignID).First(&campaign).Error; err != nil {
 			return err
 		}
-		if !campaign.Continuous || now() < campaign.StartTime {
+		if !campaign.Continuous || now() < campaign.StartTime || candidate.missingSecondSource(campaign.Audience) {
 			return nil
 		}
 		if err := requireMainRewardUser(lockForUpdate(tx), userID); err != nil {
@@ -259,15 +216,27 @@ func grantRewardDistributionCandidate(ctx context.Context, campaignID, userID in
 	})
 }
 
+// Due work excludes scheduled campaigns. Merely polling for work must
+// not keep rewriting their state before the start time.
+func dueRewardDistributions(ctx context.Context) *gorm.DB {
+	now := common.GetTimestamp()
+	return DB.WithContext(ctx).Model(&RewardDistributionState{}).
+		Joins("JOIN reward_campaigns ON reward_campaigns.id = reward_distribution_states.campaign_id").
+		Where("reward_campaigns.continuous = ? AND reward_campaigns.start_time <= ?", true, now).
+		Where(`topup_done = ? OR usage_done = ? OR (next_candidate_check_at <= ? AND EXISTS (
+			SELECT 1 FROM reward_distribution_candidates
+			WHERE reward_distribution_candidates.campaign_id = reward_distribution_states.campaign_id
+			AND reward_distribution_candidates.granted_at = 0))`, false, false, now)
+}
+
 // RunRewardDistributionPass bounds work per source and campaign. All cursors and
 // candidates survive process loss; the scheduler lease is only an optimization.
 func RunRewardDistributionPass(ctx context.Context, batchSize int) (*RewardDistributionResult, error) {
 	batchSize = rewardDistributionLimit(batchSize)
 	result := &RewardDistributionResult{}
 	var states []RewardDistributionState
-	if err := DB.WithContext(ctx).
-		Where("topup_done = ? OR usage_done = ? OR (next_candidate_check_at <= ? AND EXISTS (SELECT 1 FROM reward_distribution_candidates WHERE reward_distribution_candidates.campaign_id = reward_distribution_states.campaign_id AND reward_distribution_candidates.granted_at = 0))", false, false, common.GetTimestamp()).
-		Order("updated_at, campaign_id").Limit(20).Find(&states).Error; err != nil {
+	if err := dueRewardDistributions(ctx).Select("reward_distribution_states.campaign_id").
+		Order("reward_distribution_states.updated_at, reward_distribution_states.campaign_id").Limit(20).Find(&states).Error; err != nil {
 		return nil, err
 	}
 	for _, state := range states {
@@ -280,17 +249,17 @@ func RunRewardDistributionPass(ctx context.Context, batchSize int) (*RewardDistr
 	if err != nil {
 		return nil, err
 	}
-	for _, item := range events {
-		if err := ProcessRewardActivityEvent(ctx, item.Event); err != nil {
-			return nil, err
-		}
-		if err := AckRewardActivityEvent(ctx, item); err != nil {
-			return nil, err
-		}
-		result.EventsProcessed++
+	if err := processRewardActivityEvents(ctx, events); err != nil {
+		return nil, err
 	}
+	// No ACK until every matching campaign has persisted its effects.
+	// On partial failure a replay sees the same grant and personal expiry.
+	if err := ackRewardActivityEvents(ctx, events); err != nil {
+		return nil, err
+	}
+	result.EventsProcessed = len(events)
 	result.More = len(events) > 0
-	if !result.More {
+	if !result.More && len(states) > 0 {
 		var pending struct{ CampaignID int }
 		err := DB.WithContext(ctx).Model(&RewardDistributionState{}).Select("reward_distribution_states.campaign_id").
 			Joins("JOIN reward_campaigns ON reward_campaigns.id = reward_distribution_states.campaign_id").
@@ -317,7 +286,7 @@ func ProcessRewardCampaignBatch(ctx context.Context, campaignID, batchSize int) 
 		return err
 	}
 	if common.GetTimestamp() < campaign.StartTime {
-		return DB.WithContext(ctx).Model(&state).Update("updated_at", time.Now().UnixNano()).Error
+		return nil
 	}
 	if !state.Initialized {
 		var maximum struct{ ID int64 }
@@ -349,15 +318,31 @@ func ProcessRewardCampaignBatch(ctx context.Context, campaignID, batchSize int) 
 		}
 	}
 	if state.NextCandidateCheckAt <= common.GetTimestamp() {
-		if err := retryRewardDistributionCandidates(ctx, state, batchSize); err != nil {
+		if err := retryRewardDistributionCandidates(ctx, state, campaign.Audience, batchSize); err != nil {
 			return err
 		}
 	}
 	return DB.WithContext(ctx).Model(&state).Update("updated_at", time.Now().UnixNano()).Error
 }
 
-// RewardDistributionReady is enabled only after all production source stores
-// have been registered during startup; isolated legacy fixtures remain inert.
+// Avoid creating and claiming an empty SystemTask on every scheduler tick.
+// A failed probe must not disable delivery. Independent sources (including
+// ClickHouse reconciliation) stay on the normal worker path.
 func RewardDistributionReady() bool {
-	return DB != nil && rewardActivityCaptureEnabled(DB)
+	if !rewardActivityCaptureEnabled(DB) {
+		return false
+	}
+	if DB != LOG_DB || common.UsingLogDatabase(common.DatabaseTypeClickHouse) {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	var event RewardActivityEvent
+	check := DB.WithContext(ctx).Select("id").Where("confirmed = ? AND next_attempt_at <= ?", true, common.GetTimestamp()).Limit(1).Find(&event)
+	if check.Error != nil || check.RowsAffected > 0 {
+		return true
+	}
+	var state RewardDistributionState
+	check = dueRewardDistributions(ctx).Select("reward_distribution_states.campaign_id").Limit(1).Find(&state)
+	return check.Error != nil || check.RowsAffected > 0
 }

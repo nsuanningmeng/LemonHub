@@ -3,6 +3,8 @@ package service
 import (
 	"context"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
@@ -41,9 +43,10 @@ func setupRewardDistributionServiceTest(t *testing.T) *model.RewardCampaign {
 	return campaign
 }
 
-func TestRewardDistributionHandlerDrainsSeveralBatchesUnderOneTask(t *testing.T) {
+func setupRewardUsageBackfill(t *testing.T, logCount int) (*model.RewardCampaign, *model.SystemTask, []model.Log) {
+	t.Helper()
 	campaign := setupRewardDistributionServiceTest(t)
-	logs := make([]model.Log, 101)
+	logs := make([]model.Log, logCount)
 	for i := range logs {
 		logs[i] = model.Log{UserId: campaign.CreatedBy, CreatedAt: 150, Type: model.LogTypeConsume}
 	}
@@ -53,18 +56,61 @@ func TestRewardDistributionHandlerDrainsSeveralBatchesUnderOneTask(t *testing.T)
 	claimed, acquired, err := model.ClaimSystemTask(task.ID, rewardDistributionTaskType, "worker", common.GetTimestamp()+60)
 	require.NoError(t, err)
 	require.True(t, acquired)
-	rewardDistributionHandler{}.Run(context.Background(), claimed, "worker")
+	return campaign, claimed, logs
+}
+
+func TestRewardDistributionHandlerDrainsSeveralBatchesUnderOneTask(t *testing.T) {
+	campaign, task, _ := setupRewardUsageBackfill(t, 101)
+	rewardDistributionHandler{}.Run(context.Background(), task, "worker")
 	require.NoError(t, model.DB.First(task, task.ID).Error)
 	assert.Equal(t, model.SystemTaskStatusSucceeded, task.Status)
 	var result model.RewardDistributionResult
 	require.NoError(t, common.UnmarshalJsonStr(task.Result, &result))
 	assert.GreaterOrEqual(t, result.CampaignsProcessed, 2, "the scheduler must drain beyond one 100-row batch")
+	assert.JSONEq(t, task.Result, task.State)
 	var state model.RewardDistributionState
 	require.NoError(t, model.DB.First(&state, "campaign_id = ?", campaign.Id).Error)
 	assert.True(t, state.UsageDone)
 	var count int64
 	require.NoError(t, model.DB.Model(&model.UserReward{}).Count(&count).Error)
 	assert.EqualValues(t, 1, count)
+}
+
+func TestRewardDistributionCancellationFlushesProgressBetweenBatches(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		campaign, task, logs := setupRewardUsageBackfill(t, 201)
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		go rewardDistributionHandler{}.Run(ctx, task, "worker")
+		synctest.Wait()
+		// Advance the virtual clock by one pause. The second cursor must be
+		// durable even while the task still shows the first progress report.
+		<-time.After(rewardDistributionPause)
+		synctest.Wait()
+		var state model.RewardDistributionState
+		require.NoError(t, model.DB.First(&state, "campaign_id = ?", campaign.Id).Error)
+		require.False(t, state.UsageDone)
+		assert.EqualValues(t, logs[199].Id, state.UsageCursorID)
+		require.NoError(t, model.DB.First(task, task.ID).Error)
+		require.Equal(t, model.SystemTaskStatusRunning, task.Status)
+		var progress model.RewardDistributionResult
+		require.NoError(t, task.DecodeState(&progress))
+		assert.Equal(t, 1, progress.CampaignsProcessed)
+
+		cancel()
+		synctest.Wait()
+		require.NoError(t, model.DB.First(task, task.ID).Error)
+		assert.Equal(t, model.SystemTaskStatusFailed, task.Status)
+		require.NoError(t, task.DecodeState(&progress))
+		assert.Equal(t, 2, progress.CampaignsProcessed)
+		_, err := model.RunRewardDistributionPass(context.Background(), 100)
+		require.NoError(t, err)
+		require.NoError(t, model.DB.First(&state, "campaign_id = ?", campaign.Id).Error)
+		assert.True(t, state.UsageDone)
+		var count int64
+		require.NoError(t, model.DB.Model(&model.UserReward{}).Count(&count).Error)
+		assert.EqualValues(t, 1, count)
+	})
 }
 
 func TestRewardDistributionHandlerCancellationLeavesDurableWorkForNextTask(t *testing.T) {
