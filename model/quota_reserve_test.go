@@ -103,12 +103,96 @@ func TestCreditPersistsBeforeCacheAndCacheSyncFailureReturnsSuccess(t *testing.T
 	})
 }
 
+func TestConcurrentSettlementRefreshCannotResurrectDebit(t *testing.T) {
+	for _, name := range []string{"reserve", "debit"} {
+		t.Run(name, func(t *testing.T) {
+			useUserCacheMiniRedis(t)
+			user := createReserveTestUser(t, 20)
+			token := createReserveTestToken(t, 20)
+			require.NoError(t, populateUserCache(user))
+			_, err := GetTokenByKey(token.Key, true)
+			require.NoError(t, err)
+
+			// A recovering peer owns the SQL row first. Its snapshot still
+			// contains 20, and it replaces the expired cache just before this
+			// request acquires the same row. The debit must hit that new hash.
+			const callback = "test:recover-before-debit"
+			require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+				switch tx.Statement.Table {
+				case "users":
+					tx.AddError(common.RDB.HSet(t.Context(), getUserCacheKey(user.Id),
+						"QuotaGeneration", common.GetUUID(), "Quota", 20).Err())
+				case "tokens":
+					tx.AddError(common.RDB.HSet(t.Context(), getTokenCacheKey(token.Key),
+						"QuotaGeneration", common.GetUUID(), "RemainQuota", 20, "UsedQuota", 0).Err())
+				}
+			}))
+			t.Cleanup(func() { assert.NoError(t, DB.Callback().Update().Remove(callback)) })
+			if name == "reserve" {
+				ok, err := TryReserveUserQuota(user.Id, 7)
+				require.NoError(t, err)
+				require.True(t, ok)
+				ok, err = TryReserveTokenQuota(token.Id, token.Key, 7, false)
+				require.NoError(t, err)
+				require.True(t, ok)
+			} else {
+				require.NoError(t, DecreaseUserQuota(user.Id, 7, true))
+				require.NoError(t, DecreaseTokenQuota(token.Id, token.Key, 7))
+			}
+			assert.Equal(t, 13, getUserQuotaFromDB(t, user.Id))
+			saved := getTokenFromDB(t, token.Id)
+			assert.Equal(t, 13, saved.RemainQuota)
+			assert.Equal(t, 7, saved.UsedQuota)
+			userCache, err := cacheGetUserBase(user.Id)
+			require.NoError(t, err)
+			assert.Equal(t, 13, userCache.Quota)
+			tokenCache, err := cacheGetTokenByKey(token.Key)
+			require.NoError(t, err)
+			assert.Equal(t, 13, tokenCache.RemainQuota)
+			assert.Equal(t, 7, tokenCache.UsedQuota)
+		})
+	}
+}
+
+func injectDebitOutcomeError(t *testing.T, mode string) error {
+	t.Helper()
+	db, err := DB.DB()
+	require.NoError(t, err)
+	pool := &batchOutcomeTestPool{DB: db, mode: mode, forced: errors.New("debit transaction acknowledgement lost")}
+	original, statement := DB.ConnPool, DB.Statement.ConnPool
+	DB.ConnPool, DB.Statement.ConnPool = pool, pool
+	t.Cleanup(func() { DB.ConnPool, DB.Statement.ConnPool = original, statement })
+	return pool.forced
+}
+
+func TestQuotaDebitUnknownRollbackDoesNotRetryCacheMiss(t *testing.T) {
+	server := useUserCacheMiniRedis(t)
+	user := createReserveTestUser(t, 20)
+	token := createReserveTestToken(t, 20)
+	forced := injectDebitOutcomeError(t, "rollback_unknown")
+
+	// Neither cache exists. Retrying after a lost rollback acknowledgement
+	// would refill and debit a new generation from an unconfirmed balance.
+	ok, err := TryReserveUserQuota(user.Id, 7)
+	assert.False(t, ok)
+	assert.ErrorIs(t, err, forced)
+	ok, err = TryReserveTokenQuota(token.Id, token.Key, 7, true)
+	assert.False(t, ok)
+	assert.ErrorIs(t, err, forced)
+	assert.False(t, server.Exists(getUserCacheKey(user.Id)))
+	assert.False(t, server.Exists(getTokenCacheKey(token.Key)))
+	assert.Equal(t, 20, getUserQuotaFromDB(t, user.Id))
+	saved := getTokenFromDB(t, token.Id)
+	assert.Equal(t, 20, saved.RemainQuota)
+	assert.Zero(t, saved.UsedQuota)
+}
+
 func TestCommittedDebitReportedAsErrorFencesCacheInsteadOfRestoringOldBalance(t *testing.T) {
 	t.Run("user delta", func(t *testing.T) {
 		server := useUserCacheMiniRedis(t)
 		user := createReserveTestUser(t, 20)
 		require.NoError(t, populateUserCache(user))
-		forcedErr := injectPostCommitUpdateError(t, "users")
+		forcedErr := injectDebitOutcomeError(t, "commit_applied")
 
 		err := DecreaseUserQuota(user.Id, 7, true)
 		assert.ErrorIs(t, err, forcedErr)
@@ -129,7 +213,7 @@ func TestCommittedDebitReportedAsErrorFencesCacheInsteadOfRestoringOldBalance(t 
 		token := createReserveTestToken(t, 20)
 		_, err := GetTokenByKey(token.Key, true)
 		require.NoError(t, err)
-		forcedErr := injectPostCommitUpdateError(t, "tokens")
+		forcedErr := injectDebitOutcomeError(t, "commit_applied")
 
 		err = DecreaseTokenQuota(token.Id, token.Key, 7)
 		assert.ErrorIs(t, err, forcedErr)
@@ -149,7 +233,7 @@ func TestCommittedDebitReportedAsErrorFencesCacheInsteadOfRestoringOldBalance(t 
 		server := useUserCacheMiniRedis(t)
 		user := createReserveTestUser(t, 20)
 		require.NoError(t, populateUserCache(user))
-		forcedErr := injectPostCommitUpdateError(t, "users")
+		forcedErr := injectDebitOutcomeError(t, "commit_applied")
 
 		reserved, err := TryReserveUserQuota(user.Id, 7)
 		assert.False(t, reserved)
@@ -164,7 +248,7 @@ func TestCommittedDebitReportedAsErrorFencesCacheInsteadOfRestoringOldBalance(t 
 		token := createReserveTestToken(t, 20)
 		_, err := GetTokenByKey(token.Key, true)
 		require.NoError(t, err)
-		forcedErr := injectPostCommitUpdateError(t, "tokens")
+		forcedErr := injectDebitOutcomeError(t, "commit_applied")
 
 		reserved, err := TryReserveTokenQuota(token.Id, token.Key, 7, false)
 		assert.False(t, reserved)
@@ -306,10 +390,10 @@ func TestReserveFailsClosedAndPreservesBalanceAcrossRedisRecovery(t *testing.T) 
 
 	reserved, err := TryReserveUserQuota(user.Id, 5)
 	assert.False(t, reserved)
-	assert.ErrorIs(t, err, ErrQuotaCacheUnavailable)
+	assert.Equal(t, ErrQuotaCacheUnavailable, err, "cache diagnostics must not reach relay clients")
 	reserved, err = TryReserveTokenQuota(token.Id, token.Key, 5, false)
 	assert.False(t, reserved)
-	assert.ErrorIs(t, err, ErrQuotaCacheUnavailable)
+	assert.Equal(t, ErrQuotaCacheUnavailable, err, "cache diagnostics must not reach relay clients")
 	assert.Equal(t, 20, getUserQuotaFromDB(t, user.Id))
 	assert.Equal(t, 20, getTokenFromDB(t, token.Id).RemainQuota)
 

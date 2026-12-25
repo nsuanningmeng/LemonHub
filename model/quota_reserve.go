@@ -367,20 +367,16 @@ func compensatePreparedUserQuotaCacheDelta(id int, delta int64, operation string
 	}
 }
 
-// persistUserQuotaDelta durably stores a delta already applied to Redis.
-func persistUserQuotaDelta(id int, delta int) error {
-	// Spendable balances are never queued only in process memory. Redis may
-	// expose the delta first, but the database write completes before success is
-	// returned so a process crash cannot resurrect quota after cache expiry.
-	return persistUserQuotaDeltaDirect(id, delta)
+func persistUserQuotaDeltaDirect(id int, delta int) error {
+	defer userQuotaWrites.lock(DB, id)()
+	return writeUserQuotaDelta(DB, id, delta)
 }
 
-func persistUserQuotaDeltaDirect(id int, delta int) error {
+func writeUserQuotaDelta(db *gorm.DB, id int, delta int) error {
 	if delta > common.MaxWalletQuota || delta < -common.MaxWalletQuota {
 		return common.ErrWalletQuotaOutOfRange
 	}
-	defer userQuotaWrites.lock(DB, id)()
-	query := DB.Model(&User{}).Where("id = ?", id)
+	query := db.Model(&User{}).Where("id = ?", id)
 	if delta > 0 {
 		query = query.Where("quota <= ?", common.MaxWalletQuota-delta)
 	} else if delta < 0 {
@@ -392,7 +388,7 @@ func persistUserQuotaDeltaDirect(id int, delta int) error {
 	}
 	if result.RowsAffected != 1 {
 		var user User
-		if err := DB.Select("id").First(&user, id).Error; err != nil {
+		if err := db.Select("id").First(&user, id).Error; err != nil {
 			return err
 		}
 		return common.ErrWalletQuotaOutOfRange
@@ -401,11 +397,11 @@ func persistUserQuotaDeltaDirect(id int, delta int) error {
 }
 
 func persistTokenQuotaDelta(id int, delta int) error {
-	return persistTokenQuotaDeltaDirect(id, delta)
+	return writeTokenQuotaDelta(DB, id, delta)
 }
 
-func persistTokenQuotaDeltaDirect(id int, delta int) error {
-	result := DB.Model(&Token{}).Where("id = ?", id).Updates(
+func writeTokenQuotaDelta(db *gorm.DB, id int, delta int) error {
+	result := db.Model(&Token{}).Where("id = ?", id).Updates(
 		map[string]interface{}{
 			"remain_quota":  gorm.Expr("remain_quota + ?", delta),
 			"used_quota":    gorm.Expr("used_quota - ?", delta),
@@ -421,9 +417,145 @@ func persistTokenQuotaDeltaDirect(id int, delta int) error {
 	return nil
 }
 
-// applyUserQuotaDelta makes the cache delta visible first, then durably writes
-// the same delta before returning. A failed database write synchronously
-// compensates Redis.
+// A Redis-backed debit always refers to exactly one wallet or token. Both
+// the SQL row and the live cache must have enough quota for a reservation.
+type quotaDebit struct {
+	userID, tokenID int
+	tokenKey        string
+	amount          int
+	reserve         bool
+}
+
+func (d quotaDebit) apply() (bool, error) {
+	result, err := guardedQuotaMutation(d.userID, d.tokenKey, d.attempt)
+	if err == nil && result == cacheQuotaMiss {
+		// No transaction or row lock may be held during hydration. A competing
+		// settlement might itself need the same connection or writer lock.
+		if d.userID > 0 {
+			if hasPendingBatchUpdate(BatchUpdateTypeUserQuota, d.userID) {
+				return false, ErrQuotaCacheUnavailable
+			}
+			_, err = GetUserCache(d.userID)
+		} else {
+			if hasPendingBatchUpdate(BatchUpdateTypeTokenQuota, d.tokenID) {
+				return false, ErrQuotaCacheUnavailable
+			}
+			_, err = GetTokenByKey(d.tokenKey, true)
+		}
+		if err != nil {
+			return false, ErrQuotaCacheUnavailable
+		}
+		result, err = guardedQuotaMutation(d.userID, d.tokenKey, d.attempt)
+	}
+	if errors.Is(err, ErrQuotaCacheUnavailable) {
+		if !errors.Is(err, errQuotaMutationPending) {
+			common.SysError(fmt.Sprintf("quota debit cache unavailable: user=%d token=%d error=%v", d.userID, d.tokenID, err))
+		}
+		return false, ErrQuotaCacheUnavailable
+	}
+	if err != nil {
+		return false, err
+	}
+	if d.reserve && result == cacheQuotaInsufficient {
+		return false, nil
+	}
+	if result != cacheQuotaOK {
+		return false, ErrQuotaCacheUnavailable
+	}
+	return true, nil
+}
+
+// Stage the debit under the same writer lock used to recover a settlement.
+// A recovery can then only publish the balance before this Lua command or
+// after its SQL outcome. Redis still has the final veto before COMMIT.
+func (d quotaDebit) attempt() (result cacheQuotaResult, err error) {
+	if d.userID > 0 {
+		if err := resolveUserQuotaCacheUncertainty(d.userID); err != nil {
+			return cacheQuotaFenced, err
+		}
+		defer userQuotaWrites.lock(DB, d.userID)()
+	} else {
+		if d.tokenID <= 0 || d.tokenKey == "" {
+			return cacheQuotaFenced, ErrQuotaCacheUnavailable
+		}
+		if err := resolveTaskBillingTokenQuotaFences(d.tokenKey, d.tokenID); err != nil {
+			return cacheQuotaFenced, err
+		}
+	}
+
+	tx := DB.Session(&gorm.Session{SkipDefaultTransaction: true}).Begin()
+	if tx.Error != nil {
+		return cacheQuotaFenced, tx.Error
+	}
+	commitAttempted := false
+	defer func() {
+		if commitAttempted {
+			return
+		}
+		if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
+			err = errors.Join(err, rollbackErr)
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if invalidateErr := d.invalidate(context.Background()); invalidateErr != nil {
+				common.SysError(fmt.Sprintf("failed to invalidate missing quota row: user=%d token=%d error=%v", d.userID, d.tokenID, invalidateErr))
+			}
+		}
+	}()
+	ok, err := d.stage(tx)
+	if err != nil || !ok {
+		return cacheQuotaInsufficient, err
+	}
+
+	switch {
+	case d.userID > 0 && d.reserve:
+		result, err = cacheTryReserveUserQuota(d.userID, int64(d.amount))
+	case d.userID > 0:
+		result, err = cacheApplyUserQuotaDelta(d.userID, -int64(d.amount))
+	case d.reserve:
+		result, err = cacheTryReserveTokenQuota(d.tokenID, d.tokenKey, int64(d.amount))
+	default:
+		result, err = cacheApplyTokenQuotaDelta(d.tokenID, d.tokenKey, -int64(d.amount))
+	}
+	if err != nil || result != cacheQuotaOK {
+		// Only a confirmed rollback and an explicit no-write Redis response
+		// may lead to another attempt. A lost Lua reply cannot be replayed.
+		if err != nil {
+			err = errors.Join(ErrQuotaCacheUnavailable, err)
+		}
+		return result, err
+	}
+	err = tx.Commit().Error
+	commitAttempted = true
+	if err != nil {
+		// A lost COMMIT reply may precede the database's final decision.
+		// Do not immediately evict the conservative Redis debit.
+		d.reconcileUnknownCommit()
+		return cacheQuotaFenced, err
+	}
+	return cacheQuotaOK, nil
+}
+
+func (d quotaDebit) stage(tx *gorm.DB) (bool, error) {
+	if d.userID > 0 {
+		if !d.reserve {
+			return true, writeUserQuotaDelta(tx, d.userID, -d.amount)
+		}
+		ok, err := reserveUserQuotaDB(tx, d.userID, d.amount)
+		if !ok && err == nil {
+			err = tx.Select("id").First(&User{}, d.userID).Error
+		}
+		return ok, err
+	}
+	if !d.reserve {
+		return true, writeTokenQuotaDelta(tx, d.tokenID, -d.amount)
+	}
+	ok, err := reserveTokenQuotaDB(tx, d.tokenID, d.amount)
+	if !ok && err == nil {
+		err = tx.Select("id").First(&Token{}, d.tokenID).Error
+	}
+	return ok, err
+}
+
 func applyUserQuotaDelta(id int, delta int, forceDB bool) error {
 	if delta > common.MaxWalletQuota || delta < -common.MaxWalletQuota {
 		return common.ErrWalletQuotaOutOfRange
@@ -468,32 +600,8 @@ func applyUserQuotaDelta(id int, delta int, forceDB bool) error {
 	if !common.RedisEnabled {
 		return persist(id, delta)
 	}
-	result, err := debitUserQuotaCache(id, -delta, false)
-	if err == nil && result == cacheQuotaMiss {
-		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeUserQuota, id) {
-			return fmt.Errorf("%w: user %d", ErrQuotaCacheUnavailable, id)
-		}
-		if _, hydrateErr := GetUserCache(id); hydrateErr == nil {
-			result, err = debitUserQuotaCache(id, -delta, false)
-		} else {
-			err = hydrateErr
-		}
-	}
-	if err != nil || result != cacheQuotaOK {
-		// Once Redis is enabled its live hash may survive an outage. Writing only
-		// the database here would let that stale hash authorize the old balance
-		// when Redis recovers, so every cache-authoritative mutation fails closed.
-		return fmt.Errorf("%w: user %d", ErrQuotaCacheUnavailable, id)
-	}
-
-	if err := persist(id, delta); err != nil {
-		// The driver may report an error after the statement committed. Restoring
-		// a debit in Redis would then expose the old higher balance. Fence and
-		// discard the mirror; the next mutation rehydrates the actual DB outcome.
-		_ = fenceUserQuotaCacheUncertainty(id, "user_quota_persist_error")
-		return err
-	}
-	return nil
+	_, err := (quotaDebit{userID: id, amount: -delta}).apply()
+	return err
 }
 
 // applyTokenQuotaDelta is the token counterpart of applyUserQuotaDelta. It
@@ -503,8 +611,8 @@ func applyTokenQuotaDelta(id int, key string, delta int) error {
 		return nil
 	}
 	if delta > 0 {
-		generation := captureQuotaCacheGeneration(getTokenCacheKey(key), "RemainQuota", id)
-		if err := persistTokenQuotaDeltaDirect(id, delta); err != nil {
+		generation := captureQuotaCacheGeneration(getTokenCacheKey(key), "RemainQuota", id, false)
+		if err := persistTokenQuotaDelta(id, delta); err != nil {
 			return err
 		}
 		if !common.RedisEnabled || generation == "" {
@@ -528,41 +636,21 @@ func applyTokenQuotaDelta(id int, key string, delta int) error {
 		return nil
 	}
 	if !common.RedisEnabled {
-		return persistTokenQuotaDeltaDirect(id, delta)
+		return persistTokenQuotaDelta(id, delta)
 	}
-	result, err := debitTokenQuotaCache(id, key, -delta, false)
-	if err == nil && result == cacheQuotaMiss {
-		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeTokenQuota, id) {
-			return fmt.Errorf("%w: token %d", ErrQuotaCacheUnavailable, id)
-		}
-		if _, hydrateErr := GetTokenByKey(key, true); hydrateErr == nil {
-			result, err = debitTokenQuotaCache(id, key, -delta, false)
-		} else {
-			err = hydrateErr
-		}
-	}
-	if err != nil || result != cacheQuotaOK {
-		return fmt.Errorf("%w: token %d", ErrQuotaCacheUnavailable, id)
-	}
-
-	if err := persistTokenQuotaDelta(id, delta); err != nil {
-		if fenceErr := invalidateTokenCacheForMutation(key); fenceErr != nil {
-			common.SysError(fmt.Sprintf("failed to fence token quota after uncertain debit: token=%d error=%v", id, fenceErr))
-		}
-		return err
-	}
-	return nil
+	_, err := (quotaDebit{tokenID: id, tokenKey: key, amount: -delta}).apply()
+	return err
 }
 
-func reserveUserQuotaDB(id int, quota int) (bool, error) {
-	result := DB.Model(&User{}).
+func reserveUserQuotaDB(db *gorm.DB, id int, quota int) (bool, error) {
+	result := db.Model(&User{}).
 		Where("id = ? AND quota >= ?", id, quota).
 		Update("quota", gorm.Expr("quota - ?", quota))
 	return result.RowsAffected == 1, result.Error
 }
 
-func reserveTokenQuotaDB(id int, quota int) (bool, error) {
-	result := DB.Model(&Token{}).
+func reserveTokenQuotaDB(db *gorm.DB, id int, quota int) (bool, error) {
+	result := db.Model(&Token{}).
 		Where("id = ? AND remain_quota >= ?", id, quota).
 		Updates(map[string]interface{}{
 			"remain_quota":  gorm.Expr("remain_quota - ?", quota),
@@ -583,31 +671,9 @@ func TryReserveUserQuota(id int, quota int) (bool, error) {
 		return true, nil
 	}
 	if !common.RedisEnabled {
-		return reserveUserQuotaDB(id, quota)
+		return reserveUserQuotaDB(DB, id, quota)
 	}
-	result, err := debitUserQuotaCache(id, quota, true)
-	if err == nil && result == cacheQuotaMiss {
-		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeUserQuota, id) {
-			return false, ErrQuotaCacheUnavailable
-		}
-		if _, hydrateErr := GetUserCache(id); hydrateErr == nil {
-			result, err = debitUserQuotaCache(id, quota, true)
-		}
-	}
-	if err != nil || result == cacheQuotaMiss || result == cacheQuotaFenced {
-		// A Redis error does not prove that the old hash disappeared. Database
-		// fallback would debit only the row while the surviving hash can spend
-		// the pre-outage balance after recovery.
-		return false, fmt.Errorf("%w: user %d", ErrQuotaCacheUnavailable, id)
-	}
-	if result == cacheQuotaInsufficient {
-		return false, nil
-	}
-	if err = persistUserQuotaDelta(id, -quota); err != nil {
-		_ = fenceUserQuotaCacheUncertainty(id, "user_quota_reserve_persist_error")
-		return false, err
-	}
-	return true, nil
+	return (quotaDebit{userID: id, amount: quota, reserve: true}).apply()
 }
 
 // TryReserveTokenQuota atomically checks and deducts a token quota. Unlimited
@@ -620,31 +686,11 @@ func TryReserveTokenQuota(id int, key string, quota int, unlimited bool) (bool, 
 		return true, nil
 	}
 	if unlimited {
-		return true, DecreaseTokenQuota(id, key, quota)
+		err := DecreaseTokenQuota(id, key, quota)
+		return err == nil, err
 	}
 	if !common.RedisEnabled {
-		return reserveTokenQuotaDB(id, quota)
+		return reserveTokenQuotaDB(DB, id, quota)
 	}
-	result, err := debitTokenQuotaCache(id, key, quota, true)
-	if err == nil && result == cacheQuotaMiss {
-		if common.BatchUpdateEnabled && hasPendingBatchUpdate(BatchUpdateTypeTokenQuota, id) {
-			return false, ErrQuotaCacheUnavailable
-		}
-		if _, hydrateErr := GetTokenByKey(key, true); hydrateErr == nil {
-			result, err = debitTokenQuotaCache(id, key, quota, true)
-		}
-	}
-	if err != nil || result == cacheQuotaMiss || result == cacheQuotaFenced {
-		return false, fmt.Errorf("%w: token %d", ErrQuotaCacheUnavailable, id)
-	}
-	if result == cacheQuotaInsufficient {
-		return false, nil
-	}
-	if err = persistTokenQuotaDelta(id, -quota); err != nil {
-		if fenceErr := invalidateTokenCacheForMutation(key); fenceErr != nil {
-			common.SysError(fmt.Sprintf("failed to fence token quota after uncertain reserve: token=%d error=%v", id, fenceErr))
-		}
-		return false, err
-	}
-	return true, nil
+	return (quotaDebit{tokenID: id, tokenKey: key, amount: quota, reserve: true}).apply()
 }

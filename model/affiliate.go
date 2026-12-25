@@ -417,12 +417,6 @@ func reverseAffiliateFirstBonus(inviteeId int) error {
 				if quotaErr != nil {
 					return quotaErr
 				}
-				applied, cacheErr := applyPreparedUserQuotaCacheDelta(inviteeId, -int64(inviteeRewardQuota), &cacheGeneration)
-				if cacheErr != nil {
-					return cacheErr
-				}
-				cacheApplied = applied
-				cacheDelta = -int64(inviteeRewardQuota)
 			}
 
 			// The reversal marker's unique index (trade_no, kind) is the hard idempotency boundary
@@ -469,6 +463,13 @@ func reverseAffiliateFirstBonus(inviteeId int) error {
 				if inviteeUpdate.RowsAffected != 1 {
 					return common.ErrWalletQuotaOutOfRange
 				}
+				// Serialize the cache debit with recovery under the invitee row lock.
+				applied, cacheErr := applyPreparedUserQuotaCacheDelta(inviteeId, -int64(inviteeRewardQuota), &cacheGeneration)
+				if cacheErr != nil {
+					return cacheErr
+				}
+				cacheApplied = applied
+				cacheDelta = -int64(inviteeRewardQuota)
 			}
 			inviterId = fb.InviterId
 			callbackCompleted = true

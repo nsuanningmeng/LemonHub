@@ -51,16 +51,7 @@ func writeUserCache(user *UserBase, includeQuota bool) error {
 }
 
 func writeUserCacheUnderQuotaFence(user *UserBase, includeQuota bool, quotaFenceToken string) error {
-	return writeUserCacheWithTaskBillingFences(context.Background(), user, includeQuota, quotaFenceToken, nil)
-}
-
-func writeUserCacheUnderTaskBillingFences(
-	user *UserBase,
-	includeQuota bool,
-	fenceValues []string,
-	releaseTaskFences bool,
-) error {
-	return writeUserCacheWithTaskBillingFences(context.Background(), user, includeQuota, "", fenceValues, releaseTaskFences)
+	return writeUserCacheWithTaskBillingFences(context.Background(), user, includeQuota, quotaFenceToken, nil, keepQuotaFences)
 }
 
 func writeUserCacheWithTaskBillingFences(
@@ -69,7 +60,7 @@ func writeUserCacheWithTaskBillingFences(
 	includeQuota bool,
 	quotaFenceToken string,
 	fenceValues []string,
-	releaseTaskFences ...bool,
+	action quotaFenceAction,
 ) error {
 	if user == nil || user.Id <= 0 || !common.RedisEnabled {
 		return nil
@@ -112,6 +103,9 @@ else
     end
   end
 end
+if ARGV[16] == 'recover' and (quota_fence or redis.call('EXISTS', KEYS[1]) == 1) then
+  return -1
+end
 if pending > incoming or committed > incoming or current > incoming then
   return 0
 end
@@ -135,19 +129,15 @@ if ARGV[11] == '1' and redis.call('HEXISTS', KEYS[1], 'Quota') == 0 then
   redis.call('HSET', KEYS[1], 'QuotaGeneration', ARGV[17 + task_fence_count])
 end
 redis.call('EXPIRE', KEYS[1], ARGV[13])
-if task_fence_count > 0 and ARGV[16] == '1' then
+if task_fence_count > 0 and (ARGV[16] == 'release' or ARGV[16] == 'recover') then
   redis.call('DEL', KEYS[5])
 end
 return 1`
-	releaseTaskFencesArg := "0"
-	if len(releaseTaskFences) > 0 && releaseTaskFences[0] {
-		releaseTaskFencesArg = "1"
-	}
 	args := []interface{}{
 		user.AuthVersion, user.Id, user.Group, user.Email, user.Status, user.Role,
 		user.Username, user.Setting, user.SiteId, user.CacheSchema, includeQuotaArg, user.Quota, ttl, quotaFenceToken,
 		len(fenceValues),
-		releaseTaskFencesArg,
+		string(action),
 	}
 	for _, fenceValue := range fenceValues {
 		args = append(args, fenceValue)
@@ -332,7 +322,7 @@ func publishUserAuthCache(db *gorm.DB, userId int) error {
 	// Same-version profile/group changes can race. Re-read after publishing
 	// so a delayed writer repairs newer metadata that it may have replaced.
 	for range 3 {
-		if err := writeUserCacheWithTaskBillingFences(ctx, current.ToBaseUser(), false, "", nil); err != nil {
+		if err := writeUserCacheWithTaskBillingFences(ctx, current.ToBaseUser(), false, "", nil, keepQuotaFences); err != nil {
 			return err
 		}
 		var verified User
@@ -344,7 +334,7 @@ func publishUserAuthCache(db *gorm.DB, userId int) error {
 		}
 		current = verified
 	}
-	if err := writeUserCacheWithTaskBillingFences(ctx, current.ToBaseUser(), false, "", nil); err != nil {
+	if err := writeUserCacheWithTaskBillingFences(ctx, current.ToBaseUser(), false, "", nil, keepQuotaFences); err != nil {
 		return err
 	}
 	return fmt.Errorf("user metadata changed repeatedly during cache refresh")

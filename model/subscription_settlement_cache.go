@@ -9,11 +9,9 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-// Unlike older uncertainty resolvers, subscription settlement fences preserve
-// the live hash. Reloading DB here could erase another request's Redis debit
-// whose synchronous SQL write is still in flight. Uncertain fences therefore
-// require explicit reconciliation; a terminal SQL receipt alone is not enough
-// to prove whether an interrupted Redis command applied.
+// An interrupted Redis command may have applied even if its reply was lost.
+// Never replay it or repair a live hash from a SQL receipt. Once the hash
+// expires, a subsequent reader can rebuild it under the balance writer lock.
 var errSubscriptionCacheRejected = errors.New("subscription cache delta was not applied")
 
 const subscriptionBillingFencePrefix = "inflight:subscription-billing|"
@@ -240,5 +238,5 @@ return 1`
 }
 
 func (m *subscriptionBillingCacheMutation) report() {
-	common.SysError(fmt.Sprintf("subscription billing cache requires reconciliation: fence=%s target=%s user=%d token=%d delta=%d; automatic cache reload disabled", m.target.operationFence, m.target.kind, m.target.userId, m.target.tokenId, m.target.delta))
+	common.SysError(fmt.Sprintf("subscription billing cache requires reconciliation: fence=%s target=%s user=%d token=%d delta=%d; awaiting locked recovery after cache expiry", m.target.operationFence, m.target.kind, m.target.userId, m.target.tokenId, m.target.delta))
 }

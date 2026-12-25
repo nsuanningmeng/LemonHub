@@ -645,16 +645,6 @@ func ReverseStripeTopUp(paymentIntent string, refundedMinor int64, chargeMinor i
 				callbackCompleted = true
 				return nil // duplicate/idempotent: nothing to change
 			}
-			if delta > 0 {
-				applied, err := applyPreparedUserQuotaCacheDelta(topUp.UserId, -delta, &cacheGeneration)
-				if err != nil {
-					return err
-				}
-				cacheApplied = applied
-				cacheDelta = -delta
-				cacheUserId = topUp.UserId
-				expectedClawed = desired
-			}
 
 			// Atomic claim: only the transaction that still observes the same
 			// clawed_back_quota wins; a concurrent winner makes RowsAffected == 0.
@@ -682,6 +672,15 @@ func ReverseStripeTopUp(paymentIntent string, refundedMinor int64, chargeMinor i
 					}
 					return ErrTopUpQuotaLimitExceeded
 				}
+				// Serialize the cache debit with recovery under the wallet row lock.
+				applied, err := applyPreparedUserQuotaCacheDelta(topUp.UserId, -delta, &cacheGeneration)
+				if err != nil {
+					return err
+				}
+				cacheApplied = applied
+				cacheDelta = -delta
+				cacheUserId = topUp.UserId
+				expectedClawed = desired
 			}
 			clawedDelta = delta
 			userId, paymentMethod, tradeNo, newStatus = topUp.UserId, topUp.PaymentMethod, topUp.TradeNo, target

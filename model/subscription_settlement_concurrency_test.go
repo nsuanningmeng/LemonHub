@@ -2,10 +2,8 @@ package model
 
 import (
 	"context"
-	"sync"
 	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/stretchr/testify/assert"
@@ -20,45 +18,11 @@ func TestSubscriptionReserveRejectsQuotaAlreadyReservedByConcurrentRequest(t *te
 	_, err := GetTokenByKey(fixture.token.Key, true)
 	require.NoError(t, err)
 
-	entered, release := make(chan struct{}), make(chan struct{})
-	type reserveResult struct {
-		reserved bool
-		err      error
-	}
-	done := make(chan reserveResult, 1)
-	var releaseOnce sync.Once
-	var blocked atomic.Bool
-	const callback = "test:subscription-concurrent-token-reserve"
-	require.NoError(t, DB.Callback().Update().Before("gorm:begin_transaction").Register(callback, func(tx *gorm.DB) {
-		if tx.Statement.Table == "tokens" && blocked.CompareAndSwap(false, true) {
-			// The other real request already reserved Redis quota, but has not
-			// opened its SQL transaction. A DB-only allowance check is stale.
-			close(entered)
-			<-release
-		}
-	}))
-	drained := false
-	t.Cleanup(func() {
-		releaseOnce.Do(func() { close(release) })
-		if !drained {
-			select {
-			case result := <-done:
-				assert.NoError(t, result.err)
-			case <-time.After(2 * time.Second):
-				t.Error("concurrent token reservation did not finish cleanup")
-			}
-		}
-		assert.NoError(t, DB.Callback().Update().Remove(callback))
-	})
-	go func() {
-		reserved, err := TryReserveTokenQuota(fixture.token.Id, fixture.token.Key, 80, false)
-		done <- reserveResult{reserved: reserved, err: err}
-	}()
-	select {
-	case <-entered:
-	case <-time.After(2 * time.Second):
-		t.Fatal("concurrent request did not reach its SQL persistence stage")
-	}
+	// A stale-low live hash (e.g. an earlier Redis reply was lost) still
+	// guards spending even if SQL reports the original higher balance.
+	result, err := cacheTryReserveTokenQuota(fixture.token.Id, fixture.token.Key, 80)
+	require.NoError(t, err)
+	require.Equal(t, cacheQuotaOK, result)
 
 	fixture.params.ActualQuota = 90 // Extra 30 exceeds the 20 left in the live cache.
 	_, err = ReserveSubscriptionBilling(fixture.params)
@@ -71,15 +35,7 @@ func TestSubscriptionReserveRejectsQuotaAlreadyReservedByConcurrentRequest(t *te
 	assert.EqualValues(t, 60, sub.AmountUsed, "rejected token allowance must roll back the subscription reservation")
 	assert.Equal(t, 100, getTokenFromDB(t, fixture.token.Id).RemainQuota)
 
-	releaseOnce.Do(func() { close(release) })
-	select {
-	case result := <-done:
-		drained = true
-		require.NoError(t, result.err)
-		assert.True(t, result.reserved)
-	case <-time.After(2 * time.Second):
-		t.Fatal("concurrent token reservation did not persist")
-	}
+	require.NoError(t, persistTokenQuotaDelta(fixture.token.Id, -80))
 	assert.Equal(t, 20, getTokenFromDB(t, fixture.token.Id).RemainQuota)
 }
 

@@ -209,12 +209,6 @@ func ApplyTaskBillingStage(p TaskBillingStageParams) (bool, error) {
 		if err := validateTaskBillingOperationState(tx, p); err != nil {
 			return err
 		}
-		if cacheTarget.delta < 0 {
-			if err := applyTaskBillingCacheDelta(cacheTarget); err != nil {
-				return err
-			}
-			cacheDebited = true
-		}
 
 		switch p.Stage {
 		case TaskBillingStageFunding:
@@ -237,6 +231,14 @@ func ApplyTaskBillingStage(p TaskBillingStageParams) (bool, error) {
 				return err
 			}
 			cacheTarget.tokenUsedDelta = int64(tokenUsedDelta)
+		}
+
+		// The balance row must be locked before changing its Redis mirror.
+		if cacheTarget.delta < 0 {
+			if err := applyTaskBillingCacheDelta(cacheTarget); err != nil {
+				return err
+			}
+			cacheDebited = true
 		}
 
 		if ledger == nil {
@@ -368,12 +370,6 @@ func UndoTaskBillingStage(p TaskBillingStageParams) (bool, error) {
 		inverse.TokenKey = p.TokenKey
 		inverse.Delta = -ledger.Delta
 		cacheTarget.tokenUsedDelta = -int64(ledger.TokenUsedDelta)
-		if cacheTarget.delta < 0 {
-			if err := applyTaskBillingCacheDelta(cacheTarget); err != nil {
-				return err
-			}
-			cacheDebited = true
-		}
 		if p.Stage == TaskBillingStageFunding {
 			if err := applyTaskFundingDelta(tx, inverse); err != nil {
 				return err
@@ -384,6 +380,14 @@ func UndoTaskBillingStage(p TaskBillingStageParams) (bool, error) {
 				return err
 			}
 		}
+		// The balance row must be locked before changing its Redis mirror.
+		if cacheTarget.delta < 0 {
+			if err := applyTaskBillingCacheDelta(cacheTarget); err != nil {
+				return err
+			}
+			cacheDebited = true
+		}
+
 		if err := tx.Model(ledger).Updates(map[string]interface{}{
 			"attempt_id": attemptId,
 			"undone":     true,
@@ -790,9 +794,9 @@ func prepareTaskBillingCacheDebitWithTarget(target taskBillingCacheMutation) (ta
 
 func captureTaskBillingCacheGeneration(target *taskBillingCacheMutation) {
 	if target.kind == taskBillingCacheUser {
-		target.creditGeneration = captureUserQuotaCacheGeneration(target.userId)
+		target.creditGeneration = captureQuotaCacheGeneration(getUserCacheKey(target.userId), "Quota", target.userId, target.delta < 0)
 	} else if target.kind == taskBillingCacheToken {
-		target.creditGeneration = captureQuotaCacheGeneration(getTokenCacheKey(target.tokenKey), "RemainQuota", target.tokenId)
+		target.creditGeneration = captureQuotaCacheGeneration(getTokenCacheKey(target.tokenKey), "RemainQuota", target.tokenId, target.delta < 0)
 	}
 }
 
@@ -872,6 +876,7 @@ if redis.call('EXISTS', KEYS[2]) == 1 then
   return -2
 end
 local task_fence_count = redis.call('SCARD', KEYS[3])
+if task_fence_count == 0 and ARGV[5] == '` + subscriptionBillingFencePrefix + `' then return -2 end
 if task_fence_count > 0 then
   if ARGV[4] == '' or redis.call('SISMEMBER', KEYS[3], ARGV[4]) == 0 then
     return -2
@@ -914,6 +919,7 @@ func cacheApplyTaskUserQuotaDelta(target taskBillingCacheMutation) (cacheQuotaRe
 
 const taskTokenQuotaDeltaScript = `
 local task_fence_count = redis.call('SCARD', KEYS[2])
+if task_fence_count == 0 and ARGV[6] == '` + subscriptionBillingFencePrefix + `' then return -2 end
 if task_fence_count > 0 then
   if ARGV[5] == '' or redis.call('SISMEMBER', KEYS[2], ARGV[5]) == 0 then
     return -2

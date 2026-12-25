@@ -108,14 +108,14 @@ func populateUserCacheAfterTaskBillingFences(user User, fenceValues []string) er
 	if !common.RedisEnabled {
 		return nil
 	}
-	return writeUserCacheUnderTaskBillingFences(user.ToBaseUser(), true, fenceValues, true)
+	return writeUserCacheWithTaskBillingFences(context.Background(), user.ToBaseUser(), true, "", fenceValues, releaseQuotaFences)
 }
 
 func populateUserCacheWhileTaskBillingFences(user User, fenceValues []string) error {
 	if !common.RedisEnabled {
 		return nil
 	}
-	return writeUserCacheUnderTaskBillingFences(user.ToBaseUser(), true, fenceValues, false)
+	return writeUserCacheWithTaskBillingFences(context.Background(), user.ToBaseUser(), true, "", fenceValues, keepQuotaFences)
 }
 
 // updateUserCache refreshes non-quota user cache fields.
@@ -156,32 +156,30 @@ func getUserCache(userId int) (*UserBase, error) {
 		}
 	}
 
-	// Redis misses and read failures both fall back to the shared database. A
-	// version fence newer than the database is the one exception: allowing that
-	// snapshot would re-authorize a user while a restrictive update is pending.
-	user, err := GetUserById(userId, false)
+	if !common.RedisEnabled {
+		user, err := GetUserById(userId, false)
+		if err != nil {
+			return nil, err
+		}
+		return user.ToBaseUser(), nil
+	}
+
+	// The signed publisher checks both authorization floors and the quota
+	// fences atomically. A failed fill must never expose a stale SQL balance.
+	var user User
+	query := DB.Model(&User{}).Omit("password", "access_token").Where("id = ?", userId)
+	err = withLockedQuotaSnapshot(query, &user, func(ctx context.Context) error {
+		err := writeUserCacheWithTaskBillingFences(ctx, user.ToBaseUser(), true, "", nil, keepQuotaFences)
+		if err != nil && !errors.Is(err, ErrUserAuthCachePending) && !errors.Is(err, ErrQuotaCacheUnavailable) {
+			return fmt.Errorf("%w: failed to populate user %d cache", ErrQuotaCacheUnavailable, userId)
+		}
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	if common.RedisEnabled {
-		floor, floorErr := getUserAuthVersionFloor(userId)
-		if floorErr == nil && floor > user.AuthVersion {
-			return nil, ErrUserAuthCachePending
-		}
-		if err := populateUserCache(*user); err != nil {
-			if errors.Is(err, ErrUserAuthCachePending) || errors.Is(err, ErrQuotaCacheUnavailable) {
-				return nil, err
-			}
-			// Redis is authoritative for spendable quota. Returning the database
-			// snapshot after an unverified cache fill could expose a stale-high
-			// balance if a quota fence appeared after the database read.
-			return nil, fmt.Errorf("%w: failed to populate user %d cache: %v", ErrQuotaCacheUnavailable, userId, err)
-		}
-		// Hydration preserves an existing live wallet. Return that balance
-		// (and recheck the auth/settlement fences) on the first read as well.
-		return cacheGetUserBase(userId)
-	}
-	return user.ToBaseUser(), nil
+	// A live wallet is preserved during metadata repair. Use its counters.
+	return cacheGetUserBase(userId)
 }
 
 func cacheGetUserBase(userId int) (*UserBase, error) {
@@ -284,22 +282,23 @@ func syncCreditUserQuotaCache(userId int, quota int, operation string, generatio
 // this generation may receive the subsequent delta. Missing/unavailable caches
 // may temporarily stay stale-low; they must never receive an unproven credit.
 func captureUserQuotaCacheGeneration(userId int) string {
-	return captureQuotaCacheGeneration(getUserCacheKey(userId), "Quota", userId)
+	return captureQuotaCacheGeneration(getUserCacheKey(userId), "Quota", userId, false)
 }
 
-func captureQuotaCacheGeneration(cacheKey string, quotaField string, id int) string {
+func captureQuotaCacheGeneration(cacheKey string, quotaField string, id int, settlementDebit bool) string {
 	if !common.RedisEnabled {
 		return ""
 	}
-	const script = `
+	const script = settlementBalanceTTLLua + `
 if redis.call('HGET', KEYS[1], 'Id') ~= ARGV[1]
   or redis.call('HEXISTS', KEYS[1], ARGV[3]) == 0 then
   return ''
 end
 redis.call('HSETNX', KEYS[1], 'QuotaGeneration', ARGV[2])
+if ARGV[4] == '1' then keepBalanceAlive(KEYS[1]) end
 return redis.call('HGET', KEYS[1], 'QuotaGeneration')`
 	generation, err := common.RDB.Eval(context.Background(), script,
-		[]string{cacheKey}, id, common.GetUUID(), quotaField).Text()
+		[]string{cacheKey}, id, common.GetUUID(), quotaField, settlementDebit).Text()
 	if err != nil {
 		return ""
 	}

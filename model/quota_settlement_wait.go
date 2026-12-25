@@ -7,11 +7,22 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"golang.org/x/sync/singleflight"
 )
 
 // Set only for an explicit preflight rejection, never for an unknown Redis
-// acknowledgement. SQL writes and generation capture stay outside retries.
+// acknowledgement or an unresolved SQL outcome.
 var errQuotaMutationPending = fmt.Errorf("%w: quota settlement in progress", ErrQuotaCacheUnavailable)
+
+// Preserve the balance while a debit waits for its SQL row lock, then again
+// while the owner is settling. Never change signed metadata or owner expiry.
+const settlementBalanceTTLLua = `
+redis.replicate_commands()
+local function keepBalanceAlive(key)
+  local ttl = redis.call('PTTL', key)
+  if ttl >= 0 and ttl < 10000 then redis.call('PEXPIRE', key, 10000) end
+end
+`
 
 // Task operations refresh balances from SQL, while response settlements
 // preserve the live hash and apply only their own deltas. They cannot share
@@ -24,9 +35,11 @@ func registerBillingFence(key, owner, cacheKey, generation string) (bool, error)
 		keys = append(keys, cacheKey)
 		allowed, peer = peer, allowed
 	}
-	const register = `
-redis.replicate_commands()
-if redis.call('SCARD', KEYS[1]) > 64 then return -1 end
+	const register = settlementBalanceTTLLua + `
+-- Apply the cap only to additions. Existing tasks must be able to resume
+-- even in a legacy set of 65 owners, subject to the same peer checks.
+local count = redis.call('SCARD', KEYS[1])
+if count > 65 or (count >= 64 and redis.call('SISMEMBER', KEYS[1], ARGV[1]) == 0) then return -1 end
 for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do
   if string.sub(member, 1, string.len(ARGV[3])) ~= ARGV[3] then
     if string.sub(member, 1, string.len(ARGV[4])) == ARGV[4] then return -2 end
@@ -35,8 +48,7 @@ for _, member in ipairs(redis.call('SMEMBERS', KEYS[1])) do
 end
 if KEYS[2] then
   if redis.call('HGET', KEYS[2], 'QuotaGeneration') ~= ARGV[2] then return 0 end
-  local ttl = redis.call('PTTL', KEYS[2])
-  if ttl >= 0 and ttl < 10000 then redis.call('PEXPIRE', KEYS[2], 10000) end
+  keepBalanceAlive(KEYS[2])
 end
 return redis.call('SADD', KEYS[1], ARGV[1])`
 	deadline := time.Now().Add(100 * time.Millisecond)
@@ -55,18 +67,22 @@ return redis.call('SADD', KEYS[1], ARGV[1])`
 	}
 }
 
-// Ordinary spending waits only for the live, additive settlement owners.
-// A missing marker means its owner already finished. Never clear a marker,
-// reload from SQL, or wait on unrelated task or commit-uncertainty owners.
+// Wait for live settlements. A missing balance hash is eligible for locked
+// recovery only when all owners are response settlements. Previous releases
+// admitted a 65th owner; keep that boundary readable during upgrades.
 const quotaSettlementState = `
-if KEYS[2] and redis.call('EXISTS', KEYS[2]) == 1 then return -1 end
+if redis.call('EXISTS', KEYS[3]) == 1 then return -1 end
 local count = redis.call('SCARD', KEYS[1])
 if count == 0 then return 0 end
-if count > 64 then return -1 end
+if count > 65 then return -1 end
 for _, owner in ipairs(redis.call('SMEMBERS', KEYS[1])) do
   if string.sub(owner, 1, string.len(ARGV[1])) ~= ARGV[1] then return -1 end
 end
+if redis.call('EXISTS', KEYS[2]) == 0 then return 2 end
 return 1`
+
+// Share only the locked refresh, never the caller's read or debit.
+var settlementRecoveries singleflight.Group
 
 // Retry the entire guarded read, discarding any snapshot taken across a
 // settlement. The uncontended path adds no Redis commands, deadlines or sleeps.
@@ -77,9 +93,9 @@ func afterQuotaSettlement[T any](userID int, tokenKey string, read func() (T, er
 	}
 	var keys []string
 	if userID > 0 {
-		keys = []string{getTaskBillingUserQuotaFenceKey(userID), getUserQuotaUncertaintyKey(userID)}
+		keys = []string{getTaskBillingUserQuotaFenceKey(userID), getUserCacheKey(userID), getUserQuotaUncertaintyKey(userID)}
 	} else if tokenKey != "" {
-		keys = []string{getTaskBillingTokenQuotaFenceKey(tokenKey)}
+		keys = []string{getTaskBillingTokenQuotaFenceKey(tokenKey), getTokenCacheKey(tokenKey), getTokenCacheFenceKey(tokenKey)}
 	} else {
 		return value, err
 	}
@@ -97,6 +113,22 @@ func afterQuotaSettlement[T any](userID int, tokenKey string, read func() (T, er
 		if readErr != nil || state < 0 {
 			return value, err
 		}
+		if state == 2 {
+			_, recoverErr, _ := settlementRecoveries.Do(keys[0], func() (any, error) {
+				return nil, recoverExpiredSettlement(userID, tokenKey, keys[0])
+			})
+			if recoverErr != nil {
+				// Another node may have won publication. The 100ms wait
+				// budget can have expired while waiting for the SQL lock.
+				checkCtx, stop := context.WithTimeout(context.Background(), time.Second)
+				remaining, checkErr := common.RDB.Exists(checkCtx, keys[0], keys[2]).Result()
+				stop()
+				if checkErr != nil || remaining != 0 {
+					return value, recoverErr
+				}
+			}
+			return read()
+		}
 		if state == 0 {
 			value, err = read()
 			if !errors.Is(err, errQuotaMutationPending) {
@@ -107,8 +139,8 @@ func afterQuotaSettlement[T any](userID int, tokenKey string, read func() (T, er
 	return value, err
 }
 
-// The quota Lua scripts return -2 before their first write. No retry is
-// permitted after any Redis error, a database write, or an uncertain command.
+// The quota Lua scripts return -2 before their first write. A caller that
+// staged SQL first must confirm rollback before returning this rejection.
 func guardedQuotaMutation(userID int, tokenKey string, mutate func() (cacheQuotaResult, error)) (cacheQuotaResult, error) {
 	return afterQuotaSettlement(userID, tokenKey, func() (cacheQuotaResult, error) {
 		result, err := mutate()
@@ -116,29 +148,5 @@ func guardedQuotaMutation(userID int, tokenKey string, mutate func() (cacheQuota
 			return result, errQuotaMutationPending
 		}
 		return result, err
-	})
-}
-
-func debitUserQuotaCache(id, amount int, reserve bool) (cacheQuotaResult, error) {
-	return guardedQuotaMutation(id, "", func() (cacheQuotaResult, error) {
-		if err := resolveUserQuotaCacheUncertainty(id); err != nil {
-			return cacheQuotaFenced, err
-		}
-		if reserve {
-			return cacheTryReserveUserQuota(id, int64(amount))
-		}
-		return cacheApplyUserQuotaDelta(id, -int64(amount))
-	})
-}
-
-func debitTokenQuotaCache(id int, key string, amount int, reserve bool) (cacheQuotaResult, error) {
-	return guardedQuotaMutation(0, key, func() (cacheQuotaResult, error) {
-		if err := resolveTaskBillingTokenQuotaFences(key, id); err != nil {
-			return cacheQuotaFenced, err
-		}
-		if reserve {
-			return cacheTryReserveTokenQuota(id, key, int64(amount))
-		}
-		return cacheApplyTokenQuotaDelta(id, key, -int64(amount))
 	})
 }

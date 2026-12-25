@@ -117,8 +117,8 @@ func updateTokenMetadata(ctx context.Context, edit func(*gorm.DB, func(*Token) e
 	return err
 }
 
-// The caller holds the token row lock. Normal relay precharges debit Redis
-// before updating SQL without a task-billing fence. Compare decimal strings
+// The caller holds the token row lock. A precharge may leave a
+// conservative debit after an uncertain outcome. Compare decimal strings
 // to retain full-width quota counters and preserve any in-flight reservation.
 func fenceTokenUpdate(ctx context.Context, previous *Token) (string, error) {
 	if previous.Key == "" {
@@ -186,6 +186,10 @@ func recoverTokenEditFence(token *Token) error {
 // Negative results reject snapshots during an edit or after a delayed read.
 // Zero denotes an ordinary cache fill fence, 1 a new hash, and 2 an existing hash.
 func cacheInitToken(token Token, snapshotAt time.Time) (int, error) {
+	return cacheInitTokenContext(context.Background(), token, snapshotAt)
+}
+
+func cacheInitTokenContext(ctx context.Context, token Token, snapshotAt time.Time) (int, error) {
 	if !common.RedisEnabled {
 		return 0, nil
 	}
@@ -246,7 +250,7 @@ redis.call('EXPIRE', KEYS[1], ARGV[17])
 if exists == 1 then return 2 end
 return 1`
 
-	return common.RDB.Eval(context.Background(), script, []string{
+	return common.RDB.Eval(ctx, script, []string{
 		cacheKey, getTokenCacheFenceKey(token.Key), getTaskBillingTokenQuotaFenceKey(token.Key),
 	},
 		token.Id, token.UserId, token.Status, token.Name,
@@ -265,14 +269,14 @@ return 1`
 // so a concurrently arriving unknown attempt either wins before this script
 // (and blocks it) or wins afterwards (and removes the just-written hash).
 func populateTokenCacheAfterTaskBillingFences(token Token, fenceValues []string) (bool, error) {
-	return populateTokenCacheWithTaskBillingFences(token, fenceValues, true)
+	return populateTokenCacheWithTaskBillingFences(context.Background(), token, fenceValues, releaseQuotaFences)
 }
 
 func populateTokenCacheWhileTaskBillingFences(token Token, fenceValues []string) (bool, error) {
-	return populateTokenCacheWithTaskBillingFences(token, fenceValues, false)
+	return populateTokenCacheWithTaskBillingFences(context.Background(), token, fenceValues, keepQuotaFences)
 }
 
-func populateTokenCacheWithTaskBillingFences(token Token, fenceValues []string, releaseTaskFences bool) (bool, error) {
+func populateTokenCacheWithTaskBillingFences(ctx context.Context, token Token, fenceValues []string, action quotaFenceAction) (bool, error) {
 	if !common.RedisEnabled || token.Key == "" || len(fenceValues) == 0 {
 		return false, nil
 	}
@@ -297,7 +301,10 @@ for i = 1, tonumber(ARGV[18]) do
     return 0
   end
 end
-if ARGV[19] == '0'
+if ARGV[19] == 'recover' and (fence or redis.call('EXISTS', KEYS[1]) == 1) then
+  return 0
+end
+if ARGV[19] == 'keep'
   and redis.call('EXISTS', KEYS[1]) == 1
   and redis.call('HEXISTS', KEYS[1], 'Id') == 1
   and redis.call('HEXISTS', KEYS[1], 'RemainQuota') == 1
@@ -316,27 +323,23 @@ redis.call('HSET', KEYS[1],
   'SiteId', ARGV[21 + tonumber(ARGV[18])],
   'CacheExpiresAt', ARGV[22 + tonumber(ARGV[18])], 'CacheMAC', ARGV[23 + tonumber(ARGV[18])])
 redis.call('EXPIRE', KEYS[1], ARGV[17])
-if ARGV[19] == '1' then
+if ARGV[19] == 'release' or ARGV[19] == 'recover' then
   redis.call('DEL', KEYS[3])
 end
 return 1`
-	releaseTaskFencesArg := "0"
-	if releaseTaskFences {
-		releaseTaskFencesArg = "1"
-	}
 	args := []interface{}{
 		token.Id, token.UserId, token.Status, token.Name,
 		token.CreatedTime, token.AccessedTime, token.ExpiredTime,
 		strconv.FormatBool(token.UnlimitedQuota), strconv.FormatBool(token.ModelLimitsEnabled),
 		token.ModelLimits, allowIps, token.Group, strconv.FormatBool(token.CrossGroupRetry),
 		token.AutoGroups, token.RemainQuota, token.UsedQuota,
-		tokenCacheTTLSeconds(), len(fenceValues), releaseTaskFencesArg,
+		tokenCacheTTLSeconds(), len(fenceValues), string(action),
 	}
 	for _, fenceValue := range fenceValues {
 		args = append(args, fenceValue)
 	}
 	args = append(args, common.GetUUID(), token.SiteId, token.CacheExpiresAt, mac)
-	result, err := common.RDB.Eval(context.Background(), script, []string{
+	result, err := common.RDB.Eval(ctx, script, []string{
 		getTokenCacheKey(token.Key), getTokenCacheFenceKey(token.Key), getTaskBillingTokenQuotaFenceKey(token.Key),
 	}, args...).Int()
 	if err != nil {

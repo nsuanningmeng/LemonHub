@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -363,40 +362,52 @@ func getTokenByKey(key string, fromDB bool) (token *Token, err error) {
 		}
 		// Don't return error - fall through to DB
 	}
-	// Use the cache server's clock at both ends of the database read. A
-	// stalled reader must not re-enable a key after its mutation fences expire.
-	var snapshotAt time.Time
-	if common.RedisEnabled {
-		snapshotAt, err = common.RDB.Time(context.Background()).Result()
-		if err != nil {
-			return nil, ErrQuotaCacheUnavailable
-		}
-	}
 	token = &Token{}
-	if err = DB.Session(&gorm.Session{Logger: logger.Discard}).Where(commonKeyCol+" = ?", key).First(token).Error; err != nil {
+	query := DB.Session(&gorm.Session{Logger: logger.Discard}).Model(&Token{}).Where(commonKeyCol+" = ?", key)
+	if !common.RedisEnabled {
+		if err := query.First(token).Error; err != nil {
+			return nil, err
+		}
+		if token.Key != key {
+			return nil, gorm.ErrRecordNotFound
+		}
+		return token, nil
+	}
+
+	// Use the cache server's clock at both ends of the database read.
+	snapshotAt, err := common.RDB.Time(context.Background()).Result()
+	if err != nil {
+		return nil, ErrQuotaCacheUnavailable
+	}
+	var initialized int
+	err = withLockedQuotaSnapshot(query, token, func(ctx context.Context) error {
+		// Credentials must match byte-for-byte even on case-insensitive SQL.
+		if token.Key != key {
+			return gorm.ErrRecordNotFound
+		}
+		var cacheErr error
+		initialized, cacheErr = cacheInitTokenContext(ctx, *token, snapshotAt)
+		if cacheErr != nil {
+			return fmt.Errorf("%w: could not verify token cache", ErrQuotaCacheUnavailable)
+		}
+		return nil
+	})
+	if err != nil {
 		return nil, err
 	}
-	// Account credentials are byte-exact even when the database uses a
-	// case-insensitive collation. Never populate Redis from an inexact match.
-	if token.Key != key {
-		return nil, gorm.ErrRecordNotFound
-	}
-	if common.RedisEnabled {
-		// Repair preserves live quota counters. An authenticated read must use
-		// those counters even on the first request after a cache repair.
-		if initialized, cacheErr := cacheInitToken(*token, snapshotAt); cacheErr != nil {
-			return nil, fmt.Errorf("%w: could not verify token cache", ErrQuotaCacheUnavailable)
-		} else if initialized == tokenCacheQuotaFenced {
-			return nil, errQuotaMutationPending
-		} else if initialized == tokenCacheEditRecoveryNeeded {
-			if err := recoverTokenEditFence(token); err != nil {
-				return nil, err
-			}
-			// Recovery can wait for a newer SQL state. Discard this snapshot.
-			return nil, ErrQuotaCacheUnavailable
-		} else if initialized == tokenCacheSnapshotExpired || initialized == tokenCacheEditInProgress {
-			return nil, ErrQuotaCacheUnavailable
-		} else if !fromDB && initialized == 2 {
+	switch initialized {
+	case tokenCacheQuotaFenced:
+		return nil, errQuotaMutationPending
+	case tokenCacheEditRecoveryNeeded:
+		// Release the snapshot lock before recovery opens another transaction.
+		if err := recoverTokenEditFence(token); err != nil {
+			return nil, err
+		}
+		return nil, ErrQuotaCacheUnavailable
+	case tokenCacheSnapshotExpired, tokenCacheEditInProgress:
+		return nil, ErrQuotaCacheUnavailable
+	case 2:
+		if !fromDB {
 			return cacheGetTokenByKey(key)
 		}
 	}

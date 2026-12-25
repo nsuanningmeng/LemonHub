@@ -13,7 +13,7 @@ var ErrWalletSettlementUncertain = errors.New("wallet settlement requires reconc
 
 // SettleWalletAndToken applies the same signed charge to both balances. The
 // caller owns the one-shot request lifecycle. As with subscription settlement,
-// Redis debits precede SQL and credits follow a confirmed commit, and a lost
+// Redis debits precede SQL commit and credits follow confirmation. A lost
 // acknowledgement leaves a fence for reconciliation instead of a second credit.
 func SettleWalletAndToken(requestID string, userID, tokenID int, tokenKey string, charge int) error {
 	return settleDirectCharge(requestID, userID, tokenID, tokenKey, 0, charge)
@@ -38,6 +38,8 @@ func settleDirectCharge(requestID string, userID, tokenID int, tokenKey string, 
 	defer userQuotaWrites.lock(DB, userID)()
 
 	var mutations []*subscriptionBillingCacheMutation
+	var targets []taskBillingCacheMutation
+	var prepared subscriptionBillingPreparedCaches
 	tokenDeleted := false
 	confirmed, committed := true, false
 	defer func() {
@@ -55,7 +57,7 @@ func settleDirectCharge(requestID string, userID, tokenID int, tokenKey string, 
 		}
 		// Acquire Redis owners in the same order as task and subscription
 		// settlements so neither can hold one owner while waiting on the other.
-		targets := []taskBillingCacheMutation{
+		targets = []taskBillingCacheMutation{
 			{kind: taskBillingCacheUser, userId: userID, delta: -int64(charge)},
 			{kind: taskBillingCacheToken, tokenId: tokenID, tokenKey: tokenKey, delta: -int64(charge), tokenUsedDelta: int64(charge)},
 		}
@@ -63,7 +65,7 @@ func settleDirectCharge(requestID string, userID, tokenID int, tokenKey string, 
 			// Subscription usage lives only in SQL. Do not debit the wallet cache.
 			targets = targets[1:]
 		}
-		prepared := subscriptionBillingPreparedCaches{}
+		prepared = subscriptionBillingPreparedCaches{}
 		for _, target := range targets {
 			t, err := prepareSubscriptionBillingCacheTarget(target, requestID)
 			if err != nil {
@@ -80,21 +82,6 @@ func settleDirectCharge(requestID string, userID, tokenID int, tokenKey string, 
 			}
 			prepared[target.kind] = subscriptionBillingPreparedCache{target: t}
 		}
-		for _, target := range targets {
-			if tokenDeleted && target.kind == taskBillingCacheToken {
-				continue
-			}
-			mutation, err := prepared.begin(target.kind, target.delta, requestID, false)
-			if mutation != nil {
-				mutations = append(mutations, mutation)
-			}
-			if err != nil {
-				if mutation != nil && mutation.uncertain {
-					return errors.Join(ErrWalletSettlementUncertain, err)
-				}
-				return err
-			}
-		}
 	}
 
 	tx := DB.Session(&gorm.Session{SkipDefaultTransaction: true}).Begin()
@@ -107,7 +94,29 @@ func settleDirectCharge(requestID string, userID, tokenID int, tokenKey string, 
 			tx.Rollback()
 		}
 	}()
-	if err := applyDirectCharge(tx, userID, tokenID, tokenKey, subscriptionID, charge, tokenDeleted); err != nil {
+	// Stage the SQL writes before publishing any owner. Recovery takes the
+	// same row lock, so it cannot pass a paused writer and publish a balance
+	// that predates a late commit. A rejected Redis debit rolls back both rows.
+	err := applyDirectCharge(tx, userID, tokenID, tokenKey, subscriptionID, charge, tokenDeleted)
+	if err == nil {
+		for _, target := range targets {
+			if tokenDeleted && target.kind == taskBillingCacheToken {
+				continue
+			}
+			var mutation *subscriptionBillingCacheMutation
+			mutation, err = prepared.begin(target.kind, target.delta, requestID, false)
+			if mutation != nil {
+				mutations = append(mutations, mutation)
+			}
+			if err != nil {
+				if mutation != nil && mutation.uncertain {
+					err = errors.Join(ErrWalletSettlementUncertain, err)
+				}
+				break
+			}
+		}
+	}
+	if err != nil {
 		if rollbackErr := tx.Rollback().Error; rollbackErr != nil {
 			return errors.Join(ErrWalletSettlementUncertain, err, rollbackErr)
 		}

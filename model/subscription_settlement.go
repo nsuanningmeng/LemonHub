@@ -214,23 +214,6 @@ func changeSubscriptionBilling(p SubscriptionBillingParams, operation string) (*
 				return ErrSubscriptionBillingConflict
 			}
 		}
-		// Cache debits remain on the live generation. A fence prevents a cache
-		// miss from recreating spendable balances while these SQL writes run.
-		for _, target := range []struct {
-			kind  string
-			delta int64
-		}{{taskBillingCacheUser, -walletDelta}, {taskBillingCacheToken, -int64(tokenDelta)}} {
-			if target.delta == 0 || (target.kind == taskBillingCacheToken && token.DeletedAt.Valid) {
-				continue
-			}
-			mutation, err := prepared.begin(target.kind, target.delta, p.RequestId, operation == "reserve" && target.kind == taskBillingCacheToken && !token.UnlimitedQuota)
-			if mutation != nil {
-				mutations = append(mutations, mutation)
-			}
-			if err != nil {
-				return err
-			}
-		}
 		if subDelta != 0 {
 			if err := tx.Model(&UserSubscription{}).Where("id = ?", sub.Id).Update("amount_used", newUsed).Error; err != nil {
 				return err
@@ -243,6 +226,23 @@ func changeSubscriptionBilling(p SubscriptionBillingParams, operation string) (*
 		}
 		if tokenDelta != 0 {
 			if err := tx.Unscoped().Model(&Token{}).Where("id = ?", token.Id).Updates(map[string]any{"remain_quota": token.RemainQuota - tokenDelta, "used_quota": token.UsedQuota + tokenDelta, "accessed_time": common.GetTimestamp()}).Error; err != nil {
+				return err
+			}
+		}
+		// Even on SQLite, the staged writes above hold the writer lock before
+		// Redis sees a settlement owner. Rejection rolls back the whole receipt.
+		for _, target := range []struct {
+			kind  string
+			delta int64
+		}{{taskBillingCacheUser, -walletDelta}, {taskBillingCacheToken, -int64(tokenDelta)}} {
+			if target.delta == 0 || (target.kind == taskBillingCacheToken && token.DeletedAt.Valid) {
+				continue
+			}
+			mutation, err := prepared.begin(target.kind, target.delta, p.RequestId, operation == "reserve" && target.kind == taskBillingCacheToken && !token.UnlimitedQuota)
+			if mutation != nil {
+				mutations = append(mutations, mutation)
+			}
+			if err != nil {
 				return err
 			}
 		}
