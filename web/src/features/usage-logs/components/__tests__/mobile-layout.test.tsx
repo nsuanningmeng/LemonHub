@@ -53,6 +53,7 @@ it('gives timing the full mobile card width and lets stream details wrap without
   expect(within(timing).getByText('First token')).toBeVisible()
   expect(within(timing).getByText('Duration')).toBeVisible()
   expect(within(timing).getByText('Stream')).toBeVisible()
-  expect(within(timing).getByText('210 t/s')).toBeVisible()
+  // The 150 ms wait for the first token leaves 1.85 s to generate 420 tokens.
+  expect(within(timing).getByText('227 t/s')).toBeVisible()
   expect(screen.getByText('860 / 420')).toBeVisible()
 })

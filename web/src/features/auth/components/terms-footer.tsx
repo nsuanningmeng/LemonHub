@@ -71,8 +71,8 @@ export function TermsFooter({
         t={t}
         i18nKey={
           variant === 'sign-in'
-            ? 'By signing in, you agree to our <terms/>.'
-            : 'By creating an account, you agree to our <terms/>.'
+            ? 'By clicking sign in, you agree to our <terms/>'
+            : 'By creating an account, you agree to our <terms/>'
         }
         components={{ terms }}
       />

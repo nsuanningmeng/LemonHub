@@ -34,7 +34,7 @@ test('sign in renders both legal links and the consent sentence in Chinese', asy
     </I18nextProvider>
   )
   expect(screen.getByRole('paragraph')).toHaveTextContent(
-    '登录即表示您同意我们的'
+    /^点击登录即表示你同意本站的用户协议和隐私政策$/
   )
   expect(screen.getByRole('link', { name: '用户协议' })).toHaveAttribute(
     'href',
@@ -58,6 +58,6 @@ test('sign up places a single legal link inside the Japanese sentence', async ()
   )
   expect(screen.getByRole('link')).toHaveAttribute('href', '/privacy-policy')
   expect(screen.getByRole('paragraph')).toHaveTextContent(
-    'アカウントを作成すると、プライバシーポリシーに同意したものとみなされます。'
+    /^アカウントを作成すると、プライバシーポリシーに同意したものとみなされます$/
   )
 })
