@@ -111,3 +111,19 @@ func TestDiskStorageOwnerCloseKeepsReadersAliveUntilLastClose(t *testing.T) {
 	assert.True(t, os.IsNotExist(err), "the last reader must remove the cache file")
 	assert.Equal(t, before.ActiveDiskFiles, GetDiskCacheStats().ActiveDiskFiles)
 }
+
+func TestMemoryStorageCloseKeepsIndependentReaderValid(t *testing.T) {
+	storage := newMemoryStorage([]byte("request"))
+	reader, err := storage.NewReader()
+	require.NoError(t, err)
+	defer reader.Close()
+	require.NoError(t, storage.Close())
+	require.NoError(t, storage.Close())
+	_, err = storage.Read(make([]byte, 1))
+	require.ErrorIs(t, err, ErrStorageClosed)
+	_, err = storage.Bytes()
+	require.ErrorIs(t, err, ErrStorageClosed)
+	data, err := io.ReadAll(reader)
+	require.NoError(t, err)
+	assert.Equal(t, "request", string(data))
+}

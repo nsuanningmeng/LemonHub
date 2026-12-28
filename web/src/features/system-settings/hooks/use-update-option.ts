@@ -129,6 +129,18 @@ export function useUpdateOption() {
           queryClient.invalidateQueries({ queryKey: ['system-options'] }),
         ]
 
+        if (
+          [
+            'GroupRatio',
+            'GroupGroupRatio',
+            'group_ratio_setting.group_special_usable_group',
+          ].includes(variables.key)
+        ) {
+          refreshes.push(
+            queryClient.invalidateQueries({ queryKey: ['groups'] })
+          )
+        }
+
         // If updating frontend-display-related config, also refresh status
         if (STATUS_RELATED_KEYS.has(variables.key)) {
           try {

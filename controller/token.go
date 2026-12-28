@@ -213,8 +213,9 @@ func GetTokenAutoGroups(c *gin.Context) {
 		return
 	}
 	common.ApiSuccess(c, gin.H{
-		"groups":    service.GetUserAutoGroup(userGroup),
-		"max_count": setting.GetMaxTokenAutoGroups(),
+		"groups":          service.GetUserAutoGroup(userGroup),
+		"max_count":       setting.GetMaxTokenAutoGroups(),
+		"max_user_tokens": operation_setting.GetMaxUserTokens(),
 	})
 }
 

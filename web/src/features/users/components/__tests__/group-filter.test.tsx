@@ -125,6 +125,9 @@ function getGroupFilterTrigger() {
 it('searches only the selected user group and lists all users again after the filter is cleared', async () => {
   const user = userEvent.setup()
   const { get, router } = await renderUsers()
+  expect(get).toHaveBeenCalledWith('/api/group/', {
+    params: { scope: 'users' },
+  })
   expect(get).toHaveBeenCalledWith('/api/user/', {
     params: { p: 1, page_size: 20 },
   })

@@ -185,9 +185,14 @@ export function ApiKeysMutateDrawer({
     Number(autoGroupsData?.data?.max_count) > 0
       ? Number(autoGroupsData?.data?.max_count)
       : 5
+  const tokenLimit = autoGroupsData?.data?.max_user_tokens
+  const maxUserTokens =
+    tokenLimit && Number.isSafeInteger(tokenLimit) && tokenLimit > 0
+      ? tokenLimit
+      : 1000
   const schema = useMemo(
-    () => getApiKeyFormSchema(t, maxAutoGroups),
-    [t, maxAutoGroups]
+    () => getApiKeyFormSchema(t, maxAutoGroups, maxUserTokens),
+    [t, maxAutoGroups, maxUserTokens]
   )
 
   const form = useForm<ApiKeyFormValues>({
@@ -303,7 +308,7 @@ export function ApiKeysMutateDrawer({
         }
       } else {
         // Create mode - handle batch creation
-        const count = data.tokenCount || 1
+        const count = data.tokenCount
         let successCount = 0
 
         for (let i = 0; i < count; i++) {
@@ -592,11 +597,17 @@ export function ApiKeysMutateDrawer({
                         <Input
                           {...field}
                           type='number'
-                          min='1'
+                          value={field.value ?? ''}
+                          min={1}
+                          max={maxUserTokens}
+                          step={1}
+                          required
                           placeholder={t('Number of keys to create')}
                           onChange={(e) =>
                             field.onChange(
-                              Number.parseInt(e.target.value, 10) || 1
+                              e.target.value === ''
+                                ? null
+                                : e.target.valueAsNumber
                             )
                           }
                         />

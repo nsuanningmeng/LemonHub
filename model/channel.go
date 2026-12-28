@@ -7,10 +7,12 @@ import (
 	"errors"
 	"fmt"
 	"math/rand"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -41,7 +43,7 @@ type Channel struct {
 	Balance            float64 `json:"balance"` // in USD
 	BalanceUpdatedTime int64   `json:"balance_updated_time" gorm:"bigint"`
 	Models             string  `json:"models"`
-	Group              string  `json:"group" gorm:"type:varchar(64);default:'default'"`
+	Group              string  `json:"group" gorm:"type:varchar(4096);default:'default'"`
 	UsedQuota          int64   `json:"used_quota" gorm:"bigint;default:0"`
 	ModelMapping       *string `json:"model_mapping" gorm:"type:text"`
 	//MaxInputTokens     *int    `json:"max_input_tokens" gorm:"default:0"`
@@ -387,7 +389,26 @@ func (channel *Channel) GetAutoBan() bool {
 	return *channel.AutoBan == 1
 }
 
+// channels.group stores a comma-separated list. Each entry must still fit
+// abilities.group, including on non-strict MySQL which can truncate on write.
+const maxChannelGroupChars = 4096
+
+func validateChannelGroups(groups string) error {
+	if utf8.RuneCountInString(groups) > maxChannelGroupChars {
+		return fmt.Errorf("渠道分组列表不能超过 %d 个字符", maxChannelGroupChars)
+	}
+	for group := range strings.SplitSeq(groups, ",") {
+		if utf8.RuneCountInString(group) > 64 {
+			return errors.New("单个渠道分组名称不能超过 64 个字符")
+		}
+	}
+	return nil
+}
+
 func (channel *Channel) Save() error {
+	if err := validateChannelGroups(channel.Group); err != nil {
+		return err
+	}
 	return DB.Save(channel).Error
 }
 
@@ -488,6 +509,11 @@ func BatchInsertChannels(channels []Channel) error {
 	if len(channels) == 0 {
 		return nil
 	}
+	for i := range channels {
+		if err := validateChannelGroups(channels[i].Group); err != nil {
+			return err
+		}
+	}
 	tx := DB.Begin()
 	if tx.Error != nil {
 		return tx.Error
@@ -583,6 +609,9 @@ func (channel *Channel) GetStatusCodeMapping() string {
 }
 
 func (channel *Channel) Insert() error {
+	if err := validateChannelGroups(channel.Group); err != nil {
+		return err
+	}
 	var err error
 	err = DB.Create(channel).Error
 	if err != nil {
@@ -593,6 +622,9 @@ func (channel *Channel) Insert() error {
 }
 
 func (channel *Channel) Update() error {
+	if err := validateChannelGroups(channel.Group); err != nil {
+		return err
+	}
 	// If this is a multi-key channel, recalculate MultiKeySize based on the current key list to avoid inconsistency after editing keys
 	if channel.ChannelInfo.IsMultiKey {
 		var keyStr string
@@ -999,6 +1031,11 @@ func updateChannelStatus(ctx context.Context, channelId int, usingKey string, st
 // the pre-commit snapshot could overwrite a manual disable that finished first.
 // The caller holds the per-channel polling lock so its in-memory cursor is stable.
 func refreshChannelStatusCache(ctx context.Context, channelId int) {
+	defer InvalidatePricingCache()
+	// Finish any full snapshot that read the previous state before publishing
+	// this update. Use the same lock order as group rename and ability repair.
+	channelRefreshMu.Lock()
+	defer channelRefreshMu.Unlock()
 	channelSyncLock.Lock()
 	defer channelSyncLock.Unlock()
 	cached := channelsIDM[channelId]
@@ -1006,29 +1043,17 @@ func refreshChannelStatusCache(ctx context.Context, channelId int) {
 		return
 	}
 	var channel Channel
-	if err := DB.WithContext(ctx).Select("status", "other_info", "channel_info").First(&channel, channelId).Error; err != nil {
+	if err := DB.WithContext(ctx).First(&channel, channelId).Error; err != nil {
 		common.SysLog(fmt.Sprintf("failed to refresh channel status cache: channel_id=%d, error=%v", channelId, err))
 		return
 	}
-	if channel.ChannelInfo.IsMultiKey && cached.ChannelInfo.IsMultiKey && channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
-		channel.ChannelInfo.MultiKeyPollingIndex = cached.ChannelInfo.MultiKeyPollingIndex
-	}
-	cached.Status = channel.Status
-	cached.OtherInfo = channel.OtherInfo
-	cached.ChannelInfo = channel.ChannelInfo
-	if channel.Status == common.ChannelStatusEnabled {
-		return
-	}
-	for group, models := range group2model2channels {
-		for modelName, channelIds := range models {
-			for i, id := range channelIds {
-				if id == channelId {
-					group2model2channels[group][modelName] = append(channelIds[:i], channelIds[i+1:]...)
-					break
-				}
-			}
+	if channel.ChannelInfo.IsMultiKey {
+		channel.Keys = channel.GetKeys()
+		if cached.ChannelInfo.IsMultiKey && cached.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling && channel.ChannelInfo.MultiKeyMode == constant.MultiKeyModePolling {
+			channel.ChannelInfo.MultiKeyPollingIndex = cached.ChannelInfo.MultiKeyPollingIndex
 		}
 	}
+	replaceCachedChannelLocked(&channel)
 }
 
 func EnableChannelByTag(tag string) error {
@@ -1066,6 +1091,9 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.Models = *models
 	}
 	if group != nil && *group != "" {
+		if err := validateChannelGroups(*group); err != nil {
+			return err
+		}
 		shouldReCreateAbilities = true
 		updateData.Group = *group
 	}
@@ -1192,6 +1220,27 @@ func SearchTags(keyword string, group string, model string, idSort bool) ([]*str
 	return tags, nil
 }
 
+// CompileIgnoredModelRules validates saved settings and legacy rules before
+// upstream model sync. Only entries with the regex: prefix are expressions.
+func CompileIgnoredModelRules(rules []string) (map[string]bool, []*regexp.Regexp, error) {
+	names := make(map[string]bool)
+	var patterns []*regexp.Regexp
+	for _, rule := range rules {
+		rule = strings.TrimSpace(rule)
+		pattern, ok := strings.CutPrefix(rule, "regex:")
+		if !ok {
+			names[rule] = true
+			continue
+		}
+		re, err := regexp.Compile(strings.TrimSpace(pattern))
+		if err != nil {
+			return nil, nil, fmt.Errorf("invalid upstream_model_update_ignored_models regex: %w", err)
+		}
+		patterns = append(patterns, re)
+	}
+	return names, patterns, nil
+}
+
 func (channel *Channel) ValidateSettings() error {
 	channelParams := &dto.ChannelSettings{}
 	if channel.Setting != nil && *channel.Setting != "" {
@@ -1212,6 +1261,9 @@ func (channel *Channel) ValidateSettings() error {
 		if err != nil {
 			return err
 		}
+	}
+	if _, _, err := CompileIgnoredModelRules(channelOtherSettings.UpstreamModelUpdateIgnoredModels); err != nil {
+		return err
 	}
 	if channel.Type == constant.ChannelTypeAdvancedCustom {
 		if channelOtherSettings.AdvancedCustom == nil {

@@ -348,3 +348,50 @@ func TestSubscriptionReservationFailureCannotSwitchToWallet(t *testing.T) {
 		})
 	}
 }
+
+func TestCanceledSubscriptionEligibilityDoesNotStartBilling(t *testing.T) {
+	ctx := taskBillingTestContext()
+	requestCtx, cancel := context.WithCancel(ctx.Request.Context())
+	ctx.Request = ctx.Request.WithContext(requestCtx)
+	cancel()
+	info := &relaycommon.RelayInfo{UserId: 1, UserSetting: dto.UserSetting{BillingPreference: "subscription_first"}}
+	session, err := NewBillingSession(ctx, info, 60)
+	require.Nil(t, session)
+	require.NotNil(t, err)
+	assert.ErrorIs(t, err, context.Canceled)
+}
+
+func TestSubscriptionFirstPreConsumeFallsBackForInsufficientRemainder(t *testing.T) {
+	f := newSubscriptionSessionFixture(t, "subscription_first", 100, true)
+	require.NoError(t, f.session.Settle(60))
+	f.info.RequestId = common.GetUUID()
+	session, err := NewBillingSession(f.ctx, f.info, 60)
+	require.Nil(t, err)
+	require.NotNil(t, session)
+	require.NoError(t, session.Settle(60))
+	assert.Equal(t, BillingSourceWallet, f.info.BillingSource)
+	assertSubscriptionSessionBalances(t, f, 60, 940, 880, 120)
+}
+
+func TestFixedPriceAudioAndRealtimeSettleOnce(t *testing.T) {
+	prev := common.QuotaPerUnit
+	common.QuotaPerUnit = 500000
+	t.Cleanup(func() { common.QuotaPerUnit = prev })
+	for _, mode := range []string{"speech", "realtime"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newSubscriptionSessionFixture(t, "subscription_first", 1000, true)
+			f.info.StartTime = time.Now()
+			f.info.ChannelMeta = &relaycommon.ChannelMeta{ChannelId: 42}
+			seedChannel(t, 42)
+			f.info.PriceData.UsePrice = true
+			f.info.PriceData.ModelPrice = 0.0004
+			f.info.PriceData.GroupRatioInfo.GroupRatio = 1.5
+			if mode == "speech" {
+				PostAudioConsumeQuota(f.ctx, f.info, &dto.Usage{TotalTokens: 4, CompletionTokens: 4, CompletionTokenDetails: dto.OutputTokenDetails{AudioTokens: 4}}, "")
+			} else {
+				PostWssConsumeQuota(f.ctx, f.info, f.info.OriginModelName, &dto.RealtimeUsage{TotalTokens: 4, OutputTokens: 4, OutputTokenDetails: dto.OutputTokenDetails{AudioTokens: 4}}, "")
+			}
+			assertSubscriptionSessionBalances(t, f, 300, 1000, 700, 300)
+		})
+	}
+}

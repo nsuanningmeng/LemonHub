@@ -323,3 +323,41 @@ func TestResponsesFailedTerminalRetainsCompletedHostedWebTools(t *testing.T) {
 	assert.Equal(t, 1, info.BuiltInTools["deepseek_fetch"].CallCount)
 	assert.Equal(t, 1, usage.PromptTokens)
 }
+
+func TestResponsesWebSearchSkipsPageActionsAndFailedCalls(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	const search = `{"type":"web_search_call","status":"completed","action":{"type":"search"}}`
+	const page = `{"type":"web_search_call","status":"completed","action":{"type":"open_page"}}`
+	const failed = `{"type":"web_search_call","status":"failed"}`
+	const response = `{"output":[` + search + "," + page + "," + failed + `],"tool_usage":{"web_search":{"num_requests":1}},"usage":{"input_tokens":2,"output_tokens":3,"total_tokens":5}}`
+	for _, stream := range []bool{false, true} {
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+		info := &relaycommon.RelayInfo{OriginModelName: "client-model", DisablePing: true, IsStream: stream, ChannelMeta: &relaycommon.ChannelMeta{}}
+		resp := &http.Response{StatusCode: 200, Header: make(http.Header)}
+		if stream {
+			var body strings.Builder
+			for _, event := range []string{"response.created", "response.in_progress"} {
+				fmt.Fprintf(&body, "data: {\"type\":%q,\"response\":{\"id\":\"resp\"}}\n\n", event)
+			}
+			for i, item := range []string{search, page, failed} {
+				fmt.Fprintf(&body, "data: {\"type\":\"response.output_item.done\",\"output_index\":%d,\"item\":%s}\n\n", i, item)
+			}
+			fmt.Fprintf(&body, "data: {\"type\":\"response.completed\",\"response\":%s}\n\n", response)
+			resp.Body = io.NopCloser(strings.NewReader(body.String()))
+			_, apiErr := OaiResponsesStreamHandler(c, info, resp)
+			require.Nil(t, apiErr)
+			assert.Equal(t, 2, strings.Count(rec.Body.String(), `"model":"client-model"`))
+		} else {
+			resp.Body = io.NopCloser(strings.NewReader(response))
+			_, apiErr := OaiResponsesHandler(c, info, resp)
+			require.Nil(t, apiErr)
+		}
+		require.NotNil(t, info.ResponsesUsageInfo)
+		require.Contains(t, info.BuiltInTools, dto.BuildInToolWebSearchPreview)
+		assert.Equal(t, 1, info.BuiltInTools[dto.BuildInToolWebSearchPreview].CallCount)
+	}
+}

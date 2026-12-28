@@ -144,7 +144,10 @@ func reorderChannelPriority(ctx context.Context, move ChannelPriorityMove, maxRo
 				return err
 			}
 		}
-		result.Revision = channelPriorityRevision(result.Items)
+		// A preview projects the order but leaves the persisted revision valid for commit.
+		if !move.Preview {
+			result.Revision = channelPriorityRevision(result.Items)
+		}
 		return nil
 	})
 	return result, err

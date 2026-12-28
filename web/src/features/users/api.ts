@@ -183,6 +183,13 @@ export async function getGroups(): Promise<ApiResponse<string[]>> {
   return res.data
 }
 
+export async function getAssignableUserGroups(): Promise<
+  ApiResponse<string[]>
+> {
+  const res = await api.get('/api/group/', { params: { scope: 'users' } })
+  return res.data
+}
+
 /**
  * Get the permission catalog (resources, actions, and role baselines).
  * Source of truth lives in the backend authz package.

@@ -38,6 +38,19 @@ func DecodeJson(reader io.Reader, v any) error {
 	return json.NewDecoder(reader).Decode(v)
 }
 
+// DecodeToolArguments returns a complete JSON object, preserving the original
+// digits of numeric IDs and nested values when forwarded to another provider.
+func DecodeToolArguments(arguments string) map[string]any {
+	data := StringToByteSlice(arguments)
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.UseNumber()
+	var object map[string]any
+	if err := decoder.Decode(&object); err != nil || object == nil || len(bytes.TrimSpace(data[decoder.InputOffset():])) != 0 {
+		return map[string]any{}
+	}
+	return object
+}
+
 func Marshal(v any) ([]byte, error) {
 	return json.Marshal(v)
 }

@@ -108,6 +108,20 @@ func HasOpenAIUsageTokens(usage *Usage) bool {
 	return usage.InputTokensDetails != nil
 }
 
+// DerivedPromptTokens recovers a missing input count only when Gemini
+// reported an output breakdown and a positive remainder. Subtract in
+// stages to avoid overflow on inconsistent upstream counters.
+func (m *GeminiUsageMetadata) DerivedPromptTokens() int {
+	if m == nil || m.PromptTokenCount != 0 || m.ToolUsePromptTokenCount != 0 ||
+		m.CandidatesTokenCount < 0 || m.ThoughtsTokenCount < 0 ||
+		(m.CandidatesTokenCount == 0 && m.ThoughtsTokenCount == 0) ||
+		m.TotalTokenCount <= m.CandidatesTokenCount {
+		return 0
+	}
+	remaining := m.TotalTokenCount - m.CandidatesTokenCount
+	return max(0, remaining-m.ThoughtsTokenCount)
+}
+
 func NewGeminiChatBillingUsage(metadata *GeminiUsageMetadata) *BillingUsage {
 	return newGeminiChatBillingUsage(metadata, false)
 }
@@ -132,6 +146,10 @@ func newGeminiChatBillingUsage(metadata *GeminiUsageMetadata, estimated bool) *B
 		return nil
 	}
 	usageMetadata := cloneGeminiUsageMetadata(*metadata)
+	if derived := metadata.DerivedPromptTokens(); derived > 0 {
+		usageMetadata.PromptTokenCount = derived
+		estimated = true
+	}
 	return &BillingUsage{
 		Source:              BillingUsageSourceGeminiChat,
 		Semantic:            BillingUsageSemanticGemini,

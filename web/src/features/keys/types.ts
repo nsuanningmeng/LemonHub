@@ -108,6 +108,7 @@ export interface ApiKeyFormData {
 export interface TokenAutoGroupsConfig {
   groups: string[]
   max_count: number
+  max_user_tokens?: number
 }
 
 // ============================================================================

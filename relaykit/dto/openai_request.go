@@ -587,9 +587,9 @@ func (m *MediaContent) ToFileSource() types.FileSource {
 		if audio == nil || audio.Data == "" {
 			return nil
 		}
-		mimeType := ""
-		if audio.Format != "" {
-			mimeType = "audio/" + audio.Format
+		mimeType := strings.ToLower(strings.TrimSpace(audio.Format))
+		if mimeType != "" && !strings.HasPrefix(mimeType, "audio/") {
+			mimeType = "audio/" + mimeType
 		}
 		return types.NewFileSourceFromData(audio.Data, mimeType)
 	case ContentTypeFile:
@@ -683,6 +683,15 @@ func (m *Message) StringContent() string {
 	switch m.Content.(type) {
 	case string:
 		return m.Content.(string)
+	case []MediaContent:
+		// Protocol converters use typed parts before the next conversion hop.
+		var text strings.Builder
+		for _, part := range m.Content.([]MediaContent) {
+			if part.Type == ContentTypeText {
+				text.WriteString(part.Text)
+			}
+		}
+		return text.String()
 	case []any:
 		var contentStr string
 		for _, contentItem := range m.Content.([]any) {

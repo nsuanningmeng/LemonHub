@@ -236,6 +236,10 @@ func (info *RelayInfo) ObserveResponsesSearchResult(item *dto.ResponsesOutput, i
 		if info.WebSearchBillingKey != "" || info.WebFetchBillingKey != "" {
 			return
 		}
+		switch gjson.GetBytes(item.Action, "type").String() {
+		case "open_page", "find_in_page":
+			return
+		}
 		name = info.resolveWebSearchToolName()
 	case dto.BuildInCallFileSearchCall:
 		name = dto.BuildInToolFileSearch

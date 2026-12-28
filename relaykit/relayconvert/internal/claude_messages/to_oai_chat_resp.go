@@ -185,6 +185,7 @@ func UsageFromClaudeAPIUsage(usage *dto.ClaudeUsage) *dto.Usage {
 	if semanticUsage.BillingUsage == nil {
 		semanticUsage.BillingUsage = dto.NewClaudeMessagesBillingUsage(usage)
 	}
+
 	semanticUsage.PromptTokensDetails.CachedTokens = usage.CacheReadInputTokens
 	semanticUsage.PromptTokensDetails.CachedCreationTokens = usage.CacheCreationInputTokens
 	semanticUsage.ClaudeCacheCreation5mTokens = usage.GetCacheCreation5mTokens()
@@ -255,26 +256,18 @@ func BuildMessageDeltaPatchUsage(claudeResponse *dto.ClaudeResponse, claudeInfo 
 	if usage.CacheCreationInputTokens == 0 && claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens > 0 {
 		usage.CacheCreationInputTokens = claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens
 	}
-	cacheCreation5m := 0
-	cacheCreation1h := 0
-	if usage.CacheCreation != nil {
-		cacheCreation5m = usage.CacheCreation.Ephemeral5mInputTokens
-		cacheCreation1h = usage.CacheCreation.Ephemeral1hInputTokens
-	} else {
-		cacheCreation5m = claudeInfo.Usage.ClaudeCacheCreation5mTokens
-		cacheCreation1h = claudeInfo.Usage.ClaudeCacheCreation1hTokens
+	// Do not synthesize TTL details on the wire for aggregate-only
+	// usage. Internal pricing still treats unknown cache writes as 5m.
+	five, hour := claudeInfo.Usage.ClaudeCacheCreation5mTokens, claudeInfo.Usage.ClaudeCacheCreation1hTokens
+	if usage.GetCacheCreation1hTokens() > 0 || (five == 0 && hour == 0) {
+		five, hour = usage.GetCacheCreation5mTokens(), usage.GetCacheCreation1hTokens()
 	}
-	cacheCreation5m, cacheCreation1h = sharedclaude.NormalizeCacheCreationSplit(
-		usage.CacheCreationInputTokens,
-		cacheCreation5m,
-		cacheCreation1h,
-	)
-	if usage.CacheCreation == nil && (cacheCreation5m > 0 || cacheCreation1h > 0) {
-		usage.CacheCreation = &dto.ClaudeCacheCreationUsage{}
-	}
-	if usage.CacheCreation != nil {
-		usage.CacheCreation.Ephemeral5mInputTokens = cacheCreation5m
-		usage.CacheCreation.Ephemeral1hInputTokens = cacheCreation1h
+	if five > 0 || hour > 0 {
+		if total := usage.CacheCreationInputTokens; total > 0 {
+			hour = min(max(hour, 0), total)
+			five = total - hour
+		}
+		usage.CacheCreation = &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: five, Ephemeral1hInputTokens: hour}
 	}
 	return usage
 }
@@ -316,8 +309,19 @@ func PatchClaudeMessageDeltaUsageData(data string, usage *dto.ClaudeUsage) strin
 	data = setMessageDeltaUsageInt(data, "usage.cache_creation_input_tokens", usage.CacheCreationInputTokens)
 
 	if usage.CacheCreation != nil {
-		data = setMessageDeltaUsageInt(data, "usage.cache_creation.ephemeral_5m_input_tokens", usage.CacheCreation.Ephemeral5mInputTokens)
-		data = setMessageDeltaUsageInt(data, "usage.cache_creation.ephemeral_1h_input_tokens", usage.CacheCreation.Ephemeral1hInputTokens)
+		// A proxy may have synthesized a 5m bucket for the entire
+		// aggregate. Patch both fields together so a retained 1h bucket
+		// cannot be counted on top of that aggregate.
+		for key, value := range map[string]int{
+			"usage.cache_creation.ephemeral_5m_input_tokens": usage.CacheCreation.Ephemeral5mInputTokens,
+			"usage.cache_creation.ephemeral_1h_input_tokens": usage.CacheCreation.Ephemeral1hInputTokens,
+		} {
+			if gjson.Get(data, key).Int() != int64(value) {
+				if updated, err := sjson.Set(data, key, value); err == nil {
+					data = updated
+				}
+			}
+		}
 	}
 
 	return data
@@ -385,11 +389,13 @@ func FormatClaudeResponseInfo(claudeResponse *dto.ClaudeResponse, oaiResponse *d
 			if claudeResponse.Usage.CacheCreationInputTokens > 0 {
 				claudeInfo.Usage.PromptTokensDetails.CachedCreationTokens = claudeResponse.Usage.CacheCreationInputTokens
 			}
-			if cacheCreation5m := claudeResponse.Usage.GetCacheCreation5mTokens(); cacheCreation5m > 0 {
-				claudeInfo.Usage.ClaudeCacheCreation5mTokens = cacheCreation5m
-			}
-			if cacheCreation1h := claudeResponse.Usage.GetCacheCreation1hTokens(); cacheCreation1h > 0 {
-				claudeInfo.Usage.ClaudeCacheCreation1hTokens = cacheCreation1h
+			// The start and delta describe the same cumulative writes.
+			// Prefer an explicit 1h count, never merge TTL fields from
+			// distinct snapshots. Extra unclassified writes use the 5m rate.
+			if claudeResponse.Usage.CacheCreation != nil || claudeResponse.Usage.CacheCreationInputTokens > 0 {
+				merged := BuildMessageDeltaPatchUsage(claudeResponse, claudeInfo)
+				claudeInfo.Usage.ClaudeCacheCreation5mTokens = merged.GetCacheCreation5mTokens()
+				claudeInfo.Usage.ClaudeCacheCreation1hTokens = merged.GetCacheCreation1hTokens()
 			}
 			if claudeResponse.Usage.OutputTokens > 0 {
 				claudeInfo.Usage.CompletionTokens = claudeResponse.Usage.OutputTokens

@@ -111,13 +111,13 @@ func realtimeQuota(info *relaycommon.RelayInfo, modelName string, usage *dto.Rea
 }
 
 func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usage *dto.RealtimeUsage) error {
-	if relayInfo.UsePrice || relayInfo.PriceData.UsePrice || relayInfo.PriceData.FreeModel {
+	if relayInfo.UsePrice || relayInfo.PriceData.UsePrice || relayInfo.PriceData.FreeModel || usage.TotalTokens == 0 {
 		return nil
 	}
 	if relayInfo.Billing != nil {
 		// The session owns the hold, including any subscription and token.
 		// Charging each response directly would charge it again at settlement.
-		quota, _ := realtimeQuota(relayInfo, relayInfo.GetUpstreamModelName(), usage)
+		quota, _ := realtimeQuota(relayInfo, relayInfo.OriginModelName, usage)
 		if relayInfo.QuotaClamp != nil {
 			return relayInfo.QuotaClamp
 		}
@@ -155,6 +155,9 @@ func PreWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, usag
 func PostWssConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, modelName string,
 	usage *dto.RealtimeUsage, extraContent string) {
 
+	if !beginResponseSettlement(ctx, relayInfo) {
+		return
+	}
 	quota, tieredResult := realtimeQuota(relayInfo, modelName, usage)
 	useTimeSeconds := time.Now().Unix() - relayInfo.StartTime.Unix()
 	tokenName := ctx.GetString("token_name")
@@ -285,6 +288,7 @@ func PostAudioConsumeQuota(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, u
 		UsePrice:   usePrice,
 		ModelRatio: modelRatio,
 		GroupRatio: groupRatio,
+		ModelPrice: modelPrice,
 	}
 
 	quota, clamp := calculateAudioQuota(quotaInfo)

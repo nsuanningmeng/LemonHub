@@ -16,7 +16,13 @@ func TestGroupRenameStaleAccountAndTokenRequests(t *testing.T) {
 	require.NoError(t, i18n.Init())
 	user := setupTokenAutoGroupsControllerTest(t)
 	previous := ratio_setting.GroupRatio2JSONString()
-	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previous)) })
+	previousRules := ratio_setting.GroupGroupRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previous))
+		require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(previousRules))
+	})
+	// A completed rename also removes vip from the default discount rules.
+	require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(`{}`))
 	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1,"gold":0.3}`))
 	require.NoError(t, model.DB.Model(user).UpdateColumn("group", "gold").Error)
 

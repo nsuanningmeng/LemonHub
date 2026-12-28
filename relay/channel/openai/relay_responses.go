@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/sjson"
 )
 
 // Keep the existing invalid-call text and retry policy. Only the admin
@@ -356,6 +357,12 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 				helper.ExtendWriteDeadline(c)
 			}
 			publicData, err := info.RewriteModelForPublicResponse(common.StringToByteSlice(frame.data), "model", "response.model")
+			// Strict Responses clients require a model even before the first
+			// token. Fill only missing startup fields using the public name.
+			if err == nil && (streamResponse.Type == "response.created" || streamResponse.Type == "response.in_progress") &&
+				streamResponse.Response != nil && streamResponse.Response.Model == "" && info.OriginModelName != "" {
+				publicData, err = sjson.SetBytes(publicData, "response.model", info.OriginModelName)
+			}
 			if err != nil {
 				failureSource = "response_parse"
 				info.MarkUpstreamFailureStatus(http.StatusBadGateway)

@@ -28,7 +28,11 @@ import type { ApiKey, ApiKeyFormData } from '../types'
 // Form Schema
 // ============================================================================
 
-export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
+export function getApiKeyFormSchema(
+  t: TFunction,
+  maxAutoGroups = 5,
+  maxUserTokens = 1000
+) {
   const autoGroupLimit =
     Number.isInteger(maxAutoGroups) && maxAutoGroups > 0 ? maxAutoGroups : 5
 
@@ -56,7 +60,17 @@ export function getApiKeyFormSchema(t: TFunction, maxAutoGroups = 5) {
       auto_groups_mode: z.enum(['inherit', 'custom']),
       auto_groups: z.array(z.string()),
       cross_group_retry: z.boolean().optional(),
-      tokenCount: z.number().min(1).optional(),
+      tokenCount: z
+        .number({ error: t('Enter a positive integer') })
+        .int(t('Enter a positive integer'))
+        .positive(t('Enter a positive integer'))
+        .max(
+          maxUserTokens,
+          t('Count must be between {{min}} and {{max}}', {
+            min: 1,
+            max: maxUserTokens,
+          })
+        ),
     })
     .superRefine((data, ctx) => {
       // Auto-group customization only applies when the sole selected group

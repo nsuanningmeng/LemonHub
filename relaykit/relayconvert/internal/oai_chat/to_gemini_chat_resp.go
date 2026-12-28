@@ -56,6 +56,9 @@ func ResponseOpenAI2Gemini(openAIResponse *dto.OpenAITextResponse, info convmeta
 			Parts: make([]dto.GeminiPart, 0),
 		}
 
+		if thought := choice.Message.GetReasoningContent(); thought != "" {
+			content.Parts = append(content.Parts, dto.GeminiPart{Thought: true, Text: thought})
+		}
 		textContent := choice.Message.StringContent()
 		if textContent != "" {
 			part := dto.GeminiPart{
@@ -98,7 +101,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 	hasContent := false
 	hasFinishReason := false
 	for _, choice := range openAIResponse.Choices {
-		if len(choice.Delta.GetContentString()) > 0 || (choice.Delta.ToolCalls != nil && len(choice.Delta.ToolCalls) > 0) {
+		if choice.Delta.GetContentString() != "" || choice.Delta.GetReasoningContent() != "" || len(choice.Delta.ToolCalls) > 0 {
 			hasContent = true
 		}
 		if choice.FinishReason != nil {
@@ -128,6 +131,7 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 
 	if openAIResponse.Usage != nil {
 		geminiResponse.UsageMetadata.PromptTokenCount = openAIResponse.Usage.PromptTokens
+
 		geminiResponse.UsageMetadata.CandidatesTokenCount = openAIResponse.Usage.CompletionTokens
 		geminiResponse.UsageMetadata.TotalTokenCount = openAIResponse.Usage.TotalTokens
 		geminiResponse.UsageMetadata.CachedContentTokenCount = geminiCachedContentTokenCount(openAIResponse.Usage)
@@ -167,6 +171,13 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 			Parts: make([]dto.GeminiPart, 0),
 		}
 
+		if thought := choice.Delta.GetReasoningContent(); thought != "" {
+			content.Parts = append(content.Parts, dto.GeminiPart{Thought: true, Text: thought})
+		}
+		if text := choice.Delta.GetContentString(); text != "" {
+			content.Parts = append(content.Parts, dto.GeminiPart{Text: text})
+		}
+
 		// 处理工具调用
 		if choice.Delta.ToolCalls != nil {
 			for _, toolCall := range choice.Delta.ToolCalls {
@@ -186,15 +197,6 @@ func StreamResponseOpenAI2Gemini(openAIResponse *dto.ChatCompletionsStreamRespon
 						FunctionName: toolCall.Function.Name,
 						Arguments:    args,
 					},
-				}
-				content.Parts = append(content.Parts, part)
-			}
-		} else {
-			// 处理文本内容
-			textContent := choice.Delta.GetContentString()
-			if textContent != "" {
-				part := dto.GeminiPart{
-					Text: textContent,
 				}
 				content.Parts = append(content.Parts, part)
 			}

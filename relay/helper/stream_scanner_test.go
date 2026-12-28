@@ -595,3 +595,11 @@ func TestStreamScannerHandler_StreamStatus_ReplacesPreInitialized(t *testing.T) 
 	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
 	assert.Equal(t, 0, info.StreamStatus.TotalErrorCount())
 }
+
+func TestStreamScannerBareDoneStopsBeforeLaterData(t *testing.T) {
+	c, resp, info := setupStreamTest(t, strings.NewReader("data: first\n[DONE]\ndata: ignored\n"))
+	var frames []string
+	StreamScannerHandler(c, resp, info, func(data string, _ *StreamResult) { frames = append(frames, data) })
+	assert.Equal(t, []string{"first"}, frames)
+	assert.Equal(t, relaycommon.StreamEndReasonDone, info.StreamStatus.EndReason)
+}

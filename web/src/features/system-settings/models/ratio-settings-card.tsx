@@ -88,6 +88,14 @@ function formatJsonValidationError(
   return parts.join(' ')
 }
 
+// Older servers serialized a missing Auto list as <nil> or null. Keep the
+// raw saved value for change detection so the next save repairs the option.
+function formatAutoGroups(value: string) {
+  const raw = value.trim()
+  if (raw === '<nil>' || raw === 'null') return '[]'
+  return formatJsonForTextarea(value)
+}
+
 function createJsonStringField(
   t: Translate,
   options?: Parameters<typeof validateJsonString>[1]
@@ -243,7 +251,7 @@ export function RatioSettingsCard({
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
-      AutoGroups: formatJsonForTextarea(groupDefaults.AutoGroups),
+      AutoGroups: formatAutoGroups(groupDefaults.AutoGroups),
       GroupSpecialUsableGroup: formatJsonForTextarea(
         groupDefaults.GroupSpecialUsableGroup
       ),
@@ -305,7 +313,7 @@ export function RatioSettingsCard({
       TopupGroupRatio: formatJsonForTextarea(groupDefaults.TopupGroupRatio),
       UserUsableGroups: formatJsonForTextarea(groupDefaults.UserUsableGroups),
       GroupGroupRatio: formatJsonForTextarea(groupDefaults.GroupGroupRatio),
-      AutoGroups: formatJsonForTextarea(groupDefaults.AutoGroups),
+      AutoGroups: formatAutoGroups(groupDefaults.AutoGroups),
       GroupSpecialUsableGroup: formatJsonForTextarea(
         groupDefaults.GroupSpecialUsableGroup
       ),

@@ -396,3 +396,11 @@ func mustRawMessage(t *testing.T, value any) []byte {
 	require.NoError(t, err)
 	return raw
 }
+
+func TestResponsesTextVerbosityAlongsideFormat(t *testing.T) {
+	got, err := ResponsesRequestToChatCompletionsRequest(&dto.OpenAIResponsesRequest{Model: "test", Input: json.RawMessage(`"hi"`), Text: json.RawMessage(`{"verbosity":"high","format":{"type":"json_object"}}`)})
+	require.NoError(t, err)
+	assert.JSONEq(t, `"high"`, string(got.Verbosity))
+	require.NotNil(t, got.ResponseFormat)
+	assert.Equal(t, "json_object", got.ResponseFormat.Type)
+}

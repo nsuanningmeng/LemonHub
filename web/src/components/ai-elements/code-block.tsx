@@ -19,8 +19,15 @@ For commercial licensing, please contact support@quantumnous.com
 /* eslint-disable react-refresh/only-export-components */
 'use client'
 
+import { javascript } from '@codemirror/lang-javascript'
 import { markdown } from '@codemirror/lang-markdown'
-import { HighlightStyle, syntaxHighlighting } from '@codemirror/language'
+import { python } from '@codemirror/lang-python'
+import {
+  HighlightStyle,
+  StreamLanguage,
+  syntaxHighlighting,
+} from '@codemirror/language'
+import { shell } from '@codemirror/legacy-modes/mode/shell'
 import { EditorState, type Extension } from '@codemirror/state'
 import { EditorView, lineNumbers } from '@codemirror/view'
 import { tags as highlightTags } from '@lezer/highlight'
@@ -215,8 +222,16 @@ function getRequestedCodeLanguage(language?: string) {
   return LANGUAGE_ALIASES[normalized] ?? normalized
 }
 
+const shellLanguage = StreamLanguage.define(shell)
+
 function getCodeMirrorLanguageExtension(language: BundledLanguage | string) {
   const requestedLanguage = getRequestedCodeLanguage(language)
+  if (requestedLanguage === 'bash') return shellLanguage
+  if (requestedLanguage === 'python') return python()
+  if (requestedLanguage === 'javascript') return javascript()
+  if (requestedLanguage === 'typescript') {
+    return javascript({ typescript: true })
+  }
   if (
     requestedLanguage === 'markdown' ||
     requestedLanguage === 'md' ||

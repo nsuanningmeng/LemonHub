@@ -20,6 +20,7 @@ import { Code2, Eye, HelpCircle } from 'lucide-react'
 import { memo, useCallback, useMemo, useState, type ReactNode } from 'react'
 import { useFormState, useWatch, type UseFormReturn } from 'react-hook-form'
 import { useTranslation } from 'react-i18next'
+import { toast } from 'sonner'
 
 import {
   sideDrawerContentClassName,
@@ -201,9 +202,15 @@ export const GroupRatioForm = memo(function GroupRatioForm({
     invalidDraft ||
     renameGroup !== null ||
     (nameDraft !== null && (isDirty || !!draftError))
-  const handleSave = form.handleSubmit(async (values) => {
-    if (!saveBlocked && !nameDraft) await onSave(values)
-  })
+  const handleSave = form.handleSubmit(
+    async (values) => {
+      if (!saveBlocked && !nameDraft) await onSave(values)
+    },
+    (errors) => {
+      if (!errors.MaxTokenAutoGroups) setEditMode('json')
+      toast.error(t('Please fix the highlighted fields before saving'))
+    }
+  )
 
   return (
     <fieldset disabled={pending} className='min-w-0 space-y-6'>

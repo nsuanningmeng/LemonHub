@@ -1,6 +1,9 @@
 package dto
 
-import "github.com/QuantumNous/new-api/relaykit/types"
+import (
+	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
+	"github.com/QuantumNous/new-api/relaykit/types"
+)
 
 const (
 	RealtimeEventTypeError              = "error"
@@ -15,6 +18,11 @@ const (
 	RealtimeEventTypeSessionUpdated                 = "session.updated"
 	RealtimeEventTypeSessionCreated                 = "session.created"
 	RealtimeEventResponseAudioDelta                 = "response.audio.delta"
+	RealtimeEventResponseOutputAudioDelta           = "response.output_audio.delta"
+	RealtimeEventResponseTextDelta                  = "response.text.delta"
+	RealtimeEventResponseOutputTextDelta            = "response.output_text.delta"
+	RealtimeEventResponseOutputAudioTranscriptDelta = "response.output_audio_transcript.delta"
+	RealtimeEventConversationItemAdded              = "conversation.item.added"
 	RealtimeEventResponseAudioTranscriptionDelta    = "response.audio_transcript.delta"
 	RealtimeEventResponseFunctionCallArgumentsDelta = "response.function_call_arguments.delta"
 	RealtimeEventResponseFunctionCallArgumentsDone  = "response.function_call_arguments.done"
@@ -34,7 +42,8 @@ type RealtimeEvent struct {
 }
 
 type RealtimeResponse struct {
-	Usage *RealtimeUsage `json:"usage"`
+	Status string         `json:"status,omitempty"`
+	Usage  *RealtimeUsage `json:"usage"`
 }
 
 type RealtimeUsage struct {
@@ -43,6 +52,34 @@ type RealtimeUsage struct {
 	OutputTokens       int                `json:"output_tokens"`
 	InputTokenDetails  InputTokenDetails  `json:"input_token_details"`
 	OutputTokenDetails OutputTokenDetails `json:"output_token_details"`
+}
+
+// Some Realtime providers use the Responses plural spelling. A supplied
+// canonical field wins even when its counters are explicitly zero.
+func (u *RealtimeUsage) UnmarshalJSON(data []byte) error {
+	type plain RealtimeUsage
+	var fields struct {
+		plain
+		Input        *InputTokenDetails  `json:"input_token_details"`
+		Output       *OutputTokenDetails `json:"output_token_details"`
+		PluralInput  *InputTokenDetails  `json:"input_tokens_details"`
+		PluralOutput *OutputTokenDetails `json:"output_tokens_details"`
+	}
+	if err := kitutil.Unmarshal(data, &fields); err != nil {
+		return err
+	}
+	*u = RealtimeUsage(fields.plain)
+	if fields.Input != nil {
+		u.InputTokenDetails = *fields.Input
+	} else if fields.PluralInput != nil {
+		u.InputTokenDetails = *fields.PluralInput
+	}
+	if fields.Output != nil {
+		u.OutputTokenDetails = *fields.Output
+	} else if fields.PluralOutput != nil {
+		u.OutputTokenDetails = *fields.PluralOutput
+	}
+	return nil
 }
 
 type RealtimeSession struct {

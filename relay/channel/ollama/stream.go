@@ -37,15 +37,24 @@ type ollamaChatStreamChunk struct {
 		ToolCalls []OllamaToolCall `json:"tool_calls"`
 	} `json:"message"`
 	// generate
-	Response           string `json:"response"`
-	Done               bool   `json:"done"`
-	DoneReason         string `json:"done_reason"`
-	TotalDuration      int64  `json:"total_duration"`
-	LoadDuration       int64  `json:"load_duration"`
-	PromptEvalCount    int    `json:"prompt_eval_count"`
-	EvalCount          int    `json:"eval_count"`
-	PromptEvalDuration int64  `json:"prompt_eval_duration"`
-	EvalDuration       int64  `json:"eval_duration"`
+	Response              string `json:"response"`
+	Done                  bool   `json:"done"`
+	DoneReason            string `json:"done_reason"`
+	TotalDuration         int64  `json:"total_duration"`
+	LoadDuration          int64  `json:"load_duration"`
+	PromptEvalCount       int    `json:"prompt_eval_count"`
+	PromptEvalCachedCount int    `json:"prompt_eval_cached_count"`
+	EvalCount             int    `json:"eval_count"`
+	PromptEvalDuration    int64  `json:"prompt_eval_duration"`
+	EvalDuration          int64  `json:"eval_duration"`
+}
+
+func (chunk *ollamaChatStreamChunk) setUsage(usage *dto.Usage) {
+	usage.PromptTokens, usage.CompletionTokens = chunk.PromptEvalCount, chunk.EvalCount
+	usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+	if chunk.PromptEvalCachedCount > 0 && chunk.PromptEvalCachedCount <= chunk.PromptEvalCount {
+		usage.PromptTokensDetails.CachedTokens = chunk.PromptEvalCachedCount
+	}
 }
 
 func ollamaToolCallsToOpenAI(toolCalls []OllamaToolCall, startIndex int, includeIndex bool) ([]dto.ToolCallResponse, int) {
@@ -303,8 +312,7 @@ func ollamaStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 		// A terminal already received from the provider wins a later client close.
 		if chunk.Done {
 			authoritative = true
-			usage.PromptTokens, usage.CompletionTokens = chunk.PromptEvalCount, chunk.EvalCount
-			usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+			chunk.setUsage(usage)
 			info.MarkUpstreamCompleted()
 		} else if ctx.Err() != nil {
 			return cancelled()
@@ -541,7 +549,8 @@ func ollamaChatHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.R
 	}
 	model = info.PublicResponseModelName(model)
 	created := toUnix(lastChunk.CreatedAt)
-	usage := &dto.Usage{PromptTokens: lastChunk.PromptEvalCount, CompletionTokens: lastChunk.EvalCount, TotalTokens: lastChunk.PromptEvalCount + lastChunk.EvalCount}
+	usage := &dto.Usage{}
+	lastChunk.setUsage(usage)
 	content := aggContent.String()
 	finishReason := lastChunk.DoneReason
 	if finishReason == "" {

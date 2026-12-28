@@ -32,7 +32,7 @@ import { ErrorState } from '@/components/error-state'
 import { useMediaQuery } from '@/hooks'
 import { useTableUrlState } from '@/hooks/use-table-url-state'
 
-import { getGroups, getUsers, searchUsers } from '../api'
+import { getAssignableUserGroups, getUsers, searchUsers } from '../api'
 import {
   USER_STATUS,
   getUserStatusOptions,
@@ -99,8 +99,8 @@ export function UsersTable() {
       | undefined) ?? []
 
   const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: getGroups,
+    queryKey: ['groups', 'users'],
+    queryFn: getAssignableUserGroups,
     staleTime: 5 * 60 * 1000,
   })
 

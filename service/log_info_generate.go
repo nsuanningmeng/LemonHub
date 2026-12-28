@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -97,6 +98,13 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other["model_price"] = modelPrice
 	other["user_group_ratio"] = userGroupRatio
 	other["frt"] = float64(relayInfo.FirstResponseTime.UnixMilli() - relayInfo.StartTime.UnixMilli())
+	// Keep the integer use_time column compatible with older clients. Use the
+	// same millisecond clock for duration and first response on short streams.
+	if !relayInfo.StartTime.IsZero() {
+		if elapsed := time.Now().UnixMilli() - relayInfo.StartTime.UnixMilli(); elapsed > 0 {
+			other["duration_ms"] = elapsed
+		}
+	}
 	if relayInfo.ReasoningEffort != "" {
 		other["reasoning_effort"] = relayInfo.ReasoningEffort
 	}

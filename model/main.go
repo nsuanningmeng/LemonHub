@@ -220,6 +220,12 @@ func InitDB() error {
 		if err := migrateDB(); err != nil {
 			return errors.Join(err, sqlDB.Close())
 		}
+	} else if common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		// A non-migrating node can still write channel settings. Non-strict
+		// MySQL would silently truncate a long list on an old primary.
+		if err := ensureChannelGroupWidth(db, false); err != nil {
+			return errors.Join(err, sqlDB.Close())
+		}
 	}
 	pools, err := openRiskReadPools(db, dbType, budget, func() (*gorm.DB, error) {
 		reader, _, err := openDatabase("SQL_DSN", dsn, false)
@@ -316,9 +322,11 @@ func migrateDB() error {
 	if err := migratePerfMetricIdentities(DB); err != nil {
 		return err
 	}
+	if err := migrateChannelTable(DB); err != nil {
+		return err
+	}
 
 	err := DB.AutoMigrate(
-		&Channel{},
 		&ToolCompatibility{},
 		&ToolProbeSettings{},
 		&ToolProbe{},
@@ -464,6 +472,9 @@ func migrateDBFast() error {
 	if err := migratePerfMetricIdentities(DB); err != nil {
 		return err
 	}
+	if err := migrateChannelTable(DB); err != nil {
+		return err
+	}
 
 	var wg sync.WaitGroup
 
@@ -471,7 +482,6 @@ func migrateDBFast() error {
 		model interface{}
 		name  string
 	}{
-		{&Channel{}, "Channel"},
 		{&ToolCompatibility{}, "ToolCompatibility"},
 		{&ToolProbeSettings{}, "ToolProbeSettings"},
 		{&ToolProbe{}, "ToolProbe"},

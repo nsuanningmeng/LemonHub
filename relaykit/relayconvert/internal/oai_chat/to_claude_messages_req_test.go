@@ -155,7 +155,7 @@ func TestOpenAIChatRequestToClaudeMessagesMergesAdjacentAssistantToolCalls(t *te
 				{Role: "tool", ToolCallId: "call_a", Content: "result a"},
 				{Role: "tool", ToolCallId: "call_b", Content: "result b"},
 			},
-			wantTexts:    []string{"..."},
+			wantTexts:    nil,
 			wantToolUses: []string{"call_a", "call_b"},
 		},
 		{
@@ -206,7 +206,7 @@ func TestOpenAIChatRequestToClaudeMessagesMergesAdjacentAssistantToolCalls(t *te
 			wantToolUses: []string{"call_a"},
 		},
 		{
-			name: "three tool-only assistants keep one placeholder",
+			name: "three tool-only assistants do not invent text",
 			messages: []dto.Message{
 				{Role: "user", Content: "Look up a, b and c."},
 				assistant(nil, toolCall("call_a")),
@@ -216,7 +216,7 @@ func TestOpenAIChatRequestToClaudeMessagesMergesAdjacentAssistantToolCalls(t *te
 				{Role: "tool", ToolCallId: "call_b", Content: "result b"},
 				{Role: "tool", ToolCallId: "call_c", Content: "result c"},
 			},
-			wantTexts:    []string{"..."},
+			wantTexts:    nil,
 			wantToolUses: []string{"call_a", "call_b", "call_c"},
 		},
 		{

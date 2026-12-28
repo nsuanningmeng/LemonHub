@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -244,6 +245,15 @@ func TestAutomaticChannelStatusCommitsDisableAndRecovery(t *testing.T) {
 				cached, err := CacheGetChannel(channel.Id)
 				require.NoError(t, err)
 				assert.Equal(t, target, cached.Status)
+				assert.Equal(t, target == common.ChannelStatusEnabled, IsChannelEnabledForGroupModel(channel.Group, channel.Models, channel.Id))
+				selected, err := GetRandomSatisfiedChannel(channel.Group, channel.Models, 0, "")
+				require.NoError(t, err)
+				if target == common.ChannelStatusEnabled {
+					require.NotNil(t, selected)
+					assert.Equal(t, channel.Id, selected.Id)
+				} else {
+					assert.Nil(t, selected)
+				}
 				assert.Equal(t, stored.ChannelInfo, cached.ChannelInfo)
 			}
 		})
@@ -452,4 +462,69 @@ func checkBatchSetChannelTag(t *testing.T, db *gorm.DB) {
 		assert.EqualValues(t, 2, channels)
 		assert.EqualValues(t, 8, abilities)
 	})
+}
+
+func TestAutomaticChannelRecoveryPublishesCurrentRoutesAndKeys(t *testing.T) {
+	channel := setupAutomaticChannelStatusTest(t, common.ChannelStatusEnabled, true, true)
+	previous, err := CacheGetChannel(channel.Id)
+	require.NoError(t, err)
+	previous.ChannelInfo.MultiKeyPollingIndex = 0
+
+	// Simulate a key rotation and route edit on a different node.
+	const rotated = "rotated-a\nrotated-b"
+	require.NoError(t, DB.Model(&Channel{}).Where("id = ?", channel.Id).Updates(map[string]any{
+		"key": rotated, "group": "new-group", "models": "new-model", "status": common.ChannelStatusAutoDisabled,
+	}).Error)
+	require.True(t, UpdateChannelStatusAutomatically(channel.Id, "rotated-a", common.ChannelStatusEnabled, "health check"))
+	assert.False(t, IsChannelEnabledForGroupModel(channel.Group, channel.Models, channel.Id))
+	selected, err := GetRandomSatisfiedChannel("new-group", "new-model", 0, "")
+	require.NoError(t, err)
+	require.NotNil(t, selected)
+	assert.Equal(t, rotated, selected.Key)
+	assert.Equal(t, []string{"rotated-a", "rotated-b"}, selected.GetKeys())
+	assert.Zero(t, selected.ChannelInfo.MultiKeyPollingIndex)
+	assert.Equal(t, channel.Key, previous.Key)
+}
+
+func TestChannelGroupListAndIndividualNameLimits(t *testing.T) {
+	setupChannelStatusTest(t)
+	group := strings.Repeat("组", 64)
+	channel := &Channel{Key: "test", Name: "group-limits", Group: group + ",second", Models: "model-a"}
+	require.NoError(t, channel.Insert())
+	var count int64
+	require.NoError(t, DB.Model(&Ability{}).Where("channel_id = ?", channel.Id).Count(&count).Error)
+	assert.Equal(t, int64(2), count)
+
+	channel.Group = group + "超"
+	require.ErrorContains(t, channel.Update(), "64")
+	longList := strings.Repeat("short,", 700) + "last"
+	require.ErrorContains(t, EditChannelByTag("test", nil, nil, nil, &longList, nil, nil, nil, nil), "4096")
+	require.ErrorContains(t, BatchInsertChannels([]Channel{{Group: longList}}), "4096")
+	current, err := GetChannelById(channel.Id, false)
+	require.NoError(t, err)
+	assert.Equal(t, group+",second", current.Group)
+}
+
+func TestChannelStatusRefreshSerializesWithFullSnapshot(t *testing.T) {
+	channel := setupAutomaticChannelStatusTest(t, common.ChannelStatusEnabled, false, true)
+	// A full sync may already have read the old row. It must finish publishing
+	// before the targeted refresh reads and publishes the committed state.
+	const callback = "test:status-refresh-serialization"
+	observed := false
+	require.NoError(t, DB.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table != "channels" {
+			return
+		}
+		observed = true
+		if channelRefreshMu.TryLock() {
+			channelRefreshMu.Unlock()
+			t.Error("an older channel snapshot could still publish after this status refresh")
+		}
+	}))
+	t.Cleanup(func() { require.NoError(t, DB.Callback().Query().Remove(callback)) })
+	lock := GetChannelPollingLock(channel.Id)
+	lock.Lock()
+	defer lock.Unlock()
+	refreshChannelStatusCache(t.Context(), channel.Id)
+	require.True(t, observed)
 }

@@ -97,38 +97,48 @@ func TestMemoryModelRateLimitFailureStillConsumesTotalQuota(t *testing.T) {
 	}
 }
 
-func TestMemoryModelRateLimitReservesInFlightAndReleasesPanic(t *testing.T) {
-	router := newModelRateLimitTestRouter(memoryRateLimitHandler(strconv.FormatInt(modelRateLimitTestUserID.Add(1), 10), 60, 0, 1))
-	started := make(chan struct{})
-	release := make(chan struct{})
-	finished := make(chan struct{})
-	router.GET("/pending", func(c *gin.Context) {
-		close(started)
-		<-release
-		c.Status(http.StatusBadGateway)
-	})
-	router.GET("/panic", func(c *gin.Context) { panic("test handler failure") })
-	router.GET("/success", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+func TestModelRateLimitReservesInFlightAndReleasesPanic(t *testing.T) {
+	for _, backend := range []string{"memory", "redis"} {
+		t.Run(backend, func(t *testing.T) {
+			subject := strconv.FormatInt(modelRateLimitTestUserID.Add(1), 10)
+			limiter := memoryRateLimitHandler(subject, 60, 0, 1)
+			if backend == "redis" {
+				useRateLimitMiniRedis(t)
+				limiter = redisRateLimitHandler(subject, 60, 0, 1)
+			}
+			router := newModelRateLimitTestRouter(limiter)
+			started := make(chan struct{})
+			release := make(chan struct{})
+			finished := make(chan struct{})
+			router.GET("/pending", func(c *gin.Context) {
+				close(started)
+				<-release
+				c.Status(http.StatusBadGateway)
+			})
+			router.GET("/panic", func(c *gin.Context) { panic("test handler failure") })
+			router.GET("/success", func(c *gin.Context) { c.Status(http.StatusNoContent) })
 
-	pending := httptest.NewRecorder()
-	go func() {
-		defer close(finished)
-		router.ServeHTTP(pending, httptest.NewRequest(http.MethodGet, "/pending", nil))
-	}()
-	<-started
-	limited := httptest.NewRecorder()
-	router.ServeHTTP(limited, httptest.NewRequest(http.MethodGet, "/success", nil))
-	assert.Equal(t, http.StatusTooManyRequests, limited.Code)
-	close(release)
-	<-finished
-	assert.Equal(t, http.StatusBadGateway, pending.Code)
+			pending := httptest.NewRecorder()
+			go func() {
+				defer close(finished)
+				router.ServeHTTP(pending, httptest.NewRequest(http.MethodGet, "/pending", nil))
+			}()
+			<-started
+			limited := httptest.NewRecorder()
+			router.ServeHTTP(limited, httptest.NewRequest(http.MethodGet, "/success", nil))
+			assert.Equal(t, http.StatusTooManyRequests, limited.Code)
+			close(release)
+			<-finished
+			assert.Equal(t, http.StatusBadGateway, pending.Code)
 
-	require.Panics(t, func() {
-		router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))
-	})
-	successful := httptest.NewRecorder()
-	router.ServeHTTP(successful, httptest.NewRequest(http.MethodGet, "/success", nil))
-	assert.Equal(t, http.StatusNoContent, successful.Code, "panic must release its reservation")
+			require.Panics(t, func() {
+				router.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/panic", nil))
+			})
+			successful := httptest.NewRecorder()
+			router.ServeHTTP(successful, httptest.NewRequest(http.MethodGet, "/success", nil))
+			assert.Equal(t, http.StatusNoContent, successful.Code, "panic must release its reservation")
+		})
+	}
 }
 
 func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
@@ -138,23 +148,22 @@ func TestModelRedisRateLimitUsesUTCRegardlessOfLocalTimezone(t *testing.T) {
 	t.Cleanup(func() { time.Local = previousLocation })
 
 	ctx := context.Background()
-	recordKey := "rateLimit:model-utc-record"
-	recordRedisRequest(ctx, redisClient, recordKey, 2, 180)
-	assert.Equal(t, 3*time.Minute, redisServer.TTL(recordKey))
+	recordKey := "rateLimit:MRRLS:model-utc-record"
+	router := newModelRateLimitTestRouter(redisRateLimitHandler("model-utc-record", 60, 0, 2))
+	router.GET("/", func(c *gin.Context) { c.Status(http.StatusNoContent) })
+	require.Equal(t, 204, performRateLimitRequest(router, "/", "127.0.0.1:1234").Code)
 	recorded, err := redisClient.LIndex(ctx, recordKey, 0).Result()
 	require.NoError(t, err)
 	recordedAt, err := time.Parse(modelRateLimitTimeFormat, recorded)
 	require.NoError(t, err)
 	assert.WithinDuration(t, time.Now().UTC(), recordedAt, 2*time.Second)
 
-	checkKey := "rateLimit:model-utc-check"
 	withinWindow := time.Now().UTC().Add(-30 * time.Second).Format(modelRateLimitTimeFormat)
-	_, err = redisServer.Push(checkKey, withinWindow, withinWindow)
+	_, err = redisServer.Push(recordKey, withinWindow)
 	require.NoError(t, err)
-	allowed, err := checkRedisRateLimit(ctx, redisClient, checkKey, 2, 120)
-	require.NoError(t, err)
-	assert.False(t, allowed, "an existing UTC timestamp inside the window must remain limited on a non-UTC host")
-	assert.Equal(t, 2*time.Minute, redisServer.TTL(checkKey))
+	assert.Equal(t, 429, performRateLimitRequest(router, "/", "127.0.0.1:1234").Code)
+	redisServer.FastForward(time.Minute)
+	assert.Equal(t, 204, performRateLimitRequest(router, "/", "127.0.0.1:1234").Code)
 }
 
 func TestModelRateLimitConfiguredGroupsHaveIndependentBudgets(t *testing.T) {
@@ -222,4 +231,25 @@ func TestMemoryModelRateLimitReturnsExplainedOpenAIError(t *testing.T) {
 		assert.Contains(t, body.Error.Message, "请求数限制")
 		assert.Equal(t, "new_api_error", body.Error.Type)
 	}
+}
+
+// A crashed worker cannot release a reservation. Its lease must lapse even
+// when other streams for this user are continuously extending the key TTL.
+func TestRedisModelReservationsExpireIndividually(t *testing.T) {
+	_, rdb := useRateLimitMiniRedis(t)
+	ctx := context.Background()
+	keys := []string{"rateLimit:MRRLS:lease-test", "rateLimit:pending:MRRLS:lease-test"}
+	now := time.Now().UTC()
+	ttl := int64(modelReservationTTL / time.Second)
+	reserve := func(id string, at time.Time) int {
+		allowed, err := reserveModelSuccess.Run(ctx, rdb, keys, at.Unix(), 2, at.Add(-time.Minute).Format(modelRateLimitTimeFormat), id, ttl).Int()
+		require.NoError(t, err)
+		return allowed
+	}
+	require.Equal(t, 1, reserve("gone", now))
+	require.Equal(t, 1, reserve("live", now))
+	require.NoError(t, renewModelSuccess.Run(ctx, rdb, keys[1:], "live", now.Add(modelReservationTTL/2).Unix(), ttl).Err())
+	assert.Equal(t, 0, reserve("early", now.Add(modelReservationTTL-time.Second)))
+	assert.Equal(t, 1, reserve("replacement", now.Add(modelReservationTTL)))
+	assert.Equal(t, 0, reserve("excess", now.Add(modelReservationTTL)))
 }

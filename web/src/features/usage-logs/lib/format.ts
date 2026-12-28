@@ -223,15 +223,43 @@ export function getThroughputColor(
   return 'danger'
 }
 
-/**
- * Get response color using throughput only when enough output tokens exist.
- */
-export function getResponseTimeColor(
-  seconds: number,
-  completionTokens: number
-): 'success' | 'warning' | 'danger' {
-  if (completionTokens < 100 || seconds <= 0) return getTimeColor(seconds)
-  return getThroughputColor(completionTokens / seconds)
+export interface LogTiming {
+  durationSeconds: number
+  firstTokenSeconds: number | null
+  tokensPerSecond: number | null
+  durationVariant: 'success' | 'warning' | 'danger'
+}
+
+export function getLogTiming(
+  log: Pick<UsageLog, 'use_time' | 'is_stream' | 'completion_tokens'>,
+  other: LogOtherData | null
+): LogTiming {
+  // Legacy rows only record whole seconds, which can round below the TTFT.
+  const durationMs = isPositiveFiniteNumber(other?.duration_ms)
+    ? other.duration_ms
+    : log.use_time * 1000
+  const firstTokenMs =
+    log.is_stream && isPositiveFiniteNumber(other?.frt) ? other.frt : null
+  const generationMs =
+    firstTokenMs !== null && firstTokenMs < durationMs
+      ? durationMs - firstTokenMs
+      : durationMs
+  const tokensPerSecond =
+    isPositiveFiniteNumber(generationMs) &&
+    isPositiveFiniteNumber(log.completion_tokens)
+      ? (log.completion_tokens * 1000) / generationMs
+      : null
+  const durationSeconds = durationMs / 1000
+  return {
+    durationSeconds,
+    firstTokenSeconds: firstTokenMs === null ? null : firstTokenMs / 1000,
+    tokensPerSecond,
+    // Short outputs keep the existing duration-based color.
+    durationVariant:
+      log.completion_tokens >= 100 && tokensPerSecond !== null
+        ? getThroughputColor(tokensPerSecond)
+        : getTimeColor(durationSeconds),
+  }
 }
 
 /**

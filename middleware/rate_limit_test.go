@@ -359,3 +359,17 @@ func TestGlobalWebRateLimitCountsFrontendFilesInStaticBucket(t *testing.T) {
 		assert.Equal(t, "1", webCount)
 	})
 }
+
+func TestRedisRateLimitCancellationDoesNotReportServerError(t *testing.T) {
+	useRateLimitMiniRedis(t)
+	for _, limiter := range []gin.HandlerFunc{rateLimitFactory(1, 60, "cancel"), userRateLimitFactory(1, 60, "cancel")} {
+		router := gin.New()
+		router.GET("/", func(c *gin.Context) { c.Set("id", 42) }, limiter, func(c *gin.Context) { t.Fatal("canceled request reached handler") })
+		req := httptest.NewRequest(http.MethodGet, "/", nil)
+		ctx, cancel := context.WithCancel(req.Context())
+		cancel()
+		rec := httptest.NewRecorder()
+		router.ServeHTTP(rec, req.WithContext(ctx))
+		assert.Equal(t, 499, rec.Code)
+	}
+}

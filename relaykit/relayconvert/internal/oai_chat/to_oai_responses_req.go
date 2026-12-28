@@ -38,7 +38,7 @@ func normalizeChatImageURLToString(v any) any {
 	}
 }
 
-func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) json.RawMessage {
+func chatResponseFormat(reqFormat *dto.ResponseFormat) map[string]any {
 	if reqFormat == nil || strings.TrimSpace(reqFormat.Type) == "" {
 		return nil
 	}
@@ -73,10 +73,7 @@ func convertChatResponseFormatToResponsesText(reqFormat *dto.ResponseFormat) jso
 		}
 	}
 
-	textRaw, _ := kitutil.Marshal(map[string]any{
-		"format": format,
-	})
-	return textRaw
+	return format
 }
 
 // Custom tools use free-form strings, including "". Missing, null and
@@ -415,7 +412,17 @@ func ChatCompletionsRequestToResponsesRequest(req *dto.GeneralOpenAIRequest) (*d
 		parallelToolCallsRaw, _ = kitutil.Marshal(*req.ParallelTooCalls)
 	}
 
-	textRaw := convertChatResponseFormatToResponsesText(req.ResponseFormat)
+	var textRaw json.RawMessage
+	format := chatResponseFormat(req.ResponseFormat)
+	if format != nil || len(req.Verbosity) > 0 {
+		textRaw, err = kitutil.Marshal(struct {
+			Format    map[string]any  `json:"format,omitempty"`
+			Verbosity json.RawMessage `json:"verbosity,omitempty"`
+		}{format, req.Verbosity})
+		if err != nil {
+			return nil, fmt.Errorf("invalid text config: %w", err)
+		}
+	}
 
 	maxOutputTokens := lo.FromPtrOr(req.MaxTokens, uint(0))
 	maxCompletionTokens := lo.FromPtrOr(req.MaxCompletionTokens, uint(0))

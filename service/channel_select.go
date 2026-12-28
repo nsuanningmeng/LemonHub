@@ -3,6 +3,7 @@ package service
 import (
 	"errors"
 	"slices"
+	"strconv"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -46,6 +47,31 @@ func (p *RetryParam) IncreaseRetry() {
 
 func (p *RetryParam) ResetRetryNextTry() {
 	p.resetNextTry = true
+}
+
+func (p *RetryParam) channelSelection(retry int) model.ChannelSelection {
+	selection := model.ChannelSelection{Retry: retry, Affinity: p.Ctx.GetString(ginKeyChannelAffinityGroup) != ""}
+	if retry <= 0 && !selection.Affinity {
+		return selection
+	}
+	used := p.Ctx.GetStringSlice("use_channel")
+	if len(used) == 0 {
+		// Callers without an attempt history still advance by priority.
+		selection.Affinity = false
+		return selection
+	}
+	// The counter restarts on group failover. Earlier groups must not
+	// consume priority tiers in this one.
+	if !selection.Affinity && len(used) > retry {
+		used = used[len(used)-retry:]
+	}
+	selection.Tried = make(map[int]bool, len(used))
+	for _, rawID := range used {
+		if id, err := strconv.Atoi(rawID); err == nil && id > 0 {
+			selection.Tried[id] = true
+		}
+	}
+	return selection
 }
 
 // RequestPriorityGroups returns the original token groups and the concrete
@@ -132,7 +158,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		if len(priorityGroups) == 1 {
 			group = priorityGroups[0]
 		}
-		channel, err := model.GetRandomSatisfiedChannel(group, param.ModelName, max(param.GetRetry()-affinityRetryOffset, 0), param.RequestPath)
+		channel, err := param.channelSelection(max(param.GetRetry()-affinityRetryOffset, 0)).Select(group, param.ModelName, param.RequestPath)
 		if err != nil {
 			logger.LogError(param.Ctx, "channel lookup failed: "+err.Error())
 			return nil, group, errChannelLookup
@@ -144,6 +170,20 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 	// 显式多分组（原始列表 > 1 项）必失败转移；单 "auto" 仍由 token flag 控制。
 	explicitMulti := len(rawGroups) > 1
 	crossGroupRetry := explicitMulti || common.GetContextKeyBool(param.Ctx, constant.ContextKeyTokenCrossGroupRetry)
+
+	if group := param.Ctx.GetString(ginKeyChannelAffinityGroup); !crossGroupRetry && param.GetRetry() > 0 && group != "" {
+		// Affinity bypasses the initial group scan and can land in any Auto
+		// group. Exhausting that group's untried channels must end the retry.
+		if !slices.Contains(priorityGroups, group) {
+			return nil, group, nil
+		}
+		channel, err := param.channelSelection(max(param.GetRetry()-affinityRetryOffset, 0)).Select(group, param.ModelName, param.RequestPath)
+		if err != nil {
+			logger.LogError(param.Ctx, "channel lookup failed: "+err.Error())
+			return nil, group, errChannelLookup
+		}
+		return channel, group, nil
+	}
 
 	var lookupErr error
 
@@ -169,7 +209,7 @@ func CacheGetRandomSatisfiedChannel(param *RetryParam) (*model.Channel, string, 
 		priorityRetry := max(groupRetry-affinityRetryOffset, 0)
 		logger.LogDebug(param.Ctx, "Priority selecting group: %s, priorityRetry: %d", group, priorityRetry)
 
-		channel, err := model.GetRandomSatisfiedChannel(group, param.ModelName, priorityRetry, param.RequestPath)
+		channel, err := param.channelSelection(priorityRetry).Select(group, param.ModelName, param.RequestPath)
 		if err != nil {
 			logger.LogError(param.Ctx, "channel lookup failed: "+err.Error())
 			lookupErr = errChannelLookup

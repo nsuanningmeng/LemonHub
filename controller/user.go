@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/i18n"
@@ -820,6 +821,26 @@ func GetUserModels(c *gin.Context) {
 	})
 }
 
+// Match the dashboard's user group choices. Only rule sources describe
+// users. Routing targets and the MCP group catalog retain their own checks.
+func canAssignUserGroup(c *gin.Context, name string) bool {
+	if strings.TrimSpace(name) == "" || utf8.RuneCountInString(name) > 64 {
+		return false
+	}
+	if ratio_setting.ContainsGroupRatio(name) {
+		return true
+	}
+	if isMCPAdminOperation(c) {
+		return false
+	}
+	settings := ratio_setting.GetGroupRatioSetting()
+	if _, ok := settings.GroupGroupRatio.Get(name); ok {
+		return true
+	}
+	_, ok := settings.GroupSpecialUsableGroup.Get(name)
+	return ok
+}
+
 func UpdateUser(c *gin.Context) {
 	body, err := io.ReadAll(c.Request.Body)
 	if err != nil {
@@ -869,7 +890,7 @@ func UpdateUser(c *gin.Context) {
 	if _, provided := rawFields["group"]; !provided {
 		updatedUser.Group = originUser.Group
 	}
-	if updatedUser.Group != originUser.Group && updatedUser.Group != "" && !ratio_setting.ContainsGroupRatio(updatedUser.Group) {
+	if updatedUser.Group != originUser.Group && !canAssignUserGroup(c, updatedUser.Group) {
 		common.ApiErrorI18n(c, i18n.MsgGroupRenameMissing)
 		return
 	}

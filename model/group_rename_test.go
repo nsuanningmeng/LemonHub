@@ -177,10 +177,23 @@ func TestRenameGroupRejectsUnsafeNamesAndChannelConflicts(t *testing.T) {
 	}
 	require.ErrorIs(t, RenameGroup("gone", "new"), ErrGroupNotFound)
 	require.ErrorIs(t, RenameGroup("vip", "svip"), ErrGroupNameConflict)
-	legacy := Channel{Key: "k", Group: "vip,aa," + strings.Repeat("a", 57), Models: "a"}
+	legacy := Channel{Key: "k", Group: "vip,aa," + strings.Repeat("g,", 2044) + "g", Models: "a"}
 	require.NoError(t, db.Create(&legacy).Error)
 	require.ErrorIs(t, RenameGroup("vip", "long"), ErrGroupListTooLong)
 	require.ErrorIs(t, RenameGroup("vip", "aa"), ErrGroupNameConflict)
+}
+
+func TestRenameGroupSupportsMultipleGroupsBeyondLegacyLimit(t *testing.T) {
+	db := setupGroupRename(t, false)
+	list := "vip,aa," + strings.Repeat("a", 57)
+	channel := Channel{Key: "test", Group: list, Models: "model", Status: common.ChannelStatusEnabled}
+	require.NoError(t, db.Create(&channel).Error)
+	require.NoError(t, channel.AddAbilities(nil))
+	require.NoError(t, RenameGroup("vip", "gold"))
+	var saved Channel
+	require.NoError(t, db.First(&saved, channel.Id).Error)
+	assert.Equal(t, "gold"+list[3:], saved.Group)
+	assert.Equal(t, []string{"model"}, GetGroupEnabledModels("gold"))
 }
 
 func TestRenameGroupKeepsAllModelPairsWhenNamesContainDelimiters(t *testing.T) {

@@ -11,8 +11,10 @@ import (
 	"github.com/QuantumNous/new-api/middleware"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
+	"github.com/alicebob/miniredis/v2"
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
+	"github.com/go-redis/redis/v8"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -155,6 +157,42 @@ func TestAnonymousSessionAndSetupRoutesRejectCrossSiteRequests(t *testing.T) {
 				assert.Equal(t, test.status, response.Code)
 				assert.Empty(t, response.Result().Cookies())
 			})
+		}
+	}
+}
+
+func TestRefreshRateLimitCannotBlockLogout(t *testing.T) {
+	server := miniredis.RunT(t)
+	client := redis.NewClient(&redis.Options{Addr: server.Addr(), MaxRetries: -1})
+	previousRedis, previousClient := common.RedisEnabled, common.RDB
+	previousLimit, previousEnabled := common.CriticalRateLimitNum, common.CriticalRateLimitEnable
+	common.RedisEnabled, common.RDB = true, client
+	common.CriticalRateLimitEnable, common.CriticalRateLimitNum = true, 1
+	t.Cleanup(func() {
+		common.CriticalRateLimitNum, common.CriticalRateLimitEnable = previousLimit, previousEnabled
+		common.RedisEnabled, common.RDB = previousRedis, previousClient
+		assert.NoError(t, client.Close())
+	})
+	engine := gin.New()
+	SetApiRouter(engine)
+	for _, step := range []struct {
+		action string
+		status int
+	}{
+		{"refresh", http.StatusUnauthorized},
+		{"refresh", http.StatusTooManyRequests},
+		{"logout", http.StatusOK},
+		{"logout", http.StatusTooManyRequests},
+	} {
+		request := httptest.NewRequest(http.MethodPost, "https://panel.example/api/user/auth/"+step.action, nil)
+		request.RemoteAddr = "192.0.2.178:12345"
+		request.Header.Set("Origin", "https://panel.example")
+		response := httptest.NewRecorder()
+		engine.ServeHTTP(response, request)
+		require.Equal(t, step.status, response.Code, step.action)
+		if response.Code == http.StatusOK {
+			require.NotEmpty(t, response.Result().Cookies())
+			assert.Negative(t, response.Result().Cookies()[0].MaxAge)
 		}
 	}
 }

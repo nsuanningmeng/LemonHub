@@ -251,6 +251,47 @@ func TestCacheGetRandomSatisfiedChannel_AutoGroupCrossRetryGating(t *testing.T) 
 		require.Equal(t, "gb", g2)
 		assert.Equal(t, "gb", common.GetContextKeyString(c, constant.ContextKeyUsingGroup))
 	})
+
+	common.RetryTimes = 1
+	t.Run("affinity exhaustion respects cross_group_retry", func(t *testing.T) {
+		for _, crossGroup := range []bool{false, true} {
+			c := newAutoCtx(crossGroup)
+			common.SetContextKey(c, constant.ContextKeyAutoGroup, "ga")
+			common.SetContextKey(c, constant.ContextKeyUsingGroup, "ga")
+			setChannelAffinityContext(c, channelAffinityMeta{RuleName: "test", ModelName: "m"})
+			MarkChannelAffinityUsed(c, "ga", 1)
+			c.Set("use_channel", []string{"1"})
+			param := &RetryParam{Ctx: c, TokenGroup: "auto", ModelName: "m", Retry: common.GetPointer(1)}
+			ch, group, err := CacheGetRandomSatisfiedChannel(param)
+			require.NoError(t, err)
+			if crossGroup {
+				require.NotNil(t, ch)
+				assert.Equal(t, 2, ch.Id)
+				assert.Equal(t, "gb", group)
+			} else {
+				assert.Nil(t, ch)
+				assert.Equal(t, "ga", group)
+				assert.Equal(t, 1, param.GetRetry(), "preserve the upstream error after pool exhaustion")
+			}
+			assert.Equal(t, group, common.GetContextKeyString(c, constant.ContextKeyUsingGroup))
+		}
+	})
+
+	t.Run("affinity may select a later auto group", func(t *testing.T) {
+		addChannelWithAbility(t, 3, "gb", "m", 10)
+		c := newAutoCtx(false)
+		common.SetContextKey(c, constant.ContextKeyAutoGroup, "gb")
+		common.SetContextKey(c, constant.ContextKeyUsingGroup, "gb")
+		setChannelAffinityContext(c, channelAffinityMeta{RuleName: "test", ModelName: "m"})
+		MarkChannelAffinityUsed(c, "gb", 2)
+		c.Set("use_channel", []string{"2"})
+		param := &RetryParam{Ctx: c, TokenGroup: "auto", ModelName: "m", Retry: common.GetPointer(1)}
+		ch, group, err := CacheGetRandomSatisfiedChannel(param)
+		require.NoError(t, err)
+		require.NotNil(t, ch)
+		assert.Equal(t, 3, ch.Id)
+		assert.Equal(t, "gb", group)
+	})
 }
 
 func TestResolveTokenPriorityGroups(t *testing.T) {
@@ -279,4 +320,56 @@ func TestResolveTokenPriorityGroups(t *testing.T) {
 	t.Run("empty input yields empty", func(t *testing.T) {
 		require.Empty(t, ResolveTokenPriorityGroups(nil, "default"))
 	})
+}
+
+func TestChannelRetryAfterPriorityDisappears(t *testing.T) {
+	setupChannelSelectTestDB(t)
+	addChannelWithAbility(t, 1, "default", "m", 30)
+	addChannelWithAbility(t, 2, "default", "m", 28)
+	addChannelWithAbility(t, 3, "default", "m", 27)
+
+	ctx := newCtxWithGroups("default", nil)
+	param := &RetryParam{Ctx: ctx, TokenGroup: "default", ModelName: "m"}
+	first, _, err := CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	require.NotNil(t, first)
+	require.Equal(t, 1, first.Id)
+	ctx.Set("use_channel", []string{"1"})
+	param.IncreaseRetry()
+	require.True(t, model.UpdateChannelStatus(1, "", common.ChannelStatusAutoDisabled, "unavailable"))
+	next, _, err := CacheGetRandomSatisfiedChannel(param)
+	require.NoError(t, err)
+	require.NotNil(t, next)
+	assert.Equal(t, 2, next.Id)
+}
+
+func TestChannelAffinityRetryPrefersUntriedChannelsFromHighestPriority(t *testing.T) {
+	setupChannelSelectTestDB(t)
+	addChannelWithAbility(t, 1, "default", "m", 30)
+	addChannelWithAbility(t, 2, "default", "m", 25)
+	addChannelWithAbility(t, 3, "default", "m", 20)
+	ctx := newCtxWithGroups("default", nil)
+	setChannelAffinityContext(ctx, channelAffinityMeta{RuleName: "test", ModelName: "m"})
+	MarkChannelAffinityUsed(ctx, "default", 2)
+	param := &RetryParam{Ctx: ctx, TokenGroup: "default", ModelName: "m"}
+
+	for _, tc := range []struct {
+		used []string
+		want int
+	}{
+		{[]string{"2"}, 1},
+		{[]string{"2", "1"}, 3},
+		{[]string{"2", "1", "3"}, 0},
+	} {
+		ctx.Set("use_channel", tc.used)
+		param.IncreaseRetry()
+		next, _, err := CacheGetRandomSatisfiedChannel(param)
+		require.NoError(t, err)
+		if tc.want == 0 {
+			assert.Nil(t, next)
+			continue
+		}
+		require.NotNil(t, next)
+		assert.Equal(t, tc.want, next.Id)
+	}
 }

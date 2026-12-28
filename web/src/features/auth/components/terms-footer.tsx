@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { useTranslation } from 'react-i18next'
+import { Trans, useTranslation } from 'react-i18next'
 
 import { cn } from '@/lib/utils'
 
@@ -34,36 +34,31 @@ export function TermsFooter({
   status,
 }: TermsFooterProps) {
   const { t } = useTranslation()
-  const text =
-    variant === 'sign-in'
-      ? t('By clicking sign in, you agree to our')
-      : t('By creating an account, you agree to our')
-
-  const hasUserAgreement = Boolean(status?.user_agreement_enabled)
-  const hasPrivacyPolicy = Boolean(status?.privacy_policy_enabled)
-
-  if (!hasUserAgreement && !hasPrivacyPolicy) {
+  if (!status?.user_agreement_enabled && !status?.privacy_policy_enabled) {
     return null
   }
 
-  const agreementLink = {
-    label: t('User Agreement'),
-    href: '/user-agreement',
+  const linkClass = 'hover:text-primary underline underline-offset-4'
+  const agreement = (
+    <a href='/user-agreement' className={linkClass}>
+      {t('User Agreement')}
+    </a>
+  )
+  const privacy = (
+    <a href='/privacy-policy' className={linkClass}>
+      {t('Privacy Policy')}
+    </a>
+  )
+  let terms = status.user_agreement_enabled ? agreement : privacy
+  if (status.user_agreement_enabled && status.privacy_policy_enabled) {
+    terms = (
+      <Trans
+        t={t}
+        i18nKey='<agreement/> and <privacy/>'
+        components={{ agreement, privacy }}
+      />
+    )
   }
-  const privacyLink = {
-    label: t('Privacy Policy'),
-    href: '/privacy-policy',
-  }
-
-  const activeLinks = []
-  if (hasUserAgreement) {
-    activeLinks.push(agreementLink)
-  }
-  if (hasPrivacyPolicy) {
-    activeLinks.push(privacyLink)
-  }
-
-  const [firstLink, secondLink] = activeLinks
 
   return (
     <p
@@ -72,27 +67,15 @@ export function TermsFooter({
         className
       )}
     >
-      {text}{' '}
-      {firstLink && (
-        <a
-          href={firstLink.href}
-          className='hover:text-primary underline underline-offset-4'
-        >
-          {firstLink.label}
-        </a>
-      )}
-      {secondLink && (
-        <>
-          {' '}
-          {t('and')}{' '}
-          <a
-            href={secondLink.href}
-            className='hover:text-primary underline underline-offset-4'
-          >
-            {secondLink.label}
-          </a>
-        </>
-      )}
+      <Trans
+        t={t}
+        i18nKey={
+          variant === 'sign-in'
+            ? 'By signing in, you agree to our <terms/>.'
+            : 'By creating an account, you agree to our <terms/>.'
+        }
+        components={{ terms }}
+      />
     </p>
   )
 }

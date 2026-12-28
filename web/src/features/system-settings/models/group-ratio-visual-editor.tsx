@@ -78,7 +78,10 @@ import {
 } from '@/components/ui/sheet'
 import { isComposingKeyboardEvent } from '@/lib/keyboard'
 
-import { safeJsonParse } from '../utils/json-parser'
+import {
+  safeJsonParse,
+  safeJsonParseWithValidation,
+} from '../utils/json-parser'
 
 type GroupRenameProps = {
   savedGroupNames: string[]
@@ -318,9 +321,11 @@ export const GroupRatioVisualEditor = memo(function GroupRatioVisualEditor({
 
   // Auto groups
   const autoGroupsList = useMemo(() => {
-    return safeJsonParse<string[]>(autoGroups, {
+    return safeJsonParseWithValidation<string[]>(autoGroups, {
       fallback: [],
-      context: 'auto groups',
+      silent: true,
+      validator: (list): list is string[] =>
+        Array.isArray(list) && list.every((item) => typeof item === 'string'),
     })
   }, [autoGroups])
 

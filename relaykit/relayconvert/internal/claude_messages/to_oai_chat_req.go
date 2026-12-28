@@ -165,6 +165,9 @@ func ClaudeMessagesRequestToOpenAIChatWithContext(ctx context.Context, claudeReq
 				if isOpenRouterClaude {
 					systemMediaMessages := make([]dto.MediaContent, 0, len(systems))
 					for _, system := range systems {
+						if system.GetText() == "" {
+							continue
+						}
 						message := dto.MediaContent{
 							Type:         "text",
 							Text:         system.GetText(),
@@ -172,7 +175,9 @@ func ClaudeMessagesRequestToOpenAIChatWithContext(ctx context.Context, claudeReq
 						}
 						systemMediaMessages = append(systemMediaMessages, message)
 					}
-					openAIMessage.SetMediaContent(systemMediaMessages)
+					if len(systemMediaMessages) > 0 {
+						openAIMessage.SetMediaContent(systemMediaMessages)
+					}
 				} else {
 					systemStr := ""
 					for _, system := range systems {
@@ -180,9 +185,13 @@ func ClaudeMessagesRequestToOpenAIChatWithContext(ctx context.Context, claudeReq
 							systemStr += *system.Text
 						}
 					}
-					openAIMessage.SetStringContent(systemStr)
+					if systemStr != "" {
+						openAIMessage.SetStringContent(systemStr)
+					}
 				}
-				openAIMessages = append(openAIMessages, openAIMessage)
+				if openAIMessage.Content != nil {
+					openAIMessages = append(openAIMessages, openAIMessage)
+				}
 			}
 		}
 	}
@@ -192,7 +201,7 @@ func ClaudeMessagesRequestToOpenAIChatWithContext(ctx context.Context, claudeReq
 		if message.IsStringContent() {
 			continue
 		}
-		content, err := message.ParseContent()
+		content, err := parseClaudeChatBlocks(message)
 		if err != nil {
 			return nil, invalidClaudeMedia("messages.content", "malformed content blocks")
 		}
@@ -222,7 +231,7 @@ func ClaudeMessagesRequestToOpenAIChatWithContext(ctx context.Context, claudeReq
 			openAIMessages = append(openAIMessages, message)
 			continue
 		}
-		content, err := claudeMessage.ParseContent()
+		content, err := parseClaudeChatBlocks(claudeMessage)
 		if err != nil {
 			return nil, invalidClaudeMedia("messages.content", "malformed content blocks")
 		}
@@ -262,6 +271,11 @@ func ClaudeMessagesRequestToOpenAIChatWithContext(ctx context.Context, claudeReq
 				part, err := claudeContentPart(ctx, block, path)
 				if err != nil {
 					return nil, err
+				}
+				// Empty text is omitted by MediaContent's JSON encoding and
+				// would otherwise produce a text part without the required field.
+				if part.Type == dto.ContentTypeText && part.Text == "" {
+					continue
 				}
 				parts = append(parts, part)
 			}

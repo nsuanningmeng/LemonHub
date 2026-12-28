@@ -230,7 +230,6 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 	}
 
 	formatMessages := make([]dto.Message, 0)
-	lastMessageHasPlaceholder := false
 	lastMessage := dto.Message{
 		Role: "tool",
 	}
@@ -247,18 +246,21 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 		}
 		if message.Role == "assistant" && message.ToolCalls != nil {
 			fmtMessage.ToolCalls = message.ToolCalls
+			// A tool_use block is sufficient content on its own. Normalize
+			// absent text for adjacent-message merging without inventing text.
+			if fmtMessage.Content == nil {
+				fmtMessage.SetStringContent("")
+			}
 		}
 		if lastMessage.Role == message.Role && lastMessage.Role != "tool" {
-			if lastMessage.IsStringContent() && message.IsStringContent() {
+			if lastMessage.IsStringContent() && fmtMessage.IsStringContent() {
 				previousToolCalls := lastMessage.ParseToolCalls()
 				currentToolCalls := fmtMessage.ParseToolCalls()
 				if len(previousToolCalls) > 0 || len(currentToolCalls) > 0 {
 					// Keep both messages' tool calls so later tool results still
 					// match a tool_use block.
 					texts := make([]string, 0, 2)
-					// Omit only text injected for an empty tool-call message.
-					isToolPlaceholder := lastMessageHasPlaceholder && len(previousToolCalls) > 0
-					if previousText := lastMessage.StringContent(); previousText != "" && !isToolPlaceholder {
+					if previousText := lastMessage.StringContent(); previousText != "" {
 						texts = append(texts, previousText)
 					}
 					if currentText := message.StringContent(); currentText != "" {
@@ -272,13 +274,11 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 				formatMessages = formatMessages[:len(formatMessages)-1]
 			}
 		}
-		hasPlaceholder := fmtMessage.Content == nil || (fmtMessage.IsStringContent() && fmtMessage.StringContent() == "")
-		if hasPlaceholder {
+		if (fmtMessage.Content == nil || (fmtMessage.IsStringContent() && fmtMessage.StringContent() == "")) && len(fmtMessage.ParseToolCalls()) == 0 {
 			fmtMessage.SetStringContent("...")
 		}
 		formatMessages = append(formatMessages, fmtMessage)
 		lastMessage = fmtMessage
-		lastMessageHasPlaceholder = hasPlaceholder
 	}
 
 	claudeMessages := make([]dto.ClaudeMessage, 0)
@@ -418,17 +418,11 @@ func OpenAIChatRequestToClaudeMessages(c context.Context, info convmeta.Meta, te
 
 			if message.ToolCalls != nil {
 				for _, toolCall := range message.ParseToolCalls() {
-					inputObj := make(map[string]any)
-					if args := toolCall.Function.Arguments; args != "" {
-						if err := kitutil.Unmarshal([]byte(args), &inputObj); err != nil {
-							kitutil.LogInfo("tool call function arguments is not a map[string]any: " + fmt.Sprintf("%v", toolCall.Function.Arguments))
-						}
-					}
 					claudeMediaMessages = append(claudeMediaMessages, dto.ClaudeMediaMessage{
 						Type:  "tool_use",
 						Id:    toolCall.ID,
 						Name:  toolCall.Function.Name,
-						Input: inputObj,
+						Input: kitutil.DecodeToolArguments(toolCall.Function.Arguments),
 					})
 				}
 			}

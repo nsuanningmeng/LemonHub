@@ -1,9 +1,11 @@
 package relay
 
 import (
+	"bufio"
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"strings"
 
@@ -170,14 +172,14 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 	statusCodeMappingStr := c.GetString("status_code_mapping")
 
 	clientStream := info.IsStream
-	upstreamStream := isResponsesEventStreamContentType(httpResp.Header.Get("Content-Type"))
-	info.IsStream = clientStream || upstreamStream
 	if httpResp.StatusCode != http.StatusOK {
 		newApiErr := service.RelayErrorHandler(c.Request.Context(), httpResp, false)
 		service.ResetStatusCode(newApiErr, statusCodeMappingStr)
 		return nil, newApiErr
 	}
 
+	upstreamStream := isResponsesEventStream(httpResp)
+	info.IsStream = clientStream || upstreamStream
 	if upstreamStream && clientStream {
 		usage, newApiErr := openaichannel.OaiResponsesToChatStreamHandler(c, info, httpResp)
 		if newApiErr != nil {
@@ -206,4 +208,37 @@ func chatCompletionsViaResponses(c *gin.Context, info *relaycommon.RelayInfo, ad
 
 func isResponsesEventStreamContentType(contentType string) bool {
 	return strings.Contains(strings.ToLower(contentType), "text/event-stream")
+}
+
+// Some Responses upstreams omit Content-Type even for SSE. Preserve both the
+// peeked bytes and Close on the original transport body for either handler.
+func isResponsesEventStream(resp *http.Response) bool {
+	contentType := resp.Header.Get("Content-Type")
+	if contentType != "" || resp.Body == nil {
+		return isResponsesEventStreamContentType(contentType)
+	}
+	reader := bufio.NewReader(resp.Body)
+	resp.Body = struct {
+		io.Reader
+		io.Closer
+	}{reader, resp.Body}
+	for i := 1; i <= 64; i++ {
+		prefix, err := reader.Peek(i)
+		if err != nil {
+			return false
+		}
+		switch prefix[i-1] {
+		case ' ', '\r', '\t', '\n':
+			continue
+		case ':':
+			return true
+		case 'd', 'e':
+			start, _ := reader.Peek(i + 5)
+			line := string(start[i-1:])
+			return strings.HasPrefix(line, "data:") || strings.HasPrefix(line, "event:")
+		default:
+			return false
+		}
+	}
+	return false
 }

@@ -365,6 +365,29 @@ func (c *ClaudeRequest) GetTokenCountMeta() *types.TokenCountMeta {
 	return &tokenCountMeta
 }
 
+// ClaudeSearchResultText is the text representation used for token counting
+// and conversion to protocols without native search_result blocks. The source
+// is a citation string, never a URL to fetch.
+func ClaudeSearchResultText(block map[string]any) (string, bool) {
+	title, titleOK := block["title"].(string)
+	source, sourceOK := block["source"].(string)
+	content, _ := block["content"].([]any)
+	if !titleOK || !sourceOK || len(content) == 0 {
+		return "", false
+	}
+	texts := make([]string, 0, len(content)+2)
+	texts = append(texts, title, source)
+	for _, item := range content {
+		part, _ := item.(map[string]any)
+		text, ok := part["text"].(string)
+		if part["type"] != "text" || !ok {
+			return "", false
+		}
+		texts = append(texts, text)
+	}
+	return strings.Join(texts, "\n"), true
+}
+
 // claudeTokenBlocks reads raw JSON-decoded and typed blocks without copying an
 // entire media payload through JSON. Unknown objects are not user text.
 func claudeTokenBlocks(content any) []ClaudeMediaMessage {
@@ -380,6 +403,11 @@ func claudeTokenBlocks(content any) []ClaudeMediaMessage {
 			case map[string]any:
 				kind, _ := item["type"].(string)
 				switch kind {
+				case "search_result":
+					if text, ok := ClaudeSearchResultText(item); ok {
+						blocks = append(blocks, ClaudeMediaMessage{Type: "text", Text: &text})
+					}
+					continue
 				case "text", "input_text", "image", "document", "tool_use", "tool_result":
 				default:
 					continue

@@ -281,7 +281,9 @@ func (q *claudeAnswerQuality) finalizeUsage(c *gin.Context, info *relaycommon.Re
 			(incomplete && fallback.CompletionTokens > claudeInfo.Usage.CompletionTokens) {
 			claudeInfo.Usage.CompletionTokens = fallback.CompletionTokens
 		}
-		if missingInputUsage {
+		// Before message_delta there is no evidence that the whole
+		// estimated prompt was processed. Retain only reported input.
+		if missingInputUsage && claudeInfo.Done {
 			claudeInfo.Usage.PromptTokens = fallback.PromptTokens
 		}
 		// The initial snapshot may contain only input/cache counts. Keep

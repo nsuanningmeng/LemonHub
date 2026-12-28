@@ -69,8 +69,11 @@ Transitive dependencies should be audited before a final external release.
 | web | production | npm | `@astryxdesign/core` | `0.7.16` | MIT |
 | web | production | npm | `@astryxdesign/theme-neutral` | `0.7.16` | MIT |
 | web | production | npm | `@base-ui/react` | `1.6.0` | MIT |
+| web | production | npm | `@codemirror/lang-javascript` | `6.2.5` | MIT |
 | web | production | npm | `@codemirror/lang-markdown` | `6.5.1` | MIT |
+| web | production | npm | `@codemirror/lang-python` | `6.2.1` | MIT |
 | web | production | npm | `@codemirror/language` | `6.12.4` | MIT |
+| web | production | npm | `@codemirror/legacy-modes` | `6.5.4` | MIT |
 | web | production | npm | `@codemirror/state` | `6.7.1` | MIT |
 | web | production | npm | `@codemirror/view` | `6.43.6` | MIT |
 | web | production | npm | `@fontsource-variable/lora` | `5.3.0` | OFL-1.1 |

@@ -20,6 +20,36 @@ func invalidClaudeMedia(path, reason string) error {
 	return types.NewErrorWithStatusCode(fmt.Errorf("%s: %s", path, reason), types.ErrorCodeInvalidRequest, 400, types.ErrOptionWithSkipRetry())
 }
 
+// A search result's source is a citation string, unlike the media source
+// object. Convert only these blocks before decoding, keeping native history
+// untouched for retries that may use Claude directly.
+func parseClaudeChatBlocks(message dto.ClaudeMessage) ([]dto.ClaudeMediaMessage, error) {
+	blocks, _ := message.Content.([]any)
+	var converted []any
+	for i, entry := range blocks {
+		block, _ := entry.(map[string]any)
+		if block["type"] != "search_result" {
+			continue
+		}
+		text, ok := dto.ClaudeSearchResultText(block)
+		if !ok {
+			return nil, invalidClaudeMedia("messages.content", "malformed search result")
+		}
+		if converted == nil {
+			converted = append([]any(nil), blocks...)
+		}
+		part := map[string]any{"type": "text", "text": text}
+		if cache := block["cache_control"]; cache != nil {
+			part["cache_control"] = cache
+		}
+		converted[i] = part
+	}
+	if converted != nil {
+		message.Content = converted
+	}
+	return message.ParseContent()
+}
+
 // claudeContentPart maps ordinary and tool-result media through the same contract.
 func claudeContentPart(ctx context.Context, block dto.ClaudeMediaMessage, path string) (dto.MediaContent, error) {
 	part := dto.MediaContent{CacheControl: append([]byte(nil), block.CacheControl...)}
@@ -69,7 +99,7 @@ func claudeContentPart(ctx context.Context, block dto.ClaudeMediaMessage, path s
 		}
 	case "text":
 		text, ok := source.Data.(string)
-		if block.Type != "document" || !ok || text == "" || source.Url != "" || (mime != "" && mime != "text/plain") {
+		if block.Type != "document" || !ok || source.Url != "" || (mime != "" && mime != "text/plain") {
 			return part, invalidClaudeMedia(path+".source", "expected text document source")
 		}
 		part.Type = "text"
@@ -146,6 +176,12 @@ func claudeToolResultContent(ctx context.Context, value any, path string) (strin
 			continue
 		}
 		switch kind {
+		case "search_result":
+			text, ok := dto.ClaudeSearchResultText(object)
+			if !ok {
+				return "", nil, invalidClaudeMedia(path, "malformed search result")
+			}
+			texts = append(texts, text)
 		case "text", "input_text", "image", "document", "audio", "input_audio", "video", "container_upload":
 			block, err := kitutil.Any2Type[dto.ClaudeMediaMessage](entry)
 			if err != nil {
@@ -171,7 +207,7 @@ func claudeToolResultContent(ctx context.Context, value any, path string) (strin
 		for _, entry := range entries {
 			if object, ok := entry.(map[string]any); ok {
 				kind, _ := object["type"].(string)
-				if kind == "text" || kind == "input_text" || kind == "document" {
+				if kind == "text" || kind == "input_text" || kind == "document" || kind == "search_result" {
 					recognized = true
 				}
 			}

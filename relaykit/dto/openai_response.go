@@ -413,6 +413,7 @@ type IncompleteDetails struct {
 }
 
 type ResponsesOutput struct {
+	Action    json.RawMessage                 `json:"action,omitempty"`
 	Type      string                          `json:"type"`
 	ID        string                          `json:"id"`
 	Status    string                          `json:"status"`

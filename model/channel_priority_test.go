@@ -3,6 +3,7 @@ package model
 import (
 	"errors"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 
@@ -73,9 +74,14 @@ func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 				if dsn == "" {
 					t.Skip("TEST_POSTGRES_DSN not configured")
 				}
-				driver = postgres.Open(dsn)
+				driver = postgres.New(postgres.Config{DSN: dsn, PreferSimpleProtocol: true})
 			}
-			db, err := gorm.Open(driver, &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "priority_test_"}})
+			cfg := &gorm.Config{NamingStrategy: schema.NamingStrategy{TablePrefix: "priority_test_"}}
+			if dialect == "postgres" {
+				// Match production: pgx needs a typed prepared parameter for JSON.
+				cfg.PrepareStmt = true
+			}
+			db, err := gorm.Open(driver, cfg)
 			require.NoError(t, err)
 			// Refuse to reuse or delete pre-existing tables even if a production DSN is supplied.
 			require.False(t, db.Migrator().HasTable(&Channel{}), "priority test channels table must not exist")
@@ -94,7 +100,69 @@ func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 				initCol()
 				require.NoError(t, sqlDB.Close())
 			})
-			require.NoError(t, db.AutoMigrate(&Channel{}, &Ability{}))
+			// The channel stores the entire comma-separated list. Each
+			// individual group still fits the original per-group limit.
+			type legacyChannel struct {
+				Id          int
+				Key         string      `gorm:"not null"`
+				Group       string      `gorm:"type:varchar(64);default:'default'"`
+				ChannelInfo ChannelInfo `gorm:"type:json"`
+			}
+			table := db.NamingStrategy.TableName("Channel")
+			legacy := legacyChannel{Key: "preserve-on-upgrade", Group: "default,legacy"}
+			require.NoError(t, db.Table(table).AutoMigrate(&legacyChannel{}))
+			if dialect == "mysql" {
+				require.NoError(t, db.Exec("ALTER TABLE "+table+" MODIFY COLUMN "+commonGroupCol+
+					" VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL DEFAULT 'ops''team' COMMENT 'routing'").Error)
+				require.ErrorContains(t, ensureChannelGroupWidth(db, false), "upgrade the primary")
+			} else if dialect == "postgres" {
+				require.NoError(t, db.Exec("ALTER TABLE "+table+" ALTER COLUMN "+commonGroupCol+
+					` TYPE varchar(64) COLLATE "C", ALTER COLUMN `+commonGroupCol+` SET DEFAULT 'ops''team'`).Error)
+			}
+			require.NoError(t, db.Table(table).Create(&legacy).Error)
+			require.NoError(t, migrateChannelTable(db))
+			require.NoError(t, db.AutoMigrate(&Ability{}))
+			var upgraded Channel
+			require.NoError(t, db.First(&upgraded, legacy.Id).Error)
+			assert.Equal(t, legacy.Key, upgraded.Key)
+			assert.Equal(t, legacy.Group, upgraded.Group)
+
+			const groups = "default,production-chat,production-images,production-audio,production-embeddings"
+			require.NoError(t, db.Model(&upgraded).Update("group", groups).Error)
+			var expanded Channel
+			require.NoError(t, db.First(&expanded, legacy.Id).Error)
+			require.Equal(t, groups, expanded.Group)
+			require.NoError(t, migrateChannelTable(db))
+			if dialect == "mysql" {
+				require.NoError(t, ensureChannelGroupWidth(db, false))
+				var width int
+				var collation, nullable, defaultValue, comment string
+				require.NoError(t, db.Raw(`SELECT CHARACTER_MAXIMUM_LENGTH, COLLATION_NAME, IS_NULLABLE,
+					COLUMN_DEFAULT, COLUMN_COMMENT FROM information_schema.COLUMNS
+					WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND COLUMN_NAME = 'group'`,
+					table).Row().Scan(&width, &collation, &nullable, &defaultValue, &comment))
+				assert.Equal(t, 4096, width)
+				assert.Equal(t, "utf8mb4_bin", collation)
+				assert.Equal(t, "NO", nullable)
+				assert.Equal(t, "ops'team", defaultValue)
+				assert.Equal(t, "routing", comment)
+			} else if dialect == "postgres" {
+				var width int
+				var collation, defaultValue string
+				require.NoError(t, db.Raw(`SELECT character_maximum_length, collation_name, column_default
+					FROM information_schema.columns WHERE table_schema = current_schema()
+					AND table_name = ? AND column_name = 'group'`,
+					table).Row().Scan(&width, &collation, &defaultValue))
+				assert.Equal(t, 4096, width)
+				assert.Equal(t, "C", collation)
+				assert.Contains(t, defaultValue, "ops''team")
+			}
+			var reloaded Channel
+			require.NoError(t, db.First(&reloaded, legacy.Id).Error)
+			assert.Equal(t, legacy.Key, reloaded.Key)
+			assert.Equal(t, groups, reloaded.Group)
+			require.NoError(t, db.Delete(&reloaded).Error)
+
 			var version string
 			query := "SELECT version()"
 			if dialect == "sqlite" {
@@ -125,10 +193,14 @@ func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 			unchanged, err := GetChannelPriorityOrder()
 			require.NoError(t, err)
 			assert.Equal(t, initial, unchanged, "preview does not persist")
+			assert.Equal(t, initial.Revision, preview.Revision)
+			move.Revision = preview.Revision
 			move.Preview = false
 			applied, err := ReorderChannelPriority(move)
 			require.NoError(t, err)
-			assert.Equal(t, preview, applied)
+			assert.Equal(t, preview.Items, applied.Items)
+			assert.Equal(t, preview.Changes, applied.Changes)
+			assert.NotEqual(t, preview.Revision, applied.Revision)
 			for _, change := range applied.Changes {
 				var abilities []Ability
 				require.NoError(t, db.Where("channel_id = ?", change.ID).Find(&abilities).Error)
@@ -228,6 +300,33 @@ func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 				}
 			}
 
+			if dialect != "sqlite" {
+				// A user-widened column must keep both its full capacity and its data,
+				// including when no existing row currently needs the extra width.
+				type wideChannel struct {
+					Id    int
+					Group string `gorm:"type:varchar(5000);default:'default'"`
+				}
+				require.NoError(t, db.Table(table).AutoMigrate(&wideChannel{}))
+				atLimit := strings.Repeat("组,", 2047) + "尾组"
+				require.NoError(t, db.Model(&channels[0]).Update("group", atLimit).Error)
+				require.NoError(t, migrateChannelTable(db))
+				overLimit := atLimit + "甲"
+				require.NoError(t, db.Model(&channels[0]).Update("group", overLimit).Error)
+				require.NoError(t, migrateChannelTable(db))
+				var preserved Channel
+				require.NoError(t, db.Select("group").First(&preserved, channels[0].Id).Error)
+				assert.Equal(t, overLimit, preserved.Group)
+				alter := "ALTER TABLE " + table + " ALTER COLUMN " + commonGroupCol + " TYPE TEXT"
+				if dialect == "mysql" {
+					alter = "ALTER TABLE " + table + " MODIFY COLUMN " + commonGroupCol + " TEXT CHARACTER SET utf8mb4"
+				}
+				require.NoError(t, db.Exec(alter).Error)
+				require.NoError(t, migrateChannelTable(db))
+				var group string
+				require.NoError(t, db.Model(&Channel{}).Select("group").Where("id = ?", channels[0].Id).Row().Scan(&group))
+				assert.Equal(t, overLimit, group)
+			}
 		})
 	}
 }

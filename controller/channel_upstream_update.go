@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -182,7 +181,7 @@ func collectPendingUpstreamModelChangesFromModels(
 	upstreamModels []string,
 	ignoredModels []string,
 	modelMapping map[string]string,
-) (pendingAddModels []string, pendingRemoveModels []string) {
+) (pendingAddModels []string, pendingRemoveModels []string, err error) {
 	localSet := make(map[string]struct{})
 	localModels = normalizeModelNames(localModels)
 	upstreamModels = normalizeModelNames(upstreamModels)
@@ -194,7 +193,10 @@ func collectPendingUpstreamModelChangesFromModels(
 		upstreamSet[modelName] = struct{}{}
 	}
 
-	normalizedIgnoredModels := normalizeModelNames(ignoredModels)
+	ignoredNames, ignoredPatterns, err := model.CompileIgnoredModelRules(ignoredModels)
+	if err != nil {
+		return nil, nil, err
+	}
 
 	redirectSourceSet := make(map[string]struct{}, len(modelMapping))
 	redirectTargetSet := make(map[string]struct{}, len(modelMapping))
@@ -215,14 +217,13 @@ func collectPendingUpstreamModelChangesFromModels(
 		if _, ok := coveredUpstreamSet[modelName]; ok {
 			return false
 		}
-		if lo.ContainsBy(normalizedIgnoredModels, func(ignoredModel string) bool {
-			if regexBody, ok := strings.CutPrefix(ignoredModel, "regex:"); ok {
-				matched, err := regexp.MatchString(strings.TrimSpace(regexBody), modelName)
-				return err == nil && matched
-			}
-			return ignoredModel == modelName
-		}) {
+		if ignoredNames[modelName] {
 			return false
+		}
+		for _, pattern := range ignoredPatterns {
+			if pattern.MatchString(modelName) {
+				return false
+			}
 		}
 		return true
 	})
@@ -235,7 +236,7 @@ func collectPendingUpstreamModelChangesFromModels(
 		_, ok := upstreamSet[modelName]
 		return !ok
 	})
-	return normalizeModelNames(pendingAdd), normalizeModelNames(pendingRemove)
+	return normalizeModelNames(pendingAdd), normalizeModelNames(pendingRemove), nil
 }
 
 func collectPendingUpstreamModelChanges(channel *model.Channel, settings dto.ChannelOtherSettings) (pendingAddModels []string, pendingRemoveModels []string, err error) {
@@ -243,13 +244,12 @@ func collectPendingUpstreamModelChanges(channel *model.Channel, settings dto.Cha
 	if err != nil {
 		return nil, nil, err
 	}
-	pendingAddModels, pendingRemoveModels = collectPendingUpstreamModelChangesFromModels(
+	return collectPendingUpstreamModelChangesFromModels(
 		channel.GetModels(),
 		upstreamModels,
 		settings.UpstreamModelUpdateIgnoredModels,
 		normalizeChannelModelMapping(channel),
 	)
-	return pendingAddModels, pendingRemoveModels, nil
 }
 
 func getUpstreamModelUpdateMinCheckIntervalSeconds() int64 {

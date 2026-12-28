@@ -1,7 +1,10 @@
 package relay
 
 import (
+	"io"
 	"math"
+	"net/http"
+	"strings"
 	"testing"
 
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -68,4 +71,25 @@ func TestRecalcQuotaFromRatiosRejectsAllInvalidAdjustedRatios(t *testing.T) {
 	require.False(t, ok)
 	assert.Equal(t, 0, quota)
 	assert.True(t, info.PriceData.HasOtherRatio("duration"))
+}
+
+func TestResponsesMissingContentTypeKeepsBody(t *testing.T) {
+	for _, tc := range []struct {
+		body   string
+		stream bool
+	}{
+		{"event: response.created\ndata: {}\n", true},
+		{"\ndata: {}\n", true},
+		{": keep-alive\n", true},
+		{"  {\"id\":1}", false},
+		{"{}", false},
+		{"", false},
+	} {
+		resp := &http.Response{Body: io.NopCloser(strings.NewReader(tc.body))}
+		assert.Equal(t, tc.stream, isResponsesEventStream(resp), tc.body)
+		body, err := io.ReadAll(resp.Body)
+		require.NoError(t, err)
+		assert.Equal(t, tc.body, string(body))
+		require.NoError(t, resp.Body.Close())
+	}
 }

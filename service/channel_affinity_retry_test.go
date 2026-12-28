@@ -50,10 +50,12 @@ func TestAffinityFallbackStartsAtHighestPriorityWithinRetryBudget(t *testing.T) 
 			name                    string
 			groups                  []string
 			affinity, strict, cross bool
+			trackAttempts           bool
 			retries                 int
 			want                    []int
 		}{
 			{name: "ordinary", groups: []string{"ga"}, retries: 2, want: []int{11, 12, 13}},
+			{name: "affinity with recorded attempts", groups: []string{"ga"}, affinity: true, trackAttempts: true, retries: 2, want: []int{12, 11, 13}},
 			{name: "affinity single", groups: []string{"ga"}, affinity: true, retries: 2, want: []int{12, 11, 12}},
 			{name: "one retry", groups: []string{"ga"}, affinity: true, retries: 1, want: []int{12, 11}},
 			{name: "no budget", groups: []string{"ga"}, affinity: true, retries: 0, want: []int{12}},
@@ -79,6 +81,13 @@ func TestAffinityFallbackStartsAtHighestPriorityWithinRetryBudget(t *testing.T) 
 				}
 				if !ShouldSkipRetryAfterChannelAffinityFailure(ctx) {
 					for ; param.GetRetry() <= common.RetryTimes; param.IncreaseRetry() {
+						if tc.trackAttempts {
+							used := make([]string, len(got))
+							for i, id := range got {
+								used[i] = fmt.Sprint(id)
+							}
+							ctx.Set("use_channel", used)
+						}
 						channel, _, err := CacheGetRandomSatisfiedChannel(param)
 						require.NoError(t, err)
 						if channel == nil {

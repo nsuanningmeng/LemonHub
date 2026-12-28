@@ -243,6 +243,15 @@ func CriticalRateLimit() func(c *gin.Context) {
 	return defNext
 }
 
+// Logout keeps the configured per-IP critical limit, independently of login
+// and automatic refresh traffic from the same browser or shared address.
+func LogoutRateLimit() gin.HandlerFunc {
+	if !common.CriticalRateLimitEnable {
+		return defNext
+	}
+	return rateLimitFactory(common.CriticalRateLimitNum, common.CriticalRateLimitDuration, "CT:logout:")
+}
+
 func UserCriticalRateLimit(scope string) func(c *gin.Context) {
 	if !common.CriticalRateLimitEnable {
 		return defNext

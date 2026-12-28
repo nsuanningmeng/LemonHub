@@ -3,6 +3,7 @@ package claude
 import (
 	"testing"
 
+	"github.com/QuantumNous/new-api/common"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/setting/model_setting"
@@ -109,7 +110,7 @@ func TestBuildMessageDeltaPatchUsage(t *testing.T) {
 		require.EqualValues(t, 6, usage.CacheCreationInputTokens)
 	})
 
-	t.Run("default aggregate cache creation to 5m when split missing", func(t *testing.T) {
+	t.Run("keep aggregate-only cache creation unsplit on the wire", func(t *testing.T) {
 		claudeResponse := &dto.ClaudeResponse{Usage: &dto.ClaudeUsage{
 			OutputTokens:             53,
 			CacheCreationInputTokens: 50,
@@ -122,8 +123,38 @@ func TestBuildMessageDeltaPatchUsage(t *testing.T) {
 
 		usage := buildMessageDeltaPatchUsage(claudeResponse, claudeInfo)
 		require.NotNil(t, usage)
-		require.NotNil(t, usage.CacheCreation)
-		require.EqualValues(t, 50, usage.CacheCreation.Ephemeral5mInputTokens)
-		require.EqualValues(t, 0, usage.CacheCreation.Ephemeral1hInputTokens)
+		require.Nil(t, usage.CacheCreation)
+		require.Equal(t, 50, usage.CacheCreationInputTokens)
 	})
+}
+
+func TestClaudeCacheSplitIsNotAddedAcrossSnapshots(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		start, delta          *dto.ClaudeCacheCreationUsage
+		total, want5m, want1h int
+	}{
+		{"latest explicit hour", &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 17383}, &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 7383, Ephemeral1hInputTokens: 10000}, 17383, 7383, 10000},
+		{"synthetic 5m delta", &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 8691, Ephemeral1hInputTokens: 8692}, &dto.ClaudeCacheCreationUsage{Ephemeral5mInputTokens: 17383}, 17383, 8691, 8692},
+		{"growth", &dto.ClaudeCacheCreationUsage{Ephemeral1hInputTokens: 17383}, nil, 17390, 7, 17383},
+		{"delta only", nil, &dto.ClaudeCacheCreationUsage{Ephemeral1hInputTokens: 8692}, 17383, 8691, 8692},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := &ClaudeResponseInfo{}
+			start := &dto.ClaudeResponse{Type: "message_start", Message: &dto.ClaudeMediaMessage{Usage: &dto.ClaudeUsage{CacheCreationInputTokens: 17383, CacheCreation: tc.start}}}
+			require.True(t, FormatClaudeResponseInfo(start, nil, state))
+			delta := &dto.ClaudeResponse{Type: "message_delta", Usage: &dto.ClaudeUsage{CacheCreationInputTokens: tc.total, CacheCreation: tc.delta}}
+			require.True(t, FormatClaudeResponseInfo(delta, nil, state))
+			require.NotNil(t, state.Usage.BillingUsage)
+			billed := state.Usage.BillingUsage.ClaudeUsage
+			require.NotNil(t, billed)
+			assert.Equal(t, tc.want5m, billed.GetCacheCreation5mTokens())
+			assert.Equal(t, tc.want1h, billed.GetCacheCreation1hTokens())
+			raw, err := common.Marshal(delta)
+			require.NoError(t, err)
+			patched := patchClaudeMessageDeltaUsageData(string(raw), buildMessageDeltaPatchUsage(delta, state))
+			assert.Equal(t, int64(tc.want5m), gjson.Get(patched, "usage.cache_creation.ephemeral_5m_input_tokens").Int())
+			assert.Equal(t, int64(tc.want1h), gjson.Get(patched, "usage.cache_creation.ephemeral_1h_input_tokens").Int())
+		})
+	}
 }

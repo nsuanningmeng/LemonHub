@@ -267,7 +267,7 @@ func renameGroupChannels(tx *gorm.DB, oldName, newName string, otherGroups []str
 		if groups == channel.Group {
 			continue
 		}
-		if utf8.RuneCountInString(groups) > 64 {
+		if utf8.RuneCountInString(groups) > maxChannelGroupChars {
 			return nil, ErrGroupListTooLong
 		}
 		channel.Group = groups

@@ -86,7 +86,7 @@ import {
   createUser,
   updateUser,
   getUser,
-  getGroups,
+  getAssignableUserGroups,
   getPermissionCatalog,
   setUserRequestBodyRecord,
 } from '../api'
@@ -143,8 +143,8 @@ export function UsersMutateDrawer({
 
   // Fetch groups
   const { data: groupsData } = useQuery({
-    queryKey: ['groups'],
-    queryFn: getGroups,
+    queryKey: ['groups', 'users'],
+    queryFn: getAssignableUserGroups,
     staleTime: 5 * 60 * 1000,
   })
 
@@ -163,9 +163,10 @@ export function UsersMutateDrawer({
   })
 
   // A reopened editor owns a new cycle, even when its user ID is unchanged.
+  const [retry, setRetry] = useState(0)
   const editorCycle = useMemo(
-    () => ({ open, userId: currentRow?.id, active: false }),
-    [open, currentRow?.id]
+    () => ({ open, userId: currentRow?.id, active: false, retry }),
+    [open, currentRow?.id, retry]
   )
   useLayoutEffect(() => {
     editorCycle.active = editorCycle.open
@@ -174,24 +175,46 @@ export function UsersMutateDrawer({
     }
   }, [editorCycle])
 
+  // The list row doesn't carry all permissions and settlement settings.
+  // Require the detail response from this opening before writing the user.
+  const [detail, setDetail] = useState<{
+    cycle: typeof editorCycle
+    success: boolean
+  } | null>(null)
+  const currentDetail = detail?.cycle === editorCycle ? detail : null
+  const waitingForDetail = isUpdate && !currentDetail?.success
+
   // Load existing data when updating
   useEffect(() => {
     let active = true
+    setRecordRequestBodyBusy(false)
+    setQuotaDialogOpen(false)
+    setDetail(null)
     if (editorCycle.open && editorCycle.userId !== undefined && currentRow) {
       form.reset(transformUserToFormDefaults(currentRow))
       setRecordRequestBody(parseRecordRequestBody(currentRow.setting))
       // Do not reuse a pending read owned by an earlier opening of this user.
       getUser(editorCycle.userId, { disableDuplicate: true })
         .then((result) => {
-          if (active && editorCycle.active && result.success && result.data) {
+          if (!active || !editorCycle.active) return
+          if (
+            result.success &&
+            result.data &&
+            result.data.id === editorCycle.userId
+          ) {
             form.reset(transformUserToFormDefaults(result.data), {
               keepDirtyValues: true,
             })
             setRecordRequestBody(parseRecordRequestBody(result.data.setting))
+            setDetail({ cycle: editorCycle, success: true })
+          } else {
+            setDetail({ cycle: editorCycle, success: false })
           }
         })
         .catch(() => {
-          // Request errors are reported by the shared API interceptor.
+          if (active && editorCycle.active) {
+            setDetail({ cycle: editorCycle, success: false })
+          }
         })
     } else if (editorCycle.open) {
       // For create, reset to defaults
@@ -204,12 +227,13 @@ export function UsersMutateDrawer({
   }, [editorCycle, form, currentRow])
 
   const handleRecordRequestBodyChange = async (next: boolean) => {
-    if (!currentRow) return
+    if (!currentRow || waitingForDetail) return
     setRecordRequestBodyBusy(true)
     // Optimistic; revert on failure.
     setRecordRequestBody(next)
     try {
       const result = await setUserRequestBodyRecord(currentRow.id, next)
+      if (!editorCycle.active) return
       if (result.success) {
         toast.success(
           next
@@ -221,10 +245,11 @@ export function UsersMutateDrawer({
         toast.error(result.message || t(ERROR_MESSAGES.UPDATE_FAILED))
       }
     } catch {
+      if (!editorCycle.active) return
       setRecordRequestBody(!next)
       toast.error(t(ERROR_MESSAGES.UNEXPECTED))
     } finally {
-      setRecordRequestBodyBusy(false)
+      if (editorCycle.active) setRecordRequestBodyBusy(false)
     }
   }
 
@@ -232,12 +257,14 @@ export function UsersMutateDrawer({
   const currencyLabel = getCurrencyLabel()
   const tokensOnly = currencyMeta.kind === 'tokens'
 
+  const { dirtyFields } = form.formState
   const currentQuotaRaw = form.watch('quota_dollars') || 0
   const selectedRole = form.watch('role')
   const canEditAdminPermissions = currentUser?.role === ROLE.SUPER_ADMIN
   const targetIsAdmin = (selectedRole ?? currentRow?.role ?? 0) >= ROLE.ADMIN
 
   const onSubmit = async (data: UserFormValues) => {
+    if (waitingForDetail || !editorCycle.active) return
     if (!isUpdate || data.password) {
       const lengthState = getPasswordLengthState(data.password || '')
       if (lengthState !== 'valid') {
@@ -254,8 +281,20 @@ export function UsersMutateDrawer({
       const payload = transformFormDataToPayload(
         data,
         currentRow?.id,
-        permissionCatalog
+        canEditAdminPermissions &&
+          permissionCatalog.resources.length &&
+          (!isUpdate || dirtyFields.admin_permissions)
+          ? permissionCatalog
+          : undefined
       )
+      // Omission preserves concurrent updates. Explicit null clears a custom rate.
+      if (!dirtyFields.group) delete payload.group
+      if (!isRoot || !dirtyFields.aff_commission_percent) {
+        delete payload.aff_commission_percent
+      }
+      if (!isRoot || !dirtyFields.aff_cash_settled) {
+        delete payload.aff_cash_settled
+      }
       const result = isUpdate
         ? await updateUser(payload as typeof payload & { id: number })
         : await createUser(payload)
@@ -266,7 +305,7 @@ export function UsersMutateDrawer({
             ? t(SUCCESS_MESSAGES.USER_UPDATED)
             : t(SUCCESS_MESSAGES.USER_CREATED)
         )
-        onOpenChange(false)
+        if (editorCycle.active) onOpenChange(false)
         triggerRefresh()
       } else {
         toast.error(
@@ -290,7 +329,12 @@ export function UsersMutateDrawer({
       const result = await getUser(editorCycle.userId, {
         disableDuplicate: true,
       })
-      if (editorCycle.active && result.success && result.data) {
+      if (
+        editorCycle.active &&
+        result.success &&
+        result.data &&
+        result.data.id === editorCycle.userId
+      ) {
         form.reset(transformUserToFormDefaults(result.data))
       }
     } catch {
@@ -322,6 +366,21 @@ export function UsersMutateDrawer({
                 : t('Add a new user by providing necessary info.')}
             </SheetDescription>
           </SheetHeader>
+          {currentDetail?.success === false && (
+            <div
+              role='alert'
+              className='flex items-center justify-between gap-2 px-6'
+            >
+              {t('Failed to load users')}
+              <Button
+                type='button'
+                variant='outline'
+                onClick={() => setRetry((n) => n + 1)}
+              >
+                {t('Retry')}
+              </Button>
+            </div>
+          )}
           <Form {...form}>
             <form
               id='user-form'
@@ -463,11 +522,14 @@ export function UsersMutateDrawer({
                       <FormItem>
                         <FormLabel>{t('Group')}</FormLabel>
                         <Select
+                          disabled={waitingForDetail}
                           items={groups.map((group) => ({
                             value: group,
                             label: group,
                           }))}
-                          onValueChange={field.onChange}
+                          onValueChange={(value) =>
+                            value !== null && field.onChange(value)
+                          }
                           value={field.value}
                         >
                           <FormControl>
@@ -515,6 +577,7 @@ export function UsersMutateDrawer({
                           <Button
                             type='button'
                             variant='outline'
+                            disabled={waitingForDetail}
                             onClick={() => setQuotaDialogOpen(true)}
                           >
                             <Pencil className='mr-1 h-4 w-4' />
@@ -562,6 +625,7 @@ export function UsersMutateDrawer({
                             <FormControl>
                               <Input
                                 type='number'
+                                disabled={waitingForDetail}
                                 min={0}
                                 max={100}
                                 value={field.value ?? ''}
@@ -607,6 +671,7 @@ export function UsersMutateDrawer({
                             </div>
                             <FormControl>
                               <Switch
+                                disabled={waitingForDetail}
                                 checked={!!field.value}
                                 onCheckedChange={field.onChange}
                               />
@@ -636,8 +701,9 @@ export function UsersMutateDrawer({
                     </div>
                     <FormControl>
                       <Switch
+                        aria-label={t('Record request body')}
                         checked={recordRequestBody}
-                        disabled={recordRequestBodyBusy}
+                        disabled={waitingForDetail || recordRequestBodyBusy}
                         onCheckedChange={handleRecordRequestBodyChange}
                       />
                     </FormControl>
@@ -683,6 +749,7 @@ export function UsersMutateDrawer({
                                         className='flex items-start gap-3'
                                       >
                                         <Checkbox
+                                          disabled={waitingForDetail}
                                           checked={
                                             selected[resource.resource]?.[
                                               option.action
@@ -772,7 +839,11 @@ export function UsersMutateDrawer({
             <SheetClose render={<Button variant='outline' />}>
               {t('Close')}
             </SheetClose>
-            <Button form='user-form' type='submit' disabled={isSubmitting}>
+            <Button
+              form='user-form'
+              type='submit'
+              disabled={waitingForDetail || isSubmitting}
+            >
               {isSubmitting ? t('Saving...') : t('Save changes')}
             </Button>
           </SheetFooter>
@@ -782,7 +853,8 @@ export function UsersMutateDrawer({
       {/* Adjust Quota Dialog */}
       {currentRow && (
         <UserQuotaDialog
-          open={quotaDialogOpen}
+          key={currentRow.id}
+          open={quotaDialogOpen && !waitingForDetail}
           onOpenChange={setQuotaDialogOpen}
           userId={currentRow.id}
           currentQuota={parseQuotaFromDollars(currentQuotaRaw || 0)}

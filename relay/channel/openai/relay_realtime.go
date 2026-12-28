@@ -3,6 +3,7 @@ package openai
 import (
 	"fmt"
 	"math"
+	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -40,8 +41,6 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 
 	clientClosed := make(chan struct{})
 	targetClosed := make(chan struct{})
-	sendChan := make(chan []byte, 100)
-	receiveChan := make(chan []byte, 100)
 	errChan := make(chan error, 2)
 
 	var tracker realtimeUsageTracker
@@ -94,11 +93,6 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 				if err != nil {
 					errChan <- fmt.Errorf("error writing to target: %v", err)
 					return
-				}
-
-				select {
-				case sendChan <- message:
-				default:
 				}
 			}
 		}
@@ -183,11 +177,6 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 					errChan <- fmt.Errorf("error writing to client: %v", err)
 					return
 				}
-
-				select {
-				case receiveChan <- message:
-				default:
-				}
 			}
 		}
 	})
@@ -207,7 +196,8 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 	_ = targetConn.Close()
 	readers.Wait()
 
-	if tracker.local.TotalTokens != 0 {
+	// Session instructions or buffered input alone do not represent a model turn.
+	if tracker.responseStarted && tracker.local.TotalTokens != 0 {
 		if err := preConsumeUsage(c, info, &tracker.local, sumUsage); err != nil {
 			logger.LogError(c, "final realtime reservation failed: "+err.Error())
 		}
@@ -218,8 +208,33 @@ func OpenaiRealtimeHandler(c *gin.Context, info *relaycommon.RelayInfo) (*types.
 // Both readers contribute to the local estimate. Detach a completed response
 // before reserving funds so a rejected hold cannot replay it during shutdown.
 type realtimeUsageTracker struct {
-	mu    sync.Mutex
-	local dto.RealtimeUsage
+	mu              sync.Mutex
+	local           dto.RealtimeUsage
+	responseStarted bool
+}
+
+// Prefer the upstream breakdown, using local counts only for total-only
+// reports. Empty usage objects must not erase an otherwise usable estimate.
+func (t *realtimeUsageTracker) reportedTurn(usage *dto.RealtimeUsage) *dto.RealtimeUsage {
+	if usage == nil {
+		return nil
+	}
+	if usage.InputTokens != 0 || usage.OutputTokens != 0 ||
+		usage.InputTokenDetails.TextTokens != 0 || usage.InputTokenDetails.AudioTokens != 0 || usage.InputTokenDetails.ImageTokens != 0 ||
+		usage.OutputTokenDetails.TextTokens != 0 || usage.OutputTokenDetails.AudioTokens != 0 || usage.OutputTokenDetails.ImageTokens != 0 {
+		return usage
+	}
+	if usage.TotalTokens <= 0 {
+		return nil
+	}
+
+	// Never add local tokens to the reported total or infer extra audio.
+	report := *usage
+	report.OutputTokens = min(t.local.OutputTokens, report.TotalTokens)
+	report.InputTokens = report.TotalTokens - report.OutputTokens
+	report.OutputTokenDetails.AudioTokens = min(t.local.OutputTokenDetails.AudioTokens, report.OutputTokens)
+	report.InputTokenDetails.AudioTokens = min(t.local.InputTokenDetails.AudioTokens, report.InputTokens)
+	return &report
 }
 
 func (t *realtimeUsageTracker) observe(info *relaycommon.RelayInfo, event dto.RealtimeEvent, client bool) (*dto.RealtimeUsage, error) {
@@ -236,16 +251,32 @@ func (t *realtimeUsageTracker) observe(info *relaycommon.RelayInfo, event dto.Re
 		return nil, nil
 	}
 	done := !client && event.Type == dto.RealtimeEventTypeResponseDone
-	if done && event.Response != nil && event.Response.Usage != nil {
-		t.local = dto.RealtimeUsage{}
-		return event.Response.Usage, nil
+	if !client && (event.Type == "response.created" || (strings.HasPrefix(event.Type, "response.") && strings.HasSuffix(event.Type, ".delta"))) {
+		t.responseStarted = true
+	}
+	if done && event.Response != nil {
+		if report := t.reportedTurn(event.Response.Usage); report != nil {
+			t.local = dto.RealtimeUsage{}
+			t.responseStarted = false
+			info.IsFirstRequest = false
+			return report, nil
+		}
+		if event.Response.Status == "failed" && t.local.OutputTokens == 0 {
+			t.local = dto.RealtimeUsage{}
+			t.responseStarted = false
+			return nil, nil
+		}
 	}
 	text, audio, err := service.CountTokenRealtime(info, event, info.GetUpstreamModelName())
 	if err != nil {
 		return nil, err
 	}
+	if text < 0 || audio < 0 || text > math.MaxInt-audio || text+audio > math.MaxInt-t.local.TotalTokens {
+		return nil, fmt.Errorf("invalid realtime token count")
+	}
 	t.local.TotalTokens += text + audio
-	if client || done {
+	// Input text is counted once, on the provider's acknowledgement.
+	if client || done || event.Type == dto.RealtimeEventConversationItemCreated || event.Type == dto.RealtimeEventConversationItemAdded {
 		t.local.InputTokens += text + audio
 		t.local.InputTokenDetails.TextTokens += text
 		t.local.InputTokenDetails.AudioTokens += audio
@@ -260,6 +291,7 @@ func (t *realtimeUsageTracker) observe(info *relaycommon.RelayInfo, event dto.Re
 	info.IsFirstRequest = false
 	completed := t.local
 	t.local = dto.RealtimeUsage{}
+	t.responseStarted = false
 	return &completed, nil
 }
 
@@ -267,6 +299,36 @@ func preConsumeUsage(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.R
 	if usage == nil || totalUsage == nil {
 		return fmt.Errorf("invalid usage pointer")
 	}
+	// Normalize each turn before aggregation. A prior complete turn would
+	// otherwise mask absent total or text counters in the next response.
+	turn := *usage
+	for _, side := range []struct {
+		tokens, text *int
+		audio, image int
+	}{
+		{&turn.InputTokens, &turn.InputTokenDetails.TextTokens, turn.InputTokenDetails.AudioTokens, turn.InputTokenDetails.ImageTokens},
+		{&turn.OutputTokens, &turn.OutputTokenDetails.TextTokens, turn.OutputTokenDetails.AudioTokens, turn.OutputTokenDetails.ImageTokens},
+	} {
+		if side.audio < 0 || side.image < 0 || *side.text < 0 || *side.tokens < 0 || side.audio > math.MaxInt-*side.text {
+			return fmt.Errorf("invalid realtime token count")
+		}
+		if *side.tokens == 0 {
+			*side.tokens = *side.text + side.audio
+		} else if *side.text+side.audio > *side.tokens {
+			return fmt.Errorf("realtime breakdown exceeds reported token count")
+		} else if *side.text == 0 && side.image == 0 {
+			*side.text = *side.tokens - side.audio
+		}
+	}
+	if turn.InputTokens > math.MaxInt-turn.OutputTokens {
+		return fmt.Errorf("invalid realtime token count")
+	}
+	if turn.TotalTokens == 0 {
+		turn.TotalTokens = turn.InputTokens + turn.OutputTokens
+	} else if turn.TotalTokens < turn.InputTokens+turn.OutputTokens {
+		return fmt.Errorf("realtime token counts exceed reported total")
+	}
+	usage = &turn
 	// Validate the whole report before changing the running totals.
 	next := *totalUsage
 	for _, counter := range []struct {

@@ -263,3 +263,12 @@ func TestChatCustomToolInvalidFieldsRejectConversion(t *testing.T) {
 		require.Error(t, err, fields)
 	}
 }
+
+func TestChatVerbosityAlongsideFormat(t *testing.T) {
+	for _, format := range []*dto.ResponseFormat{nil, {Type: "json_object"}} {
+		got, err := ChatCompletionsRequestToResponsesRequest(&dto.GeneralOpenAIRequest{Model: "test", Messages: []dto.Message{{Role: "user", Content: "hi"}}, Verbosity: json.RawMessage(`"low"`), ResponseFormat: format})
+		require.NoError(t, err)
+		assert.Equal(t, "low", gjson.GetBytes(got.Text, "verbosity").String())
+		assert.Equal(t, format != nil, gjson.GetBytes(got.Text, "format").Exists())
+	}
+}

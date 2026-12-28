@@ -144,6 +144,11 @@ export const STATIC_I18N_KEYS = [
   // Dynamic billing-variable labels.
   'Cache create (12h) price',
   // Complete sentences rendered through Trans.
+  'Replace <key/> with your API key.',
+  'Set the <key/> environment variable to your API key.',
+  '<agreement/> and <privacy/>',
+  'By signing in, you agree to our <terms/>.',
+  'By creating an account, you agree to our <terms/>.',
   'Type <username/> to confirm',
   'Pay {{amount}} <saving>• Save {{saved}}</saving>',
   'This will delete all <used>used</used>, <disabled>disabled</disabled>, and <expired>expired</expired> redemption codes.',

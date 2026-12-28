@@ -9,7 +9,7 @@ import (
 	"fmt"
 	"image"
 	_ "image/gif"
-	_ "image/jpeg"
+	"image/jpeg"
 	_ "image/png"
 	"io"
 	"net/http"
@@ -505,6 +505,14 @@ func decodeImageConfig(data []byte) (image.Config, string, error) {
 		return config, format, nil
 	}
 
+	// JPEG permits Cb and Cr to have different sampling factors. The Go
+	// decoder cannot render these files, but token estimation only needs size.
+	if err == jpeg.UnsupportedError("luma/chroma subsampling ratio") {
+		if cfg, ok := jpegFrameDimensions(data); ok {
+			return cfg, "jpeg", nil
+		}
+	}
+
 	reader.Seek(0, io.SeekStart)
 	config, err = webp.DecodeConfig(reader)
 	if err == nil {
@@ -524,6 +532,38 @@ func decodeImageConfig(data []byte) (image.Config, string, error) {
 	}
 
 	return image.Config{}, "", fmt.Errorf("failed to decode image config: unsupported format")
+}
+
+// Walk segment boundaries so a thumbnail or a marker inside EXIF cannot
+// supply dimensions for the main image. Only accept an 8-bit, three-component
+// frame before the first scan.
+func jpegFrameDimensions(data []byte) (image.Config, bool) {
+	if !bytes.HasPrefix(data, []byte{0xff, 0xd8}) {
+		return image.Config{}, false
+	}
+	data = data[2:]
+	for len(data) >= 4 && data[0] == 0xff {
+		for len(data) > 0 && data[0] == 0xff {
+			data = data[1:]
+		}
+		if len(data) < 3 || data[0] == 0xda || data[0] == 0xd9 {
+			break
+		}
+		length := int(binary.BigEndian.Uint16(data[1:3]))
+		if length < 2 || length > len(data)-1 {
+			break
+		}
+		switch data[0] {
+		case 0xc0, 0xc1, 0xc2:
+			if length != 17 || data[3] != 8 || data[8] != 3 {
+				return image.Config{}, false
+			}
+			h, w := int(binary.BigEndian.Uint16(data[4:6])), int(binary.BigEndian.Uint16(data[6:8]))
+			return image.Config{Width: w, Height: h}, w > 0 && h > 0
+		}
+		data = data[1+length:]
+	}
+	return image.Config{}, false
 }
 
 // detectHEIF checks ISOBMFF magic bytes to detect HEIC/HEIF files.

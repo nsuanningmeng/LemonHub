@@ -106,7 +106,7 @@ func TestOllamaModelMappingIsHiddenInNonStreamResponse(t *testing.T) {
 		StatusCode: http.StatusOK,
 		Header:     make(http.Header),
 		Body: io.NopCloser(strings.NewReader(
-			`{"model":"private-upstream-model","created_at":"2026-05-27T12:00:00Z","message":{"role":"assistant","content":"ok"},"done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1}`,
+			`{"model":"private-upstream-model","created_at":"2026-05-27T12:00:00Z","message":{"role":"assistant","content":"ok"},"done":true,"done_reason":"stop","prompt_eval_count":2,"prompt_eval_cached_count":1,"eval_count":1}`,
 		)),
 	}
 	info := &relaycommon.RelayInfo{
@@ -121,6 +121,7 @@ func TestOllamaModelMappingIsHiddenInNonStreamResponse(t *testing.T) {
 	require.Nil(t, apiErr)
 	require.NotNil(t, usage)
 	assert.Equal(t, 3, usage.TotalTokens)
+	assert.Equal(t, 1, usage.PromptTokensDetails.CachedTokens)
 
 	var out dto.OpenAITextResponse
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &out))
@@ -136,7 +137,7 @@ func TestOllamaModelMappingIsHiddenInStreamResponse(t *testing.T) {
 	c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
 	body := strings.Join([]string{
 		`{"model":"private-upstream-model","created_at":"2026-05-27T12:00:00Z","message":{"role":"assistant","content":"ok"},"done":false}`,
-		`{"model":"private-upstream-model","created_at":"2026-05-27T12:00:01Z","done":true,"done_reason":"stop","prompt_eval_count":2,"eval_count":1}`,
+		`{"model":"private-upstream-model","created_at":"2026-05-27T12:00:01Z","done":true,"done_reason":"stop","prompt_eval_count":2,"prompt_eval_cached_count":1,"eval_count":1}`,
 	}, "\n")
 	resp := &http.Response{StatusCode: http.StatusOK, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}
 	info := &relaycommon.RelayInfo{
@@ -152,6 +153,7 @@ func TestOllamaModelMappingIsHiddenInStreamResponse(t *testing.T) {
 	require.Nil(t, apiErr)
 	require.NotNil(t, usage)
 	assert.Equal(t, 3, usage.TotalTokens)
+	assert.Equal(t, 1, usage.PromptTokensDetails.CachedTokens)
 	assert.Contains(t, recorder.Body.String(), `"model":"client-model"`)
 	assert.NotContains(t, recorder.Body.String(), "private-upstream-model")
 	assert.Equal(t, "private-upstream-model", info.UpstreamModelName)

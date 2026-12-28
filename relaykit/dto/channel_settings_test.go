@@ -642,3 +642,23 @@ func TestChannelSettingsValidateHTTPTransport(t *testing.T) {
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "http2_connection_shards")
 }
+
+func TestAdvancedCustomPlaygroundUsesChatRouteAndModelConstraints(t *testing.T) {
+	route := AdvancedCustomRoute{IncomingPath: "/v1/chat/completions", UpstreamPath: "/upstream/chat", Models: []string{"chat-model"}}
+	config := AdvancedCustomConfig{Routes: []AdvancedCustomRoute{route}}
+	require.True(t, config.SupportsPathForModel("/pg/chat/completions", "chat-model"))
+	got, ok := config.MatchPathForModel("/pg/chat/completions", "chat-model")
+	require.True(t, ok)
+	assert.Equal(t, route, got)
+	assert.False(t, config.SupportsPathForModel("/pg/chat/completions", "other-model"))
+	assert.False(t, config.SupportsPathForModel("/pg/chat/completions/other", "chat-model"))
+	explicit := AdvancedCustomRoute{IncomingPath: "/pg/chat/completions", UpstreamPath: "/explicit", Models: []string{"restricted"}}
+	config.Routes = append(config.Routes, explicit)
+	got, ok = config.MatchPath("/pg/chat/completions")
+	require.True(t, ok)
+	assert.Equal(t, explicit, got)
+	assert.False(t, config.SupportsPathForModel("/pg/chat/completions", "chat-model"))
+	got, ok = config.MatchPathForModel("/pg/chat/completions", "restricted")
+	require.True(t, ok)
+	assert.Equal(t, explicit, got)
+}

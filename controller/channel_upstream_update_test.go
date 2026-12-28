@@ -563,7 +563,7 @@ func TestNormalizeChannelModelMapping(t *testing.T) {
 }
 
 func TestCollectPendingUpstreamModelChangesFromModels_WithModelMapping(t *testing.T) {
-	pendingAddModels, pendingRemoveModels := collectPendingUpstreamModelChangesFromModels(
+	pendingAddModels, pendingRemoveModels, err := collectPendingUpstreamModelChangesFromModels(
 		[]string{"alias-model", "gpt-4o", "stale-model"},
 		[]string{"gpt-4o", "gpt-4.1", "mapped-target"},
 		[]string{"gpt-4.1"},
@@ -571,21 +571,30 @@ func TestCollectPendingUpstreamModelChangesFromModels_WithModelMapping(t *testin
 			"alias-model": "mapped-target",
 		},
 	)
-
+	require.NoError(t, err)
 	require.Equal(t, []string{}, pendingAddModels)
 	require.Equal(t, []string{"stale-model"}, pendingRemoveModels)
 }
 
 func TestCollectPendingUpstreamModelChangesFromModels_WithIgnoredRegexPatterns(t *testing.T) {
-	pendingAddModels, pendingRemoveModels := collectPendingUpstreamModelChangesFromModels(
+	pendingAddModels, pendingRemoveModels, err := collectPendingUpstreamModelChangesFromModels(
 		[]string{"gpt-4o"},
 		[]string{"gpt-4o", "claude-3-5-sonnet", "sora-video", "gpt-4.1"},
 		[]string{"regex:^sora-.*$", "gpt-4.1"},
 		nil,
 	)
-
+	require.NoError(t, err)
 	require.Equal(t, []string{"claude-3-5-sonnet"}, pendingAddModels)
 	require.Equal(t, []string{}, pendingRemoveModels)
+}
+
+func TestInvalidLegacyIgnoredRegexStopsModelSync(t *testing.T) {
+	add, remove, err := collectPendingUpstreamModelChangesFromModels(
+		[]string{"old"}, []string{"unexpected"}, []string{"regex:^(?!gpt).*"}, nil,
+	)
+	require.ErrorContains(t, err, "upstream_model_update_ignored_models")
+	assert.Empty(t, add)
+	assert.Empty(t, remove)
 }
 
 func TestBuildUpstreamModelUpdateTaskNotificationContent_OmitOverflowDetails(t *testing.T) {

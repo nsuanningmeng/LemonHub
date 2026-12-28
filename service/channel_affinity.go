@@ -25,6 +25,7 @@ const (
 	ginKeyChannelAffinityMeta        = "channel_affinity_meta"
 	ginKeyChannelAffinityLogInfo     = "channel_affinity_log_info"
 	ginKeyChannelAffinitySkipRetry   = "channel_affinity_skip_retry_on_failure"
+	ginKeyChannelAffinityGroup       = "channel_affinity_group"
 	ginKeyChannelAffinityRetryOffset = "channel_affinity_retry_offset"
 
 	channelAffinityCacheNamespace           = "new-api:channel_affinity:v1"
@@ -664,6 +665,7 @@ func MarkChannelAffinityUsed(c *gin.Context, selectedGroup string, channelID int
 	if !ok {
 		return
 	}
+	c.Set(ginKeyChannelAffinityGroup, selectedGroup)
 	c.Set(ginKeyChannelAffinitySkipRetry, meta.SkipRetry)
 	// The preferred channel consumes an attempt, but no normal priority tier.
 	c.Set(ginKeyChannelAffinityRetryOffset, 1)

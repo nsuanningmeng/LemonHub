@@ -5,12 +5,14 @@ import (
 	"errors"
 	"net/http"
 	"testing"
+	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
+	"github.com/QuantumNous/new-api/setting/ratio_setting"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"gorm.io/gorm"
@@ -185,4 +187,50 @@ func TestRetryCommittedPersistenceErrorFencesUnknownFundingAndToken(t *testing.T
 			assert.Equal(t, tc.token, getTokenRemainQuota(t, 851))
 		})
 	}
+}
+
+func TestRealtimeTurnsReserveCumulativeCostAndSettleOnce(t *testing.T) {
+	truncate(t)
+	previousRatios := ratio_setting.CompletionRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(previousRatios)) })
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"realtime-wallet":2,"private-model":10}`))
+	t.Setenv("LOG_SQL_DSN", "")
+	previousLogDB := model.LOG_DB
+	require.NoError(t, model.InitLogDB())
+	t.Cleanup(func() { model.LOG_DB = previousLogDB })
+	seedUser(t, 902, 1000)
+	seedToken(t, 903, 902, "realtime-token", 1000)
+	seedChannel(t, 904)
+	ctx := taskBillingTestContext()
+	info := &relaycommon.RelayInfo{
+		UserId: 902, TokenId: 903, TokenKey: "realtime-token", ForcePreConsume: true, UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+		OriginModelName: "realtime-wallet", ChannelMeta: &relaycommon.ChannelMeta{ChannelId: 904, UpstreamModelName: "private-model"},
+		StartTime: time.Now(),
+	}
+	info.PriceData.ModelRatio = 1
+	info.PriceData.GroupRatioInfo.GroupRatio = 1
+	require.Nil(t, PreConsumeBilling(ctx, 100, info))
+	var usage dto.RealtimeUsage
+	// Public pricing makes these cumulative turns cost 75 and 185.
+	for _, tc := range []struct{ input, output, hold int }{{55, 10, 100}, {125, 30, 185}} {
+		usage.TotalTokens = tc.input + tc.output
+		usage.InputTokens = tc.input
+		usage.OutputTokens = tc.output
+		usage.InputTokenDetails.TextTokens = tc.input
+		usage.OutputTokenDetails.TextTokens = tc.output
+		require.NoError(t, PreWssConsumeQuota(ctx, info, &usage))
+		assert.Equal(t, tc.hold, info.Billing.GetPreConsumedQuota())
+		assert.Equal(t, 1000-tc.hold, getUserQuota(t, 902))
+		assert.Equal(t, 1000-tc.hold, getTokenRemainQuota(t, 903))
+	}
+	for range 2 {
+		PostWssConsumeQuota(ctx, info, info.OriginModelName, &usage, "")
+	}
+	assert.Equal(t, 815, getUserQuota(t, 902))
+	assert.Equal(t, 815, getTokenRemainQuota(t, 903))
+	var logs []model.Log
+	require.NoError(t, model.LOG_DB.Where("user_id = ? AND type = ?", 902, model.LogTypeConsume).Find(&logs).Error)
+	require.Len(t, logs, 1)
+	assert.Equal(t, 185, logs[0].Quota)
+	assert.Equal(t, "realtime-wallet", logs[0].ModelName)
 }

@@ -3,6 +3,8 @@ package controller
 import (
 	"errors"
 	"net/http"
+	"slices"
+	"strings"
 	"sync"
 
 	"github.com/QuantumNous/new-api/common"
@@ -35,6 +37,28 @@ func GetGroups(c *gin.Context) {
 				return
 			}
 		}
+	}
+	if limit == 0 && c.Query("scope") == "users" {
+		names := make(map[string]struct{}, len(groupNames))
+		for _, name := range groupNames {
+			names[name] = struct{}{}
+		}
+		// Rule sources identify user groups. Their target groups do not
+		// become assignable to users or API keys through these rules.
+		settings := ratio_setting.GetGroupRatioSetting()
+		for name := range settings.GroupGroupRatio.ReadAll() {
+			names[name] = struct{}{}
+		}
+		for name := range settings.GroupSpecialUsableGroup.ReadAll() {
+			names[name] = struct{}{}
+		}
+		groupNames = make([]string, 0, len(names))
+		for name := range names {
+			if strings.TrimSpace(name) != "" {
+				groupNames = append(groupNames, name)
+			}
+		}
+		slices.Sort(groupNames)
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"success": true,

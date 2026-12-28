@@ -5,6 +5,7 @@ import (
 	"github.com/QuantumNous/new-api/relaykit/relayconvert/kitutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"strings"
 	"testing"
 )
 
@@ -77,4 +78,29 @@ func TestClaudeOrdinaryMediaWire(t *testing.T) {
 			assert.JSONEq(t, "["+tc.want+"]", string(wire))
 		})
 	}
+}
+
+func TestClaudeSearchResultsInUserAndToolMessages(t *testing.T) {
+	result := `{"type":"search_result","title":"Product guide","source":"https://docs.example.com/guide","content":[{"type":"text","text":"Timeout 30s."}],"citations":{"enabled":true}}`
+	var req dto.ClaudeRequest
+	require.NoError(t, kitutil.UnmarshalJsonStr(`{"model":"m","messages":[
+        {"role":"user","content":[`+result+`]},
+        {"role":"assistant","content":[{"type":"tool_use","id":"a","name":"lookup","input":{}}]},
+        {"role":"user","content":[{"type":"tool_result","tool_use_id":"a","content":[`+result+`]}]}
+    ]}`, &req))
+	before, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	out, err := ClaudeMessagesRequestToOpenAIChat(req, nil)
+	require.NoError(t, err)
+	require.Len(t, out.Messages, 3)
+	const want = "Product guide\nhttps://docs.example.com/guide\nTimeout 30s."
+	assert.Equal(t, want, out.Messages[0].StringContent())
+	assert.Equal(t, "tool", out.Messages[2].Role)
+	assert.Equal(t, want, out.Messages[2].StringContent())
+	meta := req.GetTokenCountMeta()
+	assert.Equal(t, 2, strings.Count(meta.CombineText, want))
+	assert.Empty(t, meta.Files)
+	after, err := kitutil.Marshal(req)
+	require.NoError(t, err)
+	assert.Equal(t, before, after)
 }

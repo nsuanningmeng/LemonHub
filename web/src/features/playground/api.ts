@@ -16,7 +16,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { api } from '@/lib/api'
+import { api, getFreshAuthHeaders } from '@/lib/api'
 
 import { API_ENDPOINTS } from './constants'
 import type {
@@ -33,10 +33,17 @@ export async function sendChatCompletion(
   payload: ChatCompletionRequest,
   signal?: AbortSignal
 ): Promise<ChatCompletionResponse> {
-  const res = await api.post(API_ENDPOINTS.CHAT_COMPLETIONS, payload, {
-    signal,
-    skipErrorHandler: true,
-  } as Record<string, unknown>)
+  const res = await api.post<ChatCompletionResponse>(
+    API_ENDPOINTS.CHAT_COMPLETIONS,
+    payload,
+    {
+      // Refresh before sending. A 401 from the relay may belong to the provider.
+      headers: await getFreshAuthHeaders(),
+      skipAuthRefresh: true,
+      signal,
+      skipErrorHandler: true,
+    }
+  )
   return res.data
 }
 

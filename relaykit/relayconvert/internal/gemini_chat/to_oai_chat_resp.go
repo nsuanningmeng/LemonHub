@@ -45,6 +45,9 @@ func UsageFromGeminiMetadata(metadata *dto.GeminiUsageMetadata, fallbackPromptTo
 		}
 		fallbackPromptTokens = max(fallbackPromptTokens, min(available, metadata.CachedContentTokenCount))
 	}
+	if derived := metadata.DerivedPromptTokens(); derived > 0 {
+		fallbackPromptTokens = derived
+	}
 	estimatedPrompt := metadata.PromptTokenCount == 0 && fallbackPromptTokens > 0
 	if estimatedPrompt {
 		estimated := *metadata

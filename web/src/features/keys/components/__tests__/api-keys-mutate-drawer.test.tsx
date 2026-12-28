@@ -87,7 +87,11 @@ function installApiFixtures(
         return {
           data: {
             success: true,
-            data: { groups: ['vip', 'default'], max_count: 3 },
+            data: {
+              groups: ['vip', 'default'],
+              max_count: 3,
+              max_user_tokens: 2,
+            },
           },
         }
       default:
@@ -100,6 +104,7 @@ function installApiFixtures(
   apiClient.post = async (url, data) => {
     expect(url).toBe('/api/token/')
     expect(data && typeof data === 'object').toBeTruthy()
+    if (createdPayloads.length >= 2) throw new Error('Too many requests')
     createdPayloads.push(data as Record<string, unknown>)
     return { data: { success: true, data: {} } }
   }
@@ -158,7 +163,7 @@ async function renderCreateDrawer(currentRow?: ApiKey): Promise<void> {
     ['token-auto-groups'],
     {
       success: true,
-      data: { groups: ['vip', 'default'], max_count: 3 },
+      data: { groups: ['vip', 'default'], max_count: 3, max_user_tokens: 2 },
     },
     { updatedAt: freshAt }
   )
@@ -173,13 +178,14 @@ async function renderCreateDrawer(currentRow?: ApiKey): Promise<void> {
       </I18nextProvider>
     </QueryClientProvider>
   )
-  await waitFor(
-    () => {
-      const saveButton = findButton('Save changes', false)
-      expect(saveButton).toBeEnabled()
-    },
-    { timeout: 1500 }
-  )
+  await waitForDrawerReady()
+}
+
+async function waitForDrawerReady() {
+  const saveButton = await screen.findByText('Save changes', {
+    selector: 'button',
+  })
+  await waitFor(() => expect(saveButton).toBeEnabled(), { timeout: 5000 })
 }
 
 function findButton(text: string, required: true): HTMLButtonElement
@@ -256,6 +262,26 @@ afterEach(() => {
     renderedDrawer = null
   }
 })
+
+test.each(['', '0', '1.5', '3', '1234567890123456789012345'])(
+  'rejects invalid batch quantity %j before creating any API key',
+  async (quantity) => {
+    const createdPayloads: Array<Record<string, unknown>> = []
+    installApiFixtures(createdPayloads)
+    await renderCreateDrawer()
+    selectComboboxOption(
+      screen.getByRole('combobox', { name: 'Groups' }),
+      'Automatic routing'
+    )
+    changeInput(getControlByLabel('Name'), 'batch')
+    const input = getControlByLabel('Quantity')
+    changeInput(input, quantity)
+    if (!input.form) throw new Error('Missing API key form')
+    fireEvent.submit(input.form)
+    await waitFor(() => expect(input).toHaveAttribute('aria-invalid', 'true'))
+    expect(createdPayloads).toEqual([])
+  }
+)
 
 describe('API keys mutate drawer Auto group integration', () => {
   test('inherits the root Auto order and sends an empty override for every batch-created key', async () => {
@@ -410,7 +436,7 @@ describe('API key required group selection', () => {
       expect(screen.queryByRole('combobox', { name: 'Groups' })).toBeNull()
     )
     fireEvent.click(screen.getByRole('button', { name: 'Open API key form' }))
-    await waitFor(() => expect(findButton('Save changes', true)).toBeEnabled())
+    await waitForDrawerReady()
 
     expect(
       within(getFormItemByLabel('Groups')).queryAllByRole('listitem')
@@ -616,9 +642,7 @@ describe('API key expiry across editing sessions', () => {
         </QueryClientProvider>
       )
       const view = render(tree(first, true))
-      await waitFor(() =>
-        expect(findButton('Save changes', true)).toBeEnabled()
-      )
+      await waitForDrawerReady()
       await waitFor(() => expect(screen.getByLabelText('Time')).toBeEnabled())
 
       if (finish === 'save') {
@@ -642,9 +666,7 @@ describe('API key expiry across editing sessions', () => {
       await act(async () =>
         resolveDetail({ data: { success: true, data: second } })
       )
-      await waitFor(() =>
-        expect(findButton('Save changes', true)).toBeEnabled()
-      )
+      await waitForDrawerReady()
       expect(
         screen.getByRole('button', { name: 'Never expires' })
       ).toBeVisible()

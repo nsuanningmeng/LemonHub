@@ -8,7 +8,7 @@ import (
 )
 
 func TestMySQLModelSquareExactNames(t *testing.T) {
-	db := setupMySQLCompatibilityDB(t, "MYSQL_MODEL_SQUARE_TEST_DSN", "lemonhub_model_square_test_", &User{}, &QuotaData{}, &Ability{})
+	db := setupMySQLCompatibilityDB(t, "MYSQL_MODEL_SQUARE_TEST_DSN", "lemonhub_model_square_test_", &User{}, &QuotaData{}, &Ability{}, &Channel{})
 	require.NoError(t, db.Create(&User{Id: 1, Username: "main"}).Error)
 	t.Run("legacy GBK columns", func(t *testing.T) {
 		require.NoError(t, db.Exec("ALTER TABLE abilities CONVERT TO CHARACTER SET gbk COLLATE gbk_chinese_ci").Error)
@@ -44,6 +44,7 @@ func TestMySQLModelSquareExactNames(t *testing.T) {
 	rows, err := GetModelUsageTotals(0, 90, 110)
 	require.NoError(t, err)
 	assert.ElementsMatch(t, []ModelUsageTotal{{"model", 1, 2}, {"Model", 2, 3}, {"módel", 3, 4}}, rows)
+	require.NoError(t, db.Create(&Channel{Id: 3, Key: "test", Status: 1, Group: "Private", Models: "Model"}).Error)
 	require.NoError(t, db.Create(&Ability{ChannelId: 3, Enabled: true, Group: "Private", Model: "Model"}).Error)
 	for _, tc := range []struct {
 		group, name string
@@ -55,12 +56,10 @@ func TestMySQLModelSquareExactNames(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, tc.want, configured, "group %q, model %q", tc.group, tc.name)
 		assert.Equal(t, tc.want, isChannelEnabledForGroupModelDB(tc.group, tc.name, 3))
-		q, err := getChannelQuery(tc.group, tc.name, 0)
-		require.NoError(t, err)
-		var selected []Ability
-		require.NoError(t, q.Find(&selected).Error)
-		assert.Equal(t, tc.want, len(selected) == 1)
-		_, err = getPriority(tc.group, tc.name, 1)
-		assert.Equal(t, tc.want, err == nil)
+		for _, retry := range []int{0, 1} {
+			selected, err := GetChannel(tc.group, tc.name, retry, "")
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, selected != nil, "group %q, model %q, retry %d", tc.group, tc.name, retry)
+		}
 	}
 }

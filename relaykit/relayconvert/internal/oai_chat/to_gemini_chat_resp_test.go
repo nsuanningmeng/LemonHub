@@ -140,3 +140,27 @@ func TestStreamResponseOpenAI2GeminiPreservesUsageOnlyTail(t *testing.T) {
 func geminiRespPtr[T any](value T) *T {
 	return &value
 }
+
+func TestOpenAIToGeminiPreservesReasoningAndCacheReads(t *testing.T) {
+	thought := "checking"
+	usage := dto.Usage{PromptTokens: 41, CompletionTokens: 4, TotalTokens: 45, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 22, CacheWriteTokens: 7}}
+	full := ResponseOpenAI2Gemini(&dto.OpenAITextResponse{
+		Choices: []dto.OpenAITextResponseChoice{{Message: dto.Message{Reasoning: &thought, Content: "hi"}}},
+		Usage:   usage,
+	}, nil)
+	assert.Equal(t, 22, full.UsageMetadata.CachedContentTokenCount)
+	assert.Equal(t, 41, full.UsageMetadata.PromptTokenCount)
+	require.Len(t, full.Candidates, 1)
+	assert.Equal(t, []dto.GeminiPart{{Thought: true, Text: thought}, {Text: "hi"}}, full.Candidates[0].Content.Parts)
+
+	stream := StreamResponseOpenAI2Gemini(&dto.ChatCompletionsStreamResponse{
+		Choices: []dto.ChatCompletionsStreamResponseChoice{{Delta: dto.ChatCompletionsStreamResponseChoiceDelta{ReasoningContent: &thought}}},
+	}, nil)
+	require.NotNil(t, stream)
+	require.Len(t, stream.Candidates, 1)
+	assert.Equal(t, []dto.GeminiPart{{Thought: true, Text: thought}}, stream.Candidates[0].Content.Parts)
+	tail := StreamResponseOpenAI2Gemini(&dto.ChatCompletionsStreamResponse{Usage: &usage}, nil)
+	require.NotNil(t, tail)
+	assert.Equal(t, 22, tail.UsageMetadata.CachedContentTokenCount)
+	assert.Equal(t, 41, tail.UsageMetadata.PromptTokenCount)
+}

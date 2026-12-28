@@ -44,6 +44,7 @@ import { LOG_TYPE_ALL_VALUE } from '../../constants'
 import type { UsageLog } from '../../data/schema'
 import {
   formatModelName,
+  getLogTiming,
   getTieredBillingSummary,
   hasAnyCacheTokens,
   parseLogOther,
@@ -632,17 +633,13 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         const log = row.original
         if (!isTimingLogType(log.type)) return null
 
-        const useTime = row.getValue('use_time') as number
         const other = parseLogOther(log.other)
-        const tokensPerSecond =
-          useTime > 0 && log.completion_tokens > 0
-            ? log.completion_tokens / useTime
-            : null
+        const timing = getLogTiming(log, other)
 
         return (
           <StreamTpsCell
             isStream={log.is_stream}
-            tokensPerSecond={tokensPerSecond}
+            tokensPerSecond={timing.tokensPerSecond}
             streamStatus={other?.stream_status}
           />
         )
@@ -720,14 +717,9 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         const log = row.original
         if (!isTimingLogType(log.type)) return null
 
-        const useTime = row.getValue('use_time') as number
-        const other = parseLogOther(log.other)
-
         return (
           <TimingMetricsCell
-            useTimeSec={useTime}
-            completionTokens={log.completion_tokens}
-            frtMs={other?.frt}
+            timing={getLogTiming(log, parseLogOther(log.other))}
             isStream={log.is_stream}
           />
         )

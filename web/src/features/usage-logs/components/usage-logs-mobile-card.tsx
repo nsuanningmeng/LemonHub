@@ -40,7 +40,7 @@ import { cn } from '@/lib/utils'
 
 import { LOG_TYPE_ENUM } from '../constants'
 import type { UsageLog } from '../data/schema'
-import { hasAnyCacheTokens, parseLogOther } from '../lib/format'
+import { getLogTiming, hasAnyCacheTokens, parseLogOther } from '../lib/format'
 import {
   getLogTypeConfig,
   isDisplayableLogType,
@@ -282,11 +282,7 @@ function MobileStreamTimingField({ log }: { log: UsageLog }) {
   if (!isTimingLogType(log.type)) return null
 
   const other = parseLogOther(log.other)
-  const useTime = log.use_time || 0
-  const tokensPerSecond =
-    useTime > 0 && log.completion_tokens > 0
-      ? log.completion_tokens / useTime
-      : null
+  const timing = getLogTiming(log, other)
 
   return (
     <section
@@ -295,16 +291,14 @@ function MobileStreamTimingField({ log }: { log: UsageLog }) {
       className='col-span-2 flex min-w-0 flex-wrap items-center justify-between gap-2 border-t pt-2'
     >
       <TimingMetricsCell
-        useTimeSec={useTime}
-        completionTokens={log.completion_tokens}
-        frtMs={other?.frt}
+        timing={timing}
         isStream={log.is_stream}
         indicator='dot'
         className='min-w-0 flex-[1_1_8rem] [&_.items-baseline]:flex-wrap'
       />
       <StreamTpsCell
         isStream={log.is_stream}
-        tokensPerSecond={tokensPerSecond}
+        tokensPerSecond={timing.tokensPerSecond}
         streamStatus={other?.stream_status}
         className='shrink-0'
       />

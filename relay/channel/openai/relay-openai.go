@@ -540,7 +540,7 @@ func OpenaiHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Respo
 	}
 
 	forceFormat := false
-	if info.ChannelSetting.ForceFormat {
+	if info.ChannelSetting.ForceFormat && info.RelayMode != relayconstant.RelayModeEmbeddings {
 		forceFormat = true
 	}
 

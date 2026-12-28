@@ -126,3 +126,16 @@ func TestAdvancedCustomChannelRequiresModelListRouteOnlyWhenUpdateChecksEnabled(
 		})
 	}
 }
+
+func TestChannelValidateSettingsRejectsInvalidIgnoredModelPatterns(t *testing.T) {
+	channel := &Channel{}
+	channel.SetOtherSettings(dto.ChannelOtherSettings{
+		UpstreamModelUpdateIgnoredModels: []string{"literal(?!legacy)", "regex:^test-.*"},
+	})
+	require.NoError(t, channel.ValidateSettings())
+
+	channel.SetOtherSettings(dto.ChannelOtherSettings{
+		UpstreamModelUpdateIgnoredModels: []string{" regex:^(?!gpt).* "},
+	})
+	require.ErrorContains(t, channel.ValidateSettings(), "upstream_model_update_ignored_models")
+}

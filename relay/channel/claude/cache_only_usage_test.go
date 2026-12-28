@@ -26,6 +26,7 @@ func TestClaudeCacheOnlyStreamDoesNotEstimateFreshInput(t *testing.T) {
 		output      int
 	}{
 		{"cache creation refusal", `{"input_tokens":0,"output_tokens":0,"cache_creation_input_tokens":20000,"cache_creation":{"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":20000}}`, true, 0},
+		{"interrupted without prompt usage", `{"output_tokens":4}`, false, 0},
 		{"cache read interrupted", `{"input_tokens":0,"output_tokens":1,"cache_read_input_tokens":50000}`, false, 0},
 		{"explicit zero input successful output", `{"input_tokens":0,"output_tokens":1}`, true, 50},
 	} {
@@ -52,6 +53,8 @@ func TestClaudeCacheOnlyStreamDoesNotEstimateFreshInput(t *testing.T) {
 			assert.Equal(t, originalUsage.CacheCreationInputTokens, state.Usage.BillingUsage.ClaudeUsage.CacheCreationInputTokens)
 			if tc.complete {
 				assert.Equal(t, tc.output, state.Usage.CompletionTokens)
+			} else {
+				assert.Equal(t, originalUsage.OutputTokens, state.Usage.CompletionTokens)
 			}
 		})
 	}

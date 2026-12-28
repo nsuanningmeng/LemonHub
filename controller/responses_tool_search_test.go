@@ -107,7 +107,12 @@ func TestRelayResponsesClientToolSearchRoundTrip(t *testing.T) {
 					require.NotContains(t, wire, "response.failed", "turn %d", i)
 					require.Equal(t, 1, strings.Count(wire, "event: response.completed"))
 					require.Equal(t, 1, strings.Count(wire, "event: response.output_item.done"))
-					require.Equal(t, toolUsageHostEvents(t, turns[i].reply), events)
+					// The provider omitted the required public model in the
+					// opening frame. Preserve every other field and tool event.
+					expected := toolUsageHostEvents(t, turns[i].reply)
+					require.Equal(t, "response.created", expected[0]["type"])
+					expected[0]["response"].(map[string]any)["model"] = modelName
+					require.Equal(t, expected, events)
 					snapshot, err := common.Marshal(events[len(events)-1]["response"])
 					require.NoError(t, err)
 					wire = string(snapshot)

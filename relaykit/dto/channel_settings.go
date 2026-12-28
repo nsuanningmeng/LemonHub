@@ -199,6 +199,9 @@ func (c *AdvancedCustomConfig) MatchPath(requestPath string) (AdvancedCustomRout
 			return route, true
 		}
 	}
+	if requestPath == "/pg/chat/completions" {
+		return c.MatchPath("/v1/chat/completions")
+	}
 	return AdvancedCustomRoute{}, false
 }
 
@@ -209,11 +212,19 @@ func (c *AdvancedCustomConfig) MatchPathForModel(requestPath string, model strin
 		return AdvancedCustomRoute{}, false
 	}
 	model = strings.TrimSpace(model)
+	matchedPath := false
 	for _, route := range c.Routes {
-		if matchAdvancedCustomIncomingPath(strings.TrimSpace(route.IncomingPath), requestPath) &&
-			matchAdvancedCustomRouteModel(route.Models, model) {
+		if !matchAdvancedCustomIncomingPath(strings.TrimSpace(route.IncomingPath), requestPath) {
+			continue
+		}
+		matchedPath = true
+		if matchAdvancedCustomRouteModel(route.Models, model) {
 			return route, true
 		}
+	}
+	// An explicit Playground route also controls its model allowlist.
+	if !matchedPath && requestPath == "/pg/chat/completions" {
+		return c.MatchPathForModel("/v1/chat/completions", model)
 	}
 	return AdvancedCustomRoute{}, false
 }
