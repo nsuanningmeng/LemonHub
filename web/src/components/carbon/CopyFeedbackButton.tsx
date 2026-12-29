@@ -139,7 +139,9 @@ export function CopyFeedbackButton(props: CopyFeedbackButtonProps) {
       type='button'
       onClick={() => void handleClick()}
       disabled={state === 'loading'}
-      aria-label={props.ariaLabel ?? visibleText}
+      aria-label={
+        state === 'idle' ? (props.ariaLabel ?? visibleText) : visibleText
+      }
       className={cn(
         'focus-visible:ring-ring inline-flex shrink-0 items-center justify-center border font-medium whitespace-nowrap transition-[background-color,color,border-color,box-shadow,scale] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-2 motion-safe:active:scale-[0.95] motion-reduce:transition-none',
         sizeClass,
