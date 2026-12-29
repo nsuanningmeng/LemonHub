@@ -353,7 +353,7 @@ test('all vendor names stay readable and selectable on a narrow model catalog', 
     { id: 5, name: 'Google' },
     { id: 6, name: 'ProviderWithAnUnusuallyLongUnbrokenName' },
   ]
-  await page.route('**/api/pricing', (route) =>
+  await page.route('**/api/pricing?available_only=true', (route) =>
     route.fulfill({
       json: {
         success: true,
