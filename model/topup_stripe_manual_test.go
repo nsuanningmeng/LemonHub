@@ -134,3 +134,18 @@ func TestStripeRechargeDoesNotLinkRefundedOrDisputedOrders(t *testing.T) {
 		})
 	}
 }
+
+func TestManualTopUpReplayWritesNoSecondLog(t *testing.T) {
+	user, order := setupManuallyCompletedStripeTopUp(t)
+	var before, after int64
+	query := LOG_DB.Model(&Log{}).Where("type = ?", LogTypeTopup)
+	require.NoError(t, query.Count(&before).Error)
+	require.Positive(t, before)
+	require.NoError(t, ManualCompleteTopUp(order.TradeNo, "test"))
+	require.NoError(t, query.Count(&after).Error)
+	assert.Equal(t, before, after)
+	assert.Equal(t, 3125, getUserQuotaFromDB(t, user.Id))
+	cached, err := cacheGetUserBase(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, 3125, cached.Quota)
+}

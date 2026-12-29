@@ -15,3 +15,12 @@ func TestDeepSeekModelEndpoints(t *testing.T) {
 		assert.Equal(t, []constant.EndpointType{constant.EndpointTypeDeepSeekToolsFetch}, common.GetEndpointTypesByChannelType(kind, constant.DeepSeekFetchModel))
 	}
 }
+
+func TestImageOnlyModelsAdvertiseImageEndpoint(t *testing.T) {
+	for _, name := range []string{"gpt-image-2", "gpt-image-1-mini", "dall-e-2", "chatgpt-image-latest"} {
+		assert.Equal(t, []constant.EndpointType{constant.EndpointTypeImageGeneration}, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, name))
+	}
+	for _, name := range []string{"vendor/gpt-image-2", "gpt-image-2-chat", "gpt-4o", "gemini-2.5-flash-image"} {
+		assert.Contains(t, common.GetEndpointTypesByChannelType(constant.ChannelTypeOpenAI, name), constant.EndpointTypeOpenAI)
+	}
+}

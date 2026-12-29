@@ -3418,6 +3418,7 @@
     "Leave empty to use username": "Laissez vide pour utiliser le nom d'utilisateur",
     "Leave the final split empty as the fallback for models not matched above.": "Laissez la dernière répartition vide comme solution de secours pour les modèles non appariés plus haut.",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "Laissez vide uniquement pour la dernière branche de repli ; elle reçoit les modèles client non associés plus haut.",
+    "Leave this field blank only if you have never set a password.": "Laissez ce champ vide uniquement si vous n’avez jamais défini de mot de passe.",
     "Leave this field unchanged to preserve it, or replace or clear it explicitly.": "Laissez ce champ inchangé pour conserver la configuration, ou remplacez-la ou effacez-la explicitement.",
     "Leave warning and suspension messages blank for defaults. Each template accepts up to 1024 bytes.": "Leave warning and suspension messages blank for defaults. Each template accepts up to 1024 bytes.",
     "Ledger": "Grand livre",

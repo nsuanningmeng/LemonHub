@@ -17,7 +17,7 @@ import (
 func TestMCPSubscriptionRetriesDoNotDuplicateBusinessAudit(t *testing.T) {
 	engine := setupLoginOriginRouter(t)
 	configureMCPOAuth(t, "https://main.example")
-	require.NoError(t, model.DB.AutoMigrate(&model.AuthFlow{}, &model.MCPCredential{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.MCPSubscriptionReceipt{}))
+	require.NoError(t, model.DB.AutoMigrate(&model.AuthFlow{}, &model.MCPCredential{}, &model.SubscriptionPlan{}, &model.UserSubscription{}, &model.SubscriptionPreConsumeRecord{}, &model.MCPSubscriptionReceipt{}, &model.Task{}))
 	payment := operation_setting.GetPaymentSetting()
 	oldConfirmed, oldVersion := payment.ComplianceConfirmed, payment.ComplianceTermsVersion
 	payment.ComplianceConfirmed, payment.ComplianceTermsVersion = true, operation_setting.CurrentComplianceTermsVersion

@@ -285,12 +285,12 @@ func TestWaffoPancakeOrderLookupKeepsDatabaseFailuresRetryable(t *testing.T) {
 			db, user := setupStripeWebhookRetry(t)
 			const tradeNo = "pancake-lookup"
 			if subscription {
-				require.NoError(t, db.Create(&model.SubscriptionOrder{TradeNo: tradeNo, UserId: user.Id, PaymentProvider: model.PaymentProviderWaffoPancake}).Error)
+				require.NoError(t, db.Create(&model.SubscriptionOrder{TradeNo: tradeNo, UserId: user.Id, Money: 3, PaymentProvider: model.PaymentProviderWaffoPancake}).Error)
 			} else {
-				require.NoError(t, db.Create(&model.TopUp{TradeNo: tradeNo, UserId: user.Id, PaymentProvider: model.PaymentProviderWaffoPancake}).Error)
+				require.NoError(t, db.Create(&model.TopUp{TradeNo: tradeNo, UserId: user.Id, Money: 3, PaymentProvider: model.PaymentProviderWaffoPancake}).Error)
 			}
 			event := &service.WaffoPancakeWebhookEvent{Data: service.WaffoPancakeWebhookData{
-				OrderMerchantExternalID: tradeNo, MerchantProvidedBuyerIdentity: service.WaffoPancakeBuyerIdentityFromUserID(user.Id),
+				OrderMerchantExternalID: tradeNo, Amount: "3.00", Currency: "USD", MerchantProvidedBuyerIdentity: service.WaffoPancakeBuyerIdentityFromUserID(user.Id),
 			}}
 			const callback = "test:pancake_lookup_outage"
 			require.NoError(t, db.Callback().Query().Before("gorm:query").Register(callback, func(tx *gorm.DB) {

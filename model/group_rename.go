@@ -342,7 +342,16 @@ func GroupPolicyReady(group string) bool {
 	if err := DB.Where(map[string]any{"key": []string{"GroupRatio", "group_ratio_setting.group_ratio"}}).Find(&rows).Error; err != nil {
 		return false
 	}
+	// Match startup and option synchronization even when a legacy alias
+	// still lists a group omitted from the authoritative price table.
+	stored := make(map[string]string, len(rows))
 	for _, row := range rows {
+		stored[row.Key] = row.Value
+	}
+	for _, row := range rows {
+		if shadowedOption(row.Key, stored) {
+			continue
+		}
 		var groups map[string]float64
 		if common.UnmarshalJsonStr(row.Value, &groups) != nil {
 			return false

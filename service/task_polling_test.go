@@ -682,3 +682,26 @@ func TestRunTaskPollingOnceContinuesAtFullProgress(t *testing.T) {
 		})
 	}
 }
+
+func TestInterruptedSubscriptionCompletionNeedsReview(t *testing.T) {
+	truncate(t)
+	const userID, subID = 855, 856
+	seedUser(t, userID, 800)
+	seedSubscription(t, subID, userID, 1000, 200)
+	task := makeTask(userID, 0, 200, 0, BillingSourceSubscription, subID)
+	task.Status = model.TaskStatusSuccess
+	task.BillingStatus = model.TaskBillingStatusCompleting
+	task.UpdatedAt = time.Now().Add(-10 * time.Minute).Unix()
+	require.NoError(t, model.DB.Create(task).Error)
+	sweepTimedOutTasks(context.Background())
+	var saved model.Task
+	require.NoError(t, model.DB.First(&saved, task.ID).Error)
+	require.Equal(t, model.TaskBillingStatusManualReview, saved.BillingStatus)
+	require.NotNil(t, saved.PrivateData.SubmissionBilling)
+	assert.Equal(t, "completion_interrupted_before_billing_ready", saved.PrivateData.SubmissionBilling.Failure)
+	won, err := task.CompleteBillingReconciliation()
+	require.NoError(t, err)
+	assert.False(t, won, "late completion must not clear a manual review")
+	assert.EqualValues(t, 200, getSubscriptionUsed(t, subID))
+	assert.Equal(t, 800, getUserQuota(t, userID))
+}

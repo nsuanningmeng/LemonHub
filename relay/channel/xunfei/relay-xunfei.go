@@ -4,9 +4,7 @@ import (
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/url"
 	"strings"
 	"time"
@@ -127,125 +125,82 @@ func buildXunfeiAuthUrl(hostUrl string, apiKey, apiSecret string) string {
 	return callUrl
 }
 
-func xunfeiStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
-	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
-	dataChan, stopChan, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
-	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
-	}
-	helper.SetEventStreamHeaders(c)
-	var usage dto.Usage
-	c.Stream(func(w io.Writer) bool {
-		select {
-		case xunfeiResponse := <-dataChan:
-			usage.PromptTokens += xunfeiResponse.Payload.Usage.Text.PromptTokens
-			usage.CompletionTokens += xunfeiResponse.Payload.Usage.Text.CompletionTokens
-			usage.TotalTokens += xunfeiResponse.Payload.Usage.Text.TotalTokens
-			response := streamResponseXunfei2OpenAI(&xunfeiResponse)
-			response.Model = info.PublicResponseModelName(response.Model)
-			jsonResponse, err := json.Marshal(response)
-			if err != nil {
-				common.SysLog("error marshalling stream response: " + err.Error())
-				return true
-			}
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
-			return true
-		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
-			return false
-		}
-	})
-	return &usage, nil
-}
-
 func xunfeiHandler(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, appId string, apiSecret string, apiKey string) (*dto.Usage, *types.NewAPIError) {
-	domain, authUrl := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
-	dataChan, stopChan, err := xunfeiMakeRequest(textRequest, domain, authUrl, appId)
-	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
-	}
-	var usage dto.Usage
-	var content string
-	var xunfeiResponse XunfeiChatResponse
-	stop := false
-	for !stop {
-		select {
-		case xunfeiResponse = <-dataChan:
-			if len(xunfeiResponse.Payload.Choices.Text) == 0 {
-				continue
-			}
-			content += xunfeiResponse.Payload.Choices.Text[0].Content
-			usage.PromptTokens += xunfeiResponse.Payload.Usage.Text.PromptTokens
-			usage.CompletionTokens += xunfeiResponse.Payload.Usage.Text.CompletionTokens
-			usage.TotalTokens += xunfeiResponse.Payload.Usage.Text.TotalTokens
-		case stop = <-stopChan:
-		}
-	}
-	if len(xunfeiResponse.Payload.Choices.Text) == 0 {
-		xunfeiResponse.Payload.Choices.Text = []XunfeiChatResponseTextItem{
-			{
-				Content: "",
-			},
-		}
-	}
-	xunfeiResponse.Payload.Choices.Text[0].Content = content
-
-	response := responseXunfei2OpenAI(&xunfeiResponse)
-	response.Model = info.PublicResponseModelName("SparkDesk")
-	jsonResponse, err := json.Marshal(response)
-	if err != nil {
-		return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
-	}
-	c.Writer.Header().Set("Content-Type", "application/json")
-	_, _ = c.Writer.Write(jsonResponse)
-	return &usage, nil
+	domain, authURL := getXunfeiAuthUrl(c, apiKey, apiSecret, textRequest.Model)
+	return xunfeiChat(c, info, textRequest, domain, authURL, appId)
 }
 
-func xunfeiMakeRequest(textRequest dto.GeneralOpenAIRequest, domain, authUrl, appId string) (chan XunfeiChatResponse, chan bool, error) {
-	d := websocket.Dialer{
-		HandshakeTimeout: 5 * time.Second,
-	}
-	conn, resp, err := d.Dial(authUrl, nil)
-	if err != nil || resp.StatusCode != 101 {
-		return nil, nil, err
-	}
-
-	data := requestOpenAI2Xunfei(textRequest, appId, domain)
-	err = conn.WriteJSON(data)
+func xunfeiChat(c *gin.Context, info *relaycommon.RelayInfo, textRequest dto.GeneralOpenAIRequest, domain, authURL, appID string) (*dto.Usage, *types.NewAPIError) {
+	ctx := c.Request.Context()
+	dialer := websocket.Dialer{HandshakeTimeout: 5 * time.Second}
+	conn, resp, err := dialer.DialContext(ctx, authURL, nil)
 	if err != nil {
-		return nil, nil, err
+		if resp != nil && resp.Body != nil {
+			_ = resp.Body.Close()
+		}
+		if ctx.Err() != nil {
+			return helper.InterruptedTextStream(c, info, "", nil)
+		}
+		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
 	}
-
-	dataChan := make(chan XunfeiChatResponse)
-	stopChan := make(chan bool)
-	go func() {
-		defer func() {
-			conn.Close()
-		}()
-		for {
-			_, msg, err := conn.ReadMessage()
-			if err != nil {
-				common.SysLog("error reading stream response: " + err.Error())
-				break
+	defer helper.CloseStreamOnCancel(ctx, conn)()
+	if err := conn.WriteJSON(requestOpenAI2Xunfei(textRequest, appID, domain)); err != nil {
+		if ctx.Err() != nil {
+			return helper.InterruptedTextStream(c, info, "", nil)
+		}
+		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed)
+	}
+	if info.IsStream {
+		helper.SetEventStreamHeaders(c)
+	}
+	var usage dto.Usage
+	var content strings.Builder
+	for {
+		var frame XunfeiChatResponse
+		if err := conn.ReadJSON(&frame); err != nil || frame.Header.Code != 0 || ctx.Err() != nil {
+			if !info.IsStream {
+				return helper.InterruptedTextStream(c, info, "", nil)
 			}
-			var response XunfeiChatResponse
-			err = json.Unmarshal(msg, &response)
-			if err != nil {
-				common.SysLog("error unmarshalling stream response: " + err.Error())
-				break
-			}
-			dataChan <- response
-			if response.Payload.Choices.Status == 2 {
-				if err != nil {
-					common.SysLog("error closing websocket connection: " + err.Error())
-				}
-				break
+			return helper.InterruptedTextStream(c, info, content.String(), &usage)
+		}
+		if info.IsStream {
+			chunk := streamResponseXunfei2OpenAI(&frame)
+			chunk.Model = info.PublicResponseModelName(chunk.Model)
+			if err := helper.ObjectData(c, chunk); err != nil {
+				return helper.InterruptedTextStream(c, info, content.String(), &usage)
 			}
 		}
-		stopChan <- true
-	}()
-
-	return dataChan, stopChan, nil
+		if len(frame.Payload.Choices.Text) > 0 {
+			content.WriteString(frame.Payload.Choices.Text[0].Content)
+		}
+		usage.PromptTokens += frame.Payload.Usage.Text.PromptTokens
+		usage.CompletionTokens += frame.Payload.Usage.Text.CompletionTokens
+		usage.TotalTokens += frame.Payload.Usage.Text.TotalTokens
+		if frame.Payload.Choices.Status != 2 {
+			continue
+		}
+		if info.IsStream {
+			if err := helper.Done(c); err != nil {
+				return helper.InterruptedTextStream(c, info, content.String(), &usage)
+			}
+			return &usage, nil
+		}
+		if len(frame.Payload.Choices.Text) == 0 {
+			frame.Payload.Choices.Text = []XunfeiChatResponseTextItem{{}}
+		}
+		frame.Payload.Choices.Text[0].Content = content.String()
+		response := responseXunfei2OpenAI(&frame)
+		response.Model = info.PublicResponseModelName("SparkDesk")
+		jsonResponse, err := common.Marshal(response)
+		if err != nil {
+			return nil, types.NewError(err, types.ErrorCodeBadResponseBody)
+		}
+		c.Writer.Header().Set("Content-Type", "application/json")
+		if _, err = c.Writer.Write(jsonResponse); err != nil {
+			return helper.InterruptedTextStream(c, info, "", nil)
+		}
+		return &usage, nil
+	}
 }
 
 func apiVersion2domain(apiVersion string) string {

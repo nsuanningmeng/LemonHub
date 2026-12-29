@@ -94,7 +94,9 @@ func GetOptions(c *gin.Context) {
 			strings.HasSuffix(k, "Key") ||
 			strings.HasSuffix(k, "secret") ||
 			strings.HasSuffix(k, "api_key")
-		if isSensitiveKey {
+		// The Turnstile widget already receives this public identifier via
+		// /api/status. Keep all credential fields, including SecretKey, hidden.
+		if isSensitiveKey && k != "TurnstileSiteKey" {
 			continue
 		}
 		options = append(options, &model.Option{

@@ -81,95 +81,56 @@ func stopReasonCohere2OpenAI(reason string) string {
 }
 
 func cohereStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	ctx := c.Request.Context()
+	defer helper.CloseStreamOnCancel(ctx, resp.Body)()
 	responseId := helper.GetResponseID(c)
 	createdTime := common.GetTimestamp()
 	usage := &dto.Usage{}
-	responseText := ""
+	var text strings.Builder
 	scanner := helper.NewStreamScanner(resp.Body)
-	scanner.Split(func(data []byte, atEOF bool) (advance int, token []byte, err error) {
-		if atEOF && len(data) == 0 {
-			return 0, nil, nil
-		}
-		if i := strings.Index(string(data), "\n"); i >= 0 {
-			return i + 1, data[0:i], nil
-		}
-		if atEOF {
-			return len(data), data, nil
-		}
-		return 0, nil, nil
-	})
-	dataChan := make(chan string)
-	stopChan := make(chan bool)
-	go func() {
-		for scanner.Scan() {
-			data := scanner.Text()
-			dataChan <- data
-		}
-		if err := scanner.Err(); err != nil {
-			common.SysLog("error reading stream: " + err.Error())
-		}
-		stopChan <- true
-	}()
 	helper.SetEventStreamHeaders(c)
-	isFirst := true
-	c.Stream(func(w io.Writer) bool {
-		select {
-		case data := <-dataChan:
-			if isFirst {
-				isFirst = false
-				info.FirstResponseTime = time.Now()
-			}
-			data = strings.TrimSuffix(data, "\r")
-			var cohereResp CohereResponse
-			err := json.Unmarshal([]byte(data), &cohereResp)
-			if err != nil {
-				common.SysLog("error unmarshalling stream response: " + err.Error())
-				return true
-			}
-			var openaiResp dto.ChatCompletionsStreamResponse
-			openaiResp.Id = responseId
-			openaiResp.Created = createdTime
-			openaiResp.Object = "chat.completion.chunk"
-			openaiResp.Model = info.PublicResponseModelName(info.UpstreamModelName)
-			if cohereResp.IsFinished {
-				finishReason := stopReasonCohere2OpenAI(cohereResp.FinishReason)
-				openaiResp.Choices = []dto.ChatCompletionsStreamResponseChoice{
-					{
-						Delta:        dto.ChatCompletionsStreamResponseChoiceDelta{},
-						Index:        0,
-						FinishReason: &finishReason,
-					},
-				}
-				if cohereResp.Response != nil {
-					usage.PromptTokens = cohereResp.Response.Meta.BilledUnits.InputTokens
-					usage.CompletionTokens = cohereResp.Response.Meta.BilledUnits.OutputTokens
-				}
-			} else {
-				openaiResp.Choices = []dto.ChatCompletionsStreamResponseChoice{
-					{
-						Delta: dto.ChatCompletionsStreamResponseChoiceDelta{
-							Role:    "assistant",
-							Content: &cohereResp.Text,
-						},
-						Index: 0,
-					},
-				}
-				responseText += cohereResp.Text
-			}
-			jsonStr, err := json.Marshal(openaiResp)
-			if err != nil {
-				common.SysLog("error marshalling stream response: " + err.Error())
-				return true
-			}
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonStr)})
-			return true
-		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
-			return false
+	first, finished := true, false
+	for ctx.Err() == nil && scanner.Scan() {
+		if first {
+			first = false
+			info.FirstResponseTime = time.Now()
 		}
-	})
+		var frame CohereResponse
+		if err := common.Unmarshal(scanner.Bytes(), &frame); err != nil {
+			continue
+		}
+		var choice dto.ChatCompletionsStreamResponseChoice
+		if frame.IsFinished {
+			finished = true
+			reason := stopReasonCohere2OpenAI(frame.FinishReason)
+			choice.FinishReason = &reason
+			if frame.Response != nil {
+				usage.PromptTokens = frame.Response.Meta.BilledUnits.InputTokens
+				usage.CompletionTokens = frame.Response.Meta.BilledUnits.OutputTokens
+				usage.TotalTokens = usage.PromptTokens + usage.CompletionTokens
+			}
+		} else {
+			choice.Delta.Role = "assistant"
+			choice.Delta.Content = &frame.Text
+		}
+		chunk := dto.ChatCompletionsStreamResponse{
+			Id: responseId, Created: createdTime, Object: "chat.completion.chunk",
+			Model:   info.PublicResponseModelName(info.UpstreamModelName),
+			Choices: []dto.ChatCompletionsStreamResponseChoice{choice},
+		}
+		if err := helper.ObjectData(c, chunk); err != nil {
+			return helper.InterruptedTextStream(c, info, text.String(), usage)
+		}
+		if !frame.IsFinished {
+			text.WriteString(frame.Text)
+		}
+	}
+	// A clean transport EOF alone does not confirm a complete answer.
+	if !finished || ctx.Err() != nil || scanner.Err() != nil || helper.Done(c) != nil {
+		return helper.InterruptedTextStream(c, info, text.String(), usage)
+	}
 	if usage.PromptTokens == 0 {
-		usage = service.ResponseText2Usage(c, responseText, info.UpstreamModelName, info.GetEstimatePromptTokens())
+		usage = service.ResponseText2Usage(c, text.String(), info.UpstreamModelName, info.GetEstimatePromptTokens())
 	}
 	return usage, nil
 }

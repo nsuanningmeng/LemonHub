@@ -108,7 +108,7 @@ func TestMCPAdminCatalogRejectsLossyLegacyData(t *testing.T) {
 
 func TestMCPAdminBoundedUserResetNeverPartiallyResets(t *testing.T) {
 	db := setupModelSafetyDB(t)
-	require.NoError(t, db.AutoMigrate(&SubscriptionPlan{}, &UserSubscription{}, &SubscriptionPreConsumeRecord{}))
+	require.NoError(t, db.AutoMigrate(&SubscriptionPlan{}, &UserSubscription{}, &SubscriptionPreConsumeRecord{}, &Task{}))
 	plan := SubscriptionPlan{Title: "Reset cap"}
 	require.NoError(t, db.Create(&plan).Error)
 	now := time.Now().Unix()

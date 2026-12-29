@@ -67,3 +67,40 @@ func TestChatStreamFirstResponseRequiresOutput(t *testing.T) {
 		}
 	}
 }
+
+func TestResponsesFirstResponseSkipsLifecycleFrames(t *testing.T) {
+	old := constant.StreamingTimeout
+	constant.StreamingTimeout = 30
+	t.Cleanup(func() { constant.StreamingTimeout = old })
+	for _, tc := range []struct {
+		name, event string
+		want        bool
+	}{
+		{"lifecycle only", `{"type":"response.in_progress","response":{"id":"resp"}}`, false},
+		{"empty text", `{"type":"response.output_text.delta","delta":""}`, false},
+		{"text", `{"type":"response.output_text.delta","delta":"Hello"}`, true},
+		{"terminal only", `{"type":"response.output_text.done","text":"done"}`, true},
+		{"reasoning", `{"type":"response.reasoning_summary_text.delta","delta":"think"}`, true},
+		{"tool", `{"type":"response.function_call_arguments.delta","delta":"{}"}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := gin.CreateTestContext(httptest.NewRecorder())
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/responses", nil)
+			stream := true
+			info := relaycommon.GenRelayInfoResponses(c, &dto.OpenAIResponsesRequest{Model: "test", Stream: &stream})
+			info.ChannelMeta = &relaycommon.ChannelMeta{UpstreamModelName: "test"}
+			info.DisablePing = true
+			body := strings.Join([]string{
+				`data: {"type":"response.created","response":{"id":"resp"}}`,
+				"data: " + tc.event,
+				`data: {"type":"response.completed","response":{"id":"resp","status":"completed","output":[],"usage":{"input_tokens":12,"output_tokens":0,"total_tokens":12}}}`,
+				"",
+			}, "\n\n")
+			// An empty final snapshot may be rejected by the independent
+			// answer-quality check. Timing describes upstream events either way.
+			_, _ = OaiResponsesStreamHandler(c, info, &http.Response{Body: io.NopCloser(strings.NewReader(body))})
+			require.Equal(t, 3, info.ReceivedResponseCount)
+			assert.Equal(t, tc.want, info.HasSendResponse())
+		})
+	}
+}

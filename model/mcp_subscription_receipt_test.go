@@ -12,7 +12,7 @@ func TestMCPSubscriptionReceiptsPreserveEntitlementsAndSubsequentUsage(t *testin
 	// Separate SQLite connections share this file, including the unique request
 	// claim when two deliveries overlap.
 	db := setupModelSafetyDB(t)
-	require.NoError(t, db.AutoMigrate(&MCPCredential{}, &MCPSubscriptionReceipt{}, &SubscriptionPlan{}, &UserSubscription{}, &SubscriptionPreConsumeRecord{}))
+	require.NoError(t, db.AutoMigrate(&MCPCredential{}, &MCPSubscriptionReceipt{}, &SubscriptionPlan{}, &UserSubscription{}, &SubscriptionPreConsumeRecord{}, &Task{}))
 	owner := createMCPSurveyRoot(t)
 	target := createSubscriptionOrderSnapshotTestUser(t, "starter")
 	plan := createSubscriptionOrderSnapshotTestPlan(t, 0)

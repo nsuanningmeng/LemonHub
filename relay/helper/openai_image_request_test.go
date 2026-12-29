@@ -13,6 +13,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 	relayconstant "github.com/QuantumNous/new-api/relay/constant"
 	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/gin-gonic/gin"
 	"github.com/stretchr/testify/require"
 )
@@ -157,4 +158,22 @@ func TestGetAndValidOpenAIImageRequestNBounds(t *testing.T) {
 		require.Error(t, err)
 		require.Contains(t, err.Error(), boundErr)
 	})
+}
+
+func TestOpenAIImageOnlyValidationKeepsImageAndCustomChatRoutes(t *testing.T) {
+	for _, tc := range []struct {
+		path   string
+		body   string
+		format types.RelayFormat
+	}{
+		{"/v1/images/generations", `{"model":"gpt-image-2","prompt":"draw"}`, types.RelayFormatOpenAIImage},
+		{"/v1/chat/completions", `{"model":"vendor/gpt-image-2-chat","messages":[{"role":"user","content":"draw"}]}`, types.RelayFormatOpenAI},
+	} {
+		c, _ := gin.CreateTestContext(httptest.NewRecorder())
+		c.Request = httptest.NewRequest(http.MethodPost, tc.path, bytes.NewBufferString(tc.body))
+		c.Request.Header.Set("Content-Type", "application/json")
+		t.Cleanup(func() { common.CleanupBodyStorage(c) })
+		_, err := GetAndValidateRequest(c, tc.format)
+		require.NoError(t, err)
+	}
 }

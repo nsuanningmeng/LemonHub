@@ -161,7 +161,19 @@ func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.First(&reloaded, legacy.Id).Error)
 			assert.Equal(t, legacy.Key, reloaded.Key)
 			assert.Equal(t, groups, reloaded.Group)
-			require.NoError(t, db.Delete(&reloaded).Error)
+			// Non-strict MySQL would silently truncate a route name, leaving
+			// channels.models out of sync with abilities.model.
+			reloaded.Models = strings.Repeat("模", 255)
+			require.NoError(t, reloaded.Update())
+			oversize := Channel{Id: reloaded.Id, Models: reloaded.Models + "型"}
+			require.ErrorContains(t, oversize.Update(), "255")
+			var persisted Channel
+			require.NoError(t, db.First(&persisted, legacy.Id).Error)
+			require.Equal(t, reloaded.Models, persisted.Models)
+			var names []string
+			require.NoError(t, db.Model(&Ability{}).Distinct("model").Where("channel_id = ?", legacy.Id).Pluck("model", &names).Error)
+			require.Equal(t, []string{reloaded.Models}, names)
+			require.NoError(t, reloaded.Delete())
 
 			var version string
 			query := "SELECT version()"
@@ -326,6 +338,9 @@ func TestChannelPriorityDatabaseMatrix(t *testing.T) {
 				var group string
 				require.NoError(t, db.Model(&Channel{}).Select("group").Where("id = ?", channels[0].Id).Row().Scan(&group))
 				assert.Equal(t, overLimit, group)
+			}
+			if dialect == "mysql" {
+				t.Run("non-unit auto increment", testBatchChannelIDs)
 			}
 		})
 	}

@@ -59,7 +59,7 @@ func TestChannelTestBillingExemptionRequiresEnabledTrustedEvidence(t *testing.T)
 				ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 				common.SetContextKey(ctx, constant.ContextKeyAdminRejectReason, "claude_stop_reason=refusal")
 
-				quota, result := settleTestQuota(info, price, usage)
+				quota, result := settleTestQuota(&gin.Context{}, info, price, usage)
 				other := buildTestLogOther(ctx, info, price, usage, result)
 
 				assert.Equal(t, tt.want, quota)
@@ -108,7 +108,7 @@ func TestSettleTestQuotaAppliesResolvedGroupRatioOnce(t *testing.T) {
 					}
 				}
 
-				quota, result := settleTestQuota(info, price, &dto.Usage{PromptTokens: 100})
+				quota, result := settleTestQuota(&gin.Context{}, info, price, &dto.Usage{PromptTokens: 100})
 
 				assert.Equal(t, tt.want, quota)
 				if mode == "expression" {
@@ -152,7 +152,7 @@ func TestSettleTestQuotaKeepsExistingTokenRoundingAndFreeModelRules(t *testing.T
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			quota, result := settleTestQuota(&relaycommon.RelayInfo{}, tt.price, &tt.usage)
+			quota, result := settleTestQuota(&gin.Context{}, &relaycommon.RelayInfo{}, tt.price, &tt.usage)
 			assert.Equal(t, tt.want, quota)
 			assert.Nil(t, result)
 		})
@@ -173,7 +173,7 @@ func TestSettleTestQuotaAuditsGroupMultiplierSaturation(t *testing.T) {
 			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}}
 			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
 
-			quota, result := settleTestQuota(info, price, usage)
+			quota, result := settleTestQuota(&gin.Context{}, info, price, usage)
 			other := buildTestLogOther(ctx, info, price, usage, result)
 
 			assert.Equal(t, common.MaxQuota, quota)
@@ -185,7 +185,7 @@ func TestSettleTestQuotaAuditsGroupMultiplierSaturation(t *testing.T) {
 			assert.Equal(t, float64(2), other["group_ratio"])
 
 			firstClamp := info.QuotaClamp
-			_, _ = settleTestQuota(info, types.PriceData{
+			_, _ = settleTestQuota(&gin.Context{}, info, types.PriceData{
 				UsePrice: true, ModelPrice: 1e300, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 2},
 			}, usage)
 			assert.Same(t, firstClamp, info.QuotaClamp, "later saturation must preserve the first audit marker")
@@ -242,4 +242,24 @@ func TestChannelProbeLogsGroupAdjustedQuotaWithoutSpendingBalances(t *testing.T)
 	require.NoError(t, db.First(&afterToken, token.Id).Error)
 	assert.Equal(t, token.RemainQuota, afterToken.RemainQuota)
 	assert.Equal(t, token.UsedQuota, afterToken.UsedQuota)
+}
+
+func TestChannelProbePricesCacheLikeTextSettlement(t *testing.T) {
+	price := types.PriceData{ModelRatio: 2, CompletionRatio: 4, CacheRatio: 0.1, CacheCreationRatio: 1.25, GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1.5}}
+	for _, tc := range []struct {
+		name  string
+		usage dto.Usage
+		want  int
+	}{
+		{"OpenAI read included in prompt", dto.Usage{PromptTokens: 1000, CompletionTokens: 10, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 800}}, 960},
+		{"OpenAI read and creation included", dto.Usage{PromptTokens: 1000, CompletionTokens: 10, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 800, CacheCreationInputTokens: 100}}, 1035},
+		{"Claude cache is extra input", dto.Usage{UsageSemantic: "anthropic", PromptTokens: 100, CompletionTokens: 10, PromptTokensDetails: dto.InputTokenDetails{CachedTokens: 800, CachedCreationTokens: 100}}, 1035},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			info := &relaycommon.RelayInfo{ChannelMeta: &relaycommon.ChannelMeta{}, PriceData: price}
+			quota, result := settleTestQuota(&gin.Context{}, info, price, &tc.usage)
+			assert.Equal(t, tc.want, quota)
+			assert.Nil(t, result)
+		})
+	}
 }

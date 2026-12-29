@@ -31,6 +31,26 @@ var groupRatioOptionAliases = map[string]string{
 	"group_ratio_setting.group_group_ratio": "GroupGroupRatio",
 }
 
+const quotaDisplayOption = "general_setting.quota_display_type"
+
+// Historical databases can contain both spellings. A snapshot must produce
+// the same prices and display units regardless of the database scan order.
+func shadowedOption(key string, snapshot map[string]string) bool {
+	canonical, alias := groupRatioOptionAliases[key]
+	if key == "DisplayInCurrencyEnabled" {
+		canonical, alias = quotaDisplayOption, true
+	}
+	_, present := snapshot[canonical]
+	return alias && present
+}
+
+func legacyQuotaDisplay(enabled string) string {
+	if enabled == "true" {
+		return operation_setting.QuotaDisplayTypeUSD
+	}
+	return operation_setting.QuotaDisplayTypeTokens
+}
+
 type Option struct {
 	Key   string `json:"key" gorm:"primaryKey"`
 	Value string `json:"value"`
@@ -60,11 +80,11 @@ func InitOptionMap() error {
 	}
 	// A failed read must never look like a new installation. Validate the entire
 	// snapshot before replacing the map or invoking any stateful setters.
-	emailValues := make(map[string]string)
+	stored := make(map[string]string)
 	for _, option := range options {
-		emailValues[option.Key] = option.Value
+		stored[option.Key] = option.Value
 	}
-	if err := validateEmailOptions(emailValues); err != nil {
+	if err := validateEmailOptions(stored); err != nil {
 		return errors.New("invalid stored email delivery options")
 	}
 	for _, option := range options {
@@ -263,7 +283,7 @@ func InitOptionMap() error {
 	common.OptionMapRWMutex.Unlock()
 	persistedSecrets := map[string]bool{"UnsubscribeSecret": false, "MediaSigningSecret": false}
 	for _, option := range options {
-		if isEmailDeliveryOption(option.Key) {
+		if isEmailDeliveryOption(option.Key) || shadowedOption(option.Key, stored) {
 			continue
 		}
 		if err := updateOptionMap(option.Key, option.Value); err != nil {
@@ -273,7 +293,7 @@ func InitOptionMap() error {
 			persistedSecrets[option.Key] = true
 		}
 	}
-	publishEmailOptions(emailValues)
+	publishEmailOptions(stored)
 	for _, key := range []string{"UnsubscribeSecret", "MediaSigningSecret"} {
 		if !persistedSecrets[key] {
 			if err := ensurePersistedOptionSecret(key); err != nil {
@@ -334,11 +354,11 @@ func loadOptionsFromDatabase() error {
 	}
 	// Preflight all parseable options so one malformed row cannot clear an
 	// existing setting or leave a partially applied snapshot.
-	emailValues := make(map[string]string)
+	stored := make(map[string]string)
 	for _, option := range options {
-		emailValues[option.Key] = option.Value
+		stored[option.Key] = option.Value
 	}
-	if err := validateEmailOptions(emailValues); err != nil {
+	if err := validateEmailOptions(stored); err != nil {
 		return errors.New("invalid stored email delivery options")
 	}
 	for _, option := range options {
@@ -350,7 +370,7 @@ func loadOptionsFromDatabase() error {
 	// sees an unfamiliar user group waits here via GroupPolicyReady.
 	var membership []*Option
 	for _, option := range options {
-		if isEmailDeliveryOption(option.Key) {
+		if isEmailDeliveryOption(option.Key) || shadowedOption(option.Key, stored) {
 			continue
 		}
 		if option.Key == "GroupRatio" || option.Key == "group_ratio_setting.group_ratio" {
@@ -366,7 +386,7 @@ func loadOptionsFromDatabase() error {
 			return err
 		}
 	}
-	publishEmailOptions(emailValues)
+	publishEmailOptions(stored)
 	return nil
 }
 
@@ -452,6 +472,17 @@ func UpdateOptionsBulk(values map[string]string) error {
 			delete(values, alias)
 		}
 	}
+	// An older admin client can still change display units. Save the new
+	// spelling too so a subsequent reload cannot undo that edit.
+	if raw, ok := values["DisplayInCurrencyEnabled"]; ok {
+		if raw != "true" && raw != "false" {
+			return errors.New("invalid legacy currency display value")
+		}
+		if _, explicit := values[quotaDisplayOption]; !explicit {
+			values = maps.Clone(values)
+			values[quotaDisplayOption] = legacyQuotaDisplay(raw)
+		}
+	}
 	keys := make([]string, 0, len(values))
 	updatesEmail := false
 	for key, value := range values {
@@ -527,7 +558,7 @@ func UpdateOptionsBulk(values map[string]string) error {
 		return &optionStorageError{cause: err}
 	}
 	for k, v := range values {
-		if isEmailDeliveryOption(k) {
+		if isEmailDeliveryOption(k) || shadowedOption(k, values) {
 			continue
 		}
 		if err := updateOptionMap(k, v); err != nil {
@@ -565,6 +596,9 @@ func updateOptionMap(key string, value string) (err error) {
 			return configErr
 		}
 		common.OptionMap[key] = value
+		if key == quotaDisplayOption {
+			common.OptionMap["DisplayInCurrencyEnabled"] = strconv.FormatBool(value != operation_setting.QuotaDisplayTypeTokens)
+		}
 		return nil
 	}
 	common.OptionMap[key] = value
@@ -619,15 +653,11 @@ func updateOptionMap(key string, value string) (err error) {
 		case "LogConsumeEnabled":
 			common.LogConsumeEnabled = boolValue
 		case "DisplayInCurrencyEnabled":
-			// 兼容旧字段：同步到新配置 general_setting.quota_display_type（运行时生效）
-			// true -> USD, false -> TOKENS
-			newVal := "USD"
-			if !boolValue {
-				newVal = "TOKENS"
+			display := legacyQuotaDisplay(value)
+			if _, err := handleConfigUpdate(quotaDisplayOption, display); err != nil {
+				return err
 			}
-			if cfg := config.GlobalConfig.Get("general_setting"); cfg != nil {
-				_ = config.UpdateConfigFromMap(cfg, map[string]string{"quota_display_type": newVal})
-			}
+			common.OptionMap[quotaDisplayOption] = display
 		case "DisplayTokenStatEnabled":
 			common.DisplayTokenStatEnabled = boolValue
 		case "DrawingEnabled":

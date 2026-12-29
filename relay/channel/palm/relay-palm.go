@@ -50,56 +50,31 @@ func streamResponsePaLM2OpenAI(palmResponse *PaLMChatResponse) *dto.ChatCompleti
 	return &response
 }
 
-func palmStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*types.NewAPIError, string) {
-	responseText := ""
-	responseId := helper.GetResponseID(c)
-	createdTime := common.GetTimestamp()
-	dataChan := make(chan string)
-	stopChan := make(chan bool)
-	go func() {
-		responseBody, err := io.ReadAll(resp.Body)
-		if err != nil {
-			common.SysLog("error reading stream response: " + err.Error())
-			stopChan <- true
-			return
-		}
-		service.CloseResponseBodyGracefully(resp)
-		var palmResponse PaLMChatResponse
-		err = json.Unmarshal(responseBody, &palmResponse)
-		if err != nil {
-			common.SysLog("error unmarshalling stream response: " + err.Error())
-			stopChan <- true
-			return
-		}
-		fullTextResponse := streamResponsePaLM2OpenAI(&palmResponse)
-		fullTextResponse.Model = info.PublicResponseModelName(fullTextResponse.Model)
-		fullTextResponse.Id = responseId
-		fullTextResponse.Created = createdTime
-		if len(palmResponse.Candidates) > 0 {
-			responseText = palmResponse.Candidates[0].Content
-		}
-		jsonResponse, err := json.Marshal(fullTextResponse)
-		if err != nil {
-			common.SysLog("error marshalling stream response: " + err.Error())
-			stopChan <- true
-			return
-		}
-		dataChan <- string(jsonResponse)
-		stopChan <- true
-	}()
+func palmStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	// PaLM returns a single JSON document even for downstream SSE.
+	ctx := c.Request.Context()
+	defer helper.CloseStreamOnCancel(ctx, resp.Body)()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil || ctx.Err() != nil {
+		return helper.InterruptedTextStream(c, info, "", nil)
+	}
+	var result PaLMChatResponse
+	if common.Unmarshal(body, &result) != nil || result.Error.Code != 0 || len(result.Candidates) == 0 {
+		return nil, info.MarkResponseFailure("empty", nil)
+	}
+	chunk := streamResponsePaLM2OpenAI(&result)
+	chunk.Model = info.PublicResponseModelName(chunk.Model)
+	chunk.Id = helper.GetResponseID(c)
+	chunk.Created = common.GetTimestamp()
 	helper.SetEventStreamHeaders(c)
-	c.Stream(func(w io.Writer) bool {
-		select {
-		case data := <-dataChan:
-			c.Render(-1, common.CustomEvent{Data: "data: " + data})
-			return true
-		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
-			return false
-		}
-	})
-	service.CloseResponseBodyGracefully(resp)
-	return nil, responseText
+	if err := helper.ObjectData(c, chunk); err != nil {
+		return helper.InterruptedTextStream(c, info, "", nil)
+	}
+	text := result.Candidates[0].Content
+	if err := helper.Done(c); err != nil {
+		return helper.InterruptedTextStream(c, info, text, nil)
+	}
+	return service.ResponseText2Usage(c, text, info.UpstreamModelName, info.GetEstimatePromptTokens()), nil
 }
 
 func palmHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {

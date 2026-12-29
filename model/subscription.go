@@ -783,8 +783,10 @@ func getSubscriptionPlanByIdTx(tx *gorm.DB, id int) (*SubscriptionPlan, error) {
 	if id <= 0 {
 		return nil, errors.New("invalid plan id")
 	}
+	// A transaction can reset real spending. Only cache stand-alone reads:
+	// another node may have changed the schedule and the transaction may roll back.
 	key := subscriptionPlanCacheKey(id)
-	if key != "" {
+	if tx == nil && key != "" {
 		if cached, found, err := getSubscriptionPlanCache().Get(key); err == nil && found {
 			cached.NormalizeDefaults()
 			return &cached, nil
@@ -799,7 +801,9 @@ func getSubscriptionPlanByIdTx(tx *gorm.DB, id int) (*SubscriptionPlan, error) {
 		return nil, err
 	}
 	plan.NormalizeDefaults()
-	_ = getSubscriptionPlanCache().SetWithTTL(key, plan, subscriptionPlanCacheTTL())
+	if tx == nil && key != "" {
+		_ = getSubscriptionPlanCache().SetWithTTL(key, plan, subscriptionPlanCacheTTL())
+	}
 	return &plan, nil
 }
 
@@ -2058,6 +2062,52 @@ func buildSubscriptionResetResult(plan *SubscriptionPlan, subs []UserSubscriptio
 	}
 }
 
+// All admin entry points lock the selected subscriptions before checking their
+// receipts. Clearing a live reservation would let a later refund debit unrelated
+// usage. Bound the query size even when resetting a plan for all users.
+func checkAdminSubscriptionResetBilling(tx *gorm.DB, subs []UserSubscription) error {
+	for len(subs) > 0 {
+		batch := subs[:min(len(subs), 500)]
+		ids := make([]int, len(batch))
+		for i := range batch {
+			ids[i] = batch[i].Id
+		}
+		pending, err := subscriptionHasPendingBilling(tx, ids)
+		if err != nil {
+			return err
+		}
+		if pending {
+			return ErrSubscriptionBillingPending
+		}
+		// A settled submission receipt does not mean the async task has
+		// finished. In particular, a manual reset can keep the old schedule
+		// and the reservation's last_reset_time, so check live tasks as well.
+		users := make([]int, len(batch))
+		owners := make(map[int]int, len(batch))
+		for i, sub := range batch {
+			users[i] = sub.UserId
+			owners[sub.Id] = sub.UserId
+		}
+		var tasks []Task
+		if err := lockForUpdate(tx).Select("id", "user_id", "private_data").
+			Where("user_id IN ?", users).
+			Where("status NOT IN ? OR billing_status IN ? OR (status = ? AND quota > 0)",
+				[]TaskStatus{TaskStatusSuccess, TaskStatusFailure},
+				[]string{TaskBillingStatusPending, TaskBillingStatusCompleting, TaskBillingStatusReconciling, TaskBillingStatusManualReview},
+				TaskStatusFailure).
+			Order("id").Find(&tasks).Error; err != nil {
+			return err
+		}
+		for _, task := range tasks {
+			if owner, ok := owners[task.PrivateData.SubscriptionId]; ok && owner == task.UserId && task.PrivateData.BillingSource == "subscription" {
+				return ErrSubscriptionBillingPending
+			}
+		}
+		subs = subs[len(batch):]
+	}
+	return nil
+}
+
 func adminResetUserSubscriptionsByPlanTx(tx *gorm.DB, userId int, plan *SubscriptionPlan, now int64, advanceResetTime bool, maxRows int) (*SubscriptionResetResult, error) {
 	if tx == nil || plan == nil {
 		return nil, errors.New("invalid reset args")
@@ -2078,18 +2128,8 @@ func adminResetUserSubscriptionsByPlanTx(tx *gorm.DB, userId int, plan *Subscrip
 	if len(subs) == 0 {
 		return nil, errors.New("该用户没有有效的此套餐订阅")
 	}
-	if maxRows > 0 {
-		ids := make([]int, len(subs))
-		for i := range subs {
-			ids[i] = subs[i].Id
-		}
-		pending, err := subscriptionHasPendingBilling(tx, ids)
-		if err != nil {
-			return nil, err
-		}
-		if pending {
-			return nil, ErrSubscriptionBillingPending
-		}
+	if err := checkAdminSubscriptionResetBilling(tx, subs); err != nil {
+		return nil, err
 	}
 	for i := range subs {
 		if err := resetUserSubscriptionTx(tx, &subs[i], plan, now, advanceResetTime); err != nil {
@@ -2108,6 +2148,9 @@ func adminResetPlanSubscriptionsTx(tx *gorm.DB, plan *SubscriptionPlan, now int6
 		Where("plan_id = ? AND status = ? AND end_time > ?", plan.Id, "active", now).
 		Order("user_id asc, end_time asc, id asc").
 		Find(&subs).Error; err != nil {
+		return nil, err
+	}
+	if err := checkAdminSubscriptionResetBilling(tx, subs); err != nil {
 		return nil, err
 	}
 	for i := range subs {
@@ -2162,6 +2205,7 @@ func AdminResetPlanSubscriptions(planId int, advanceResetTime bool) (*Subscripti
 }
 
 type SubscriptionPreConsumeResult struct {
+	LastResetTime      int64
 	UserSubscriptionId int
 	PreConsumed        int64
 	AmountTotal        int64
@@ -2373,6 +2417,13 @@ func maybeResetUserSubscriptionWithPlanTx(tx *gorm.DB, sub *UserSubscription, pl
 			sub.LastResetTime = base.Unix()
 			return tx.Save(sub).Error
 		}
+		// A longer reset period can move a previously due reset into the
+		// future or past expiry. Release its batch slot without touching usage
+		// or claiming a new billing period.
+		if sub.NextResetTime > 0 && sub.NextResetTime != next {
+			sub.NextResetTime = next
+			return tx.Model(sub).Update("next_reset_time", next).Error
+		}
 		return nil
 	}
 	sub.AmountUsed = 0
@@ -2397,7 +2448,30 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 	now := GetDBTimestamp()
 
 	returnValue := &SubscriptionPreConsumeResult{}
+	replay := func(tx *gorm.DB, existing SubscriptionPreConsumeRecord) error {
+		if existing.UserId != userId || existing.PreConsumed != amount {
+			return errors.New("subscription pre-consume identity conflict")
+		}
+		if existing.Status != "consumed" {
+			return errors.New("subscription pre-consume already finalized")
+		}
+		var sub UserSubscription
+		if err := tx.Where("id = ? AND user_id = ?", existing.UserSubscriptionId, userId).First(&sub).Error; err != nil {
+			return err
+		}
+		returnValue.UserSubscriptionId = sub.Id
+		if sub.LastResetTime > existing.CreatedAt {
+			return errors.New("subscription pre-consume belongs to a previous period")
+		}
+		returnValue.LastResetTime = sub.LastResetTime
+		returnValue.PreConsumed = existing.PreConsumed
+		returnValue.AmountTotal = sub.AmountTotal
+		returnValue.AmountUsedBefore = sub.AmountUsed
+		returnValue.AmountUsedAfter = sub.AmountUsed
+		return nil
+	}
 
+	var failedInsertSubscriptionID int
 	err := DB.Transaction(func(tx *gorm.DB) error {
 		var existing SubscriptionPreConsumeRecord
 		query := tx.Where("request_id = ?", requestId).Limit(1).Find(&existing)
@@ -2405,22 +2479,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 			return query.Error
 		}
 		if query.RowsAffected > 0 {
-			if existing.UserId != userId || existing.PreConsumed != amount {
-				return errors.New("subscription pre-consume identity conflict")
-			}
-			if existing.Status != "consumed" {
-				return errors.New("subscription pre-consume already finalized")
-			}
-			var sub UserSubscription
-			if err := tx.Where("id = ?", existing.UserSubscriptionId).First(&sub).Error; err != nil {
-				return err
-			}
-			returnValue.UserSubscriptionId = sub.Id
-			returnValue.PreConsumed = existing.PreConsumed
-			returnValue.AmountTotal = sub.AmountTotal
-			returnValue.AmountUsedBefore = sub.AmountUsed
-			returnValue.AmountUsedAfter = sub.AmountUsed
-			return nil
+			return replay(tx, existing)
 		}
 
 		var subs []UserSubscription
@@ -2457,18 +2516,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				Status:             "consumed",
 			}
 			if err := tx.Create(record).Error; err != nil {
-				var dup SubscriptionPreConsumeRecord
-				if err2 := tx.Where("request_id = ?", requestId).First(&dup).Error; err2 == nil {
-					if dup.Status == "refunded" {
-						return errors.New("subscription pre-consume already refunded")
-					}
-					returnValue.UserSubscriptionId = sub.Id
-					returnValue.PreConsumed = dup.PreConsumed
-					returnValue.AmountTotal = sub.AmountTotal
-					returnValue.AmountUsedBefore = sub.AmountUsed
-					returnValue.AmountUsedAfter = sub.AmountUsed
-					return nil
-				}
+				failedInsertSubscriptionID = sub.Id
 				return err
 			}
 			sub.AmountUsed += amount
@@ -2476,6 +2524,7 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 				return err
 			}
 			returnValue.UserSubscriptionId = sub.Id
+			returnValue.LastResetTime = sub.LastResetTime
 			returnValue.PreConsumed = amount
 			returnValue.AmountTotal = sub.AmountTotal
 			returnValue.AmountUsedBefore = usedBefore
@@ -2484,6 +2533,22 @@ func PreConsumeUserSubscription(requestId string, userId int, modelName string, 
 		}
 		return fmt.Errorf("%w, need=%d", ErrSubscriptionQuotaInsufficient, amount)
 	})
+	if err != nil && failedInsertSubscriptionID > 0 {
+		// A competing reservation can win after the first lookup. Roll back
+		// before reading its receipt: PostgreSQL aborts on duplicate keys and
+		// a MySQL snapshot may otherwise still hide the winning row.
+		insertErr := err
+		err = DB.Transaction(func(tx *gorm.DB) error {
+			var winner SubscriptionPreConsumeRecord
+			if readErr := lockForUpdate(tx).Where("request_id = ?", requestId).First(&winner).Error; readErr != nil {
+				return insertErr
+			}
+			if winner.UserSubscriptionId != failedInsertSubscriptionID {
+				return errors.New("subscription pre-consume identity conflict")
+			}
+			return replay(tx, winner)
+		})
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -2523,9 +2588,15 @@ func ResetDueSubscriptions(limit int) (int, error) {
 		limit = 200
 	}
 	now := GetDBTimestamp()
+	// A stale next_reset_time on a disabled or deleted plan must not occupy
+	// every slot in the batch and starve the subscriptions behind it.
+	plans := DB.Model(&SubscriptionPlan{}).Select("id").Where(
+		"TRIM(quota_reset_period) IN ? OR (TRIM(quota_reset_period) = ? AND quota_reset_custom_seconds > 0)",
+		[]string{SubscriptionResetDaily, SubscriptionResetWeekly, SubscriptionResetMonthly}, SubscriptionResetCustom)
 	var subs []UserSubscription
-	if err := DB.Where("next_reset_time > 0 AND next_reset_time <= ? AND status = ?", now, "active").
-		Order("next_reset_time asc").
+	if err := DB.Select("id").Where("next_reset_time > 0 AND next_reset_time <= ? AND status = ? AND end_time > ?", now, "active", now).
+		Where("plan_id IN (?)", plans).
+		Order("next_reset_time asc, id asc").
 		Limit(limit).
 		Find(&subs).Error; err != nil {
 		return 0, err
@@ -2535,26 +2606,38 @@ func ResetDueSubscriptions(limit int) (int, error) {
 	}
 	resetCount := 0
 	for _, sub := range subs {
-		subCopy := sub
-		plan, err := getSubscriptionPlanByIdTx(nil, sub.PlanId)
-		if err != nil || plan == nil {
-			continue
-		}
-		err = DB.Transaction(func(tx *gorm.DB) error {
+		reset := false
+		err := DB.Transaction(func(tx *gorm.DB) error {
+			// The scheduler's initial list is only a hint: a subscription may
+			// have been cancelled, renewed, or reset before we acquire the lock.
 			var locked UserSubscription
 			if err := lockForUpdate(tx).
-				Where("id = ? AND next_reset_time > 0 AND next_reset_time <= ?", subCopy.Id, now).
+				Where("id = ? AND status = ? AND end_time > ? AND next_reset_time > 0 AND next_reset_time <= ?", sub.Id, "active", now, now).
 				First(&locked).Error; err != nil {
-				return nil
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return err
 			}
+			plan, err := getSubscriptionPlanByIdTx(tx, locked.PlanId)
+			if err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return nil
+				}
+				return err
+			}
+			previousReset := locked.LastResetTime
 			if err := maybeResetUserSubscriptionWithPlanTx(tx, &locked, plan, now); err != nil {
 				return err
 			}
-			resetCount++
+			reset = previousReset != locked.LastResetTime
 			return nil
 		})
 		if err != nil {
 			return resetCount, err
+		}
+		if reset {
+			resetCount++
 		}
 	}
 	return resetCount, nil

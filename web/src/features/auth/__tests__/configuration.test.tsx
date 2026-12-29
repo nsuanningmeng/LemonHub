@@ -285,3 +285,44 @@ test('after a registration code request the confirmation is conditional and imme
   ).toBeVisible()
   expect(screen.getByRole('button', { name: /^Resend/ })).toBeDisabled()
 })
+
+test.each(['sign-in', 'sign-up'] as const)(
+  '%s renders local provider icons without loading external configuration as images',
+  async (mode) => {
+    const providers = [
+      ' GitLab ',
+      'https://example.test/image.svg',
+      '<i>unsafe</i>',
+      'constructor',
+    ]
+    await renderConfiguration(
+      {
+        custom_oauth_providers: providers.map((icon, id) => ({
+          id,
+          name: `Provider ${id}`,
+          slug: `provider-${id}`,
+          icon,
+          client_id: 'id',
+          authorization_endpoint: 'https://example.test/oauth',
+          scopes: '',
+        })),
+      },
+      mode
+    )
+    for (const [index, icon] of providers.entries()) {
+      const button = screen.getByRole('button', {
+        name: new RegExp(`Provider ${index}`),
+      })
+      expect(
+        button.querySelector('svg[aria-hidden="true"]')
+      ).toBeInTheDocument()
+      expect(button.querySelector('img, i')).toBeNull()
+      if (index > 0) expect(button).not.toHaveTextContent(icon.trim())
+    }
+    expect(
+      screen
+        .getByRole('button', { name: /Provider 0/ })
+        .querySelector('svg title')
+    ).toHaveTextContent('GitLab')
+  }
+)

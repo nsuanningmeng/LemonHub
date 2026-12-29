@@ -216,7 +216,7 @@ func RefundMidjourneyQuota(ctx context.Context, task *model.Midjourney, reason s
 		}
 	}
 	if tokenQuota != 0 {
-		tokenKey := resolveTokenKey(ctx, tokenId, task.MjId)
+		tokenKey := resolveTokenKey(ctx, tokenId, task.UserId, task.MjId)
 		if tokenKey == "" {
 			return false
 		}

@@ -547,18 +547,11 @@ func validateChannel(channel *model.Channel, isAdd bool) error {
 		return fmt.Errorf("New API channel base URL cannot be empty")
 	}
 
-	// 如果是添加操作，检查 channel 和 key 是否为空
-	if isAdd {
-		if channel.Key == "" {
-			return fmt.Errorf("channel cannot be empty")
-		}
-
-		// 检查模型名称长度是否超过 255
-		for _, m := range channel.GetModels() {
-			if len(m) > 255 {
-				return fmt.Errorf("模型名称过长: %s", m)
-			}
-		}
+	if isAdd && channel.Key == "" {
+		return fmt.Errorf("channel cannot be empty")
+	}
+	if err := channel.ValidateRoutes(); err != nil {
+		return err
 	}
 
 	// VertexAI 特殊校验

@@ -80,6 +80,7 @@ type SampleContext = {
   modelName: string
   endpointType: string
   endpointPath: string
+  customPath: boolean
 }
 
 // Preserve gateway and model names as literal strings in copied examples.
@@ -93,17 +94,16 @@ function buildChatSample(lang: Lang, ctx: SampleContext): string {
   )
   const userMessage = 'Explain quantum entanglement in one paragraph.'
 
-  const bodyJson = isResponses
-    ? JSON.stringify({ model: ctx.modelName, input: userMessage }, null, 2)
-    : JSON.stringify(
-        {
-          model: ctx.modelName,
-          messages: [{ role: 'user', content: userMessage }],
-          ...(isReasoning ? {} : { temperature: 0.7 }),
-        },
-        null,
-        2
-      )
+  const payload = isResponses
+    ? { model: ctx.modelName, input: userMessage }
+    : {
+        model: ctx.modelName,
+        messages: [{ role: 'user', content: userMessage }],
+        ...(isReasoning ? {} : { temperature: 0.7 }),
+      }
+  // The SDK methods use fixed URLs. Use HTTP for per-model gateway paths.
+  if (ctx.customPath) return buildJsonSample(lang, ctx, payload)
+  const bodyJson = JSON.stringify(payload, null, 2)
 
   const fnCall = isResponses ? 'responses.create' : 'chat.completions.create'
 
@@ -165,16 +165,16 @@ function buildAnthropicSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const userMessage = 'Explain quantum entanglement in one paragraph.'
 
+  const payload = {
+    model: ctx.modelName,
+    max_tokens: 1024,
+    messages: [{ role: 'user', content: userMessage }],
+  }
+  if (ctx.customPath && (lang === 'python' || lang === 'typescript')) {
+    return buildJsonSample(lang, ctx, payload)
+  }
   if (lang === 'curl') {
-    const body = JSON.stringify(
-      {
-        model: ctx.modelName,
-        max_tokens: 1024,
-        messages: [{ role: 'user', content: userMessage }],
-      },
-      null,
-      2
-    )
+    const body = JSON.stringify(payload, null, 2)
     return [
       `curl ${shellQuote(url)} \\`,
       `  -H "x-api-key: $${ctx.apiKeyEnv}" \\`,
@@ -288,8 +288,10 @@ function buildEmbeddingSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const text = 'The food was delicious and the waiter…'
 
+  const payload = { model: ctx.modelName, input: text }
+  if (ctx.customPath) return buildJsonSample(lang, ctx, payload)
   if (lang === 'curl') {
-    const body = JSON.stringify({ model: ctx.modelName, input: text }, null, 2)
+    const body = JSON.stringify(payload, null, 2)
     return [
       `curl ${shellQuote(url)} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
@@ -350,12 +352,10 @@ function buildImageSample(lang: Lang, ctx: SampleContext): string {
   const url = `${ctx.baseUrl}${ctx.endpointPath}`
   const prompt = 'A serene koi pond at sunset, ukiyo-e style.'
 
+  const payload = { model: ctx.modelName, prompt, size: '1024x1024', n: 1 }
+  if (ctx.customPath) return buildJsonSample(lang, ctx, payload)
   if (lang === 'curl') {
-    const body = JSON.stringify(
-      { model: ctx.modelName, prompt, size: '1024x1024', n: 1 },
-      null,
-      2
-    )
+    const body = JSON.stringify(payload, null, 2)
     return [
       `curl ${shellQuote(url)} \\`,
       `  -H "Authorization: Bearer $${ctx.apiKeyEnv}" \\`,
@@ -481,12 +481,18 @@ function CodeSamplesSection(props: {
     const types = props.model.supported_endpoint_types || []
     return types
       .map((type) => {
-        const info = props.endpointMap[type] || {}
+        const override = props.model.endpoint_overrides?.[type]
+        const info = override ?? props.endpointMap[type] ?? {}
         let path = info.path || ''
         if (path && path.includes('{model}')) {
           path = replaceModelInPath(path, props.model.model_name || '')
         }
-        return { type, path, method: info.method || 'POST' }
+        return {
+          type,
+          path,
+          method: info.method || 'POST',
+          customPath: Boolean(override?.path),
+        }
       })
       .filter((e) => Boolean(e.path))
   }, [props.model, props.endpointMap])
@@ -510,6 +516,7 @@ function CodeSamplesSection(props: {
     modelName: props.model.model_name || '',
     endpointType: activeEndpoint.type,
     endpointPath: activeEndpoint.path,
+    customPath: activeEndpoint.customPath,
   })
   const usesPlaceholder = code.includes('<YOUR_API_KEY>')
 

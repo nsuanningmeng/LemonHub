@@ -1,8 +1,13 @@
 package controller
 
 import (
+	"io"
+	"strings"
+
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/service"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/glebarez/sqlite"
 	"gorm.io/gorm"
 	"math"
@@ -183,6 +188,66 @@ func TestSub2APIBalanceQueriesPreserveFiniteBalances(t *testing.T) {
 			require.NoError(t, err)
 			assert.Equal(t, tc.want, balance)
 			assert.Equal(t, tc.want, stored.Balance)
+		})
+	}
+}
+
+type balanceTransport func(*http.Request) (*http.Response, error)
+
+func (transport balanceTransport) RoundTrip(request *http.Request) (*http.Response, error) {
+	return transport(request)
+}
+
+func TestCNYProviderBalancesStoredInUSD(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})
+	require.NoError(t, err)
+	sqlDB, err := db.DB()
+	require.NoError(t, err)
+	sqlDB.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.Channel{}))
+	client, err := service.GetHttpClientWithProxy("")
+	require.NoError(t, err)
+	oldDB, oldTransport := model.DB, client.Transport
+	oldRate, oldPrice := operation_setting.USDExchangeRate, operation_setting.Price
+	t.Cleanup(func() {
+		model.DB, client.Transport = oldDB, oldTransport
+		operation_setting.USDExchangeRate, operation_setting.Price = oldRate, oldPrice
+	})
+	model.DB = db
+	operation_setting.Price = 1
+	for _, tc := range []struct {
+		name     string
+		provider int
+		body     string
+		rate     float64
+		valid    bool
+	}{
+		{"moonshot", constant.ChannelTypeMoonshot, `{"code":0,"status":true,"data":{"available_balance":73}}`, 7.3, true},
+		{"siliconflow", constant.ChannelTypeSiliconFlow, `{"code":20000,"data":{"totalBalance":"73.00"}}`, 7.3, true},
+		{"siliconflow numeric", constant.ChannelTypeSiliconFlow, `{"code":20000,"data":{"totalBalance":73}}`, 7.3, true},
+		{"missing balance", constant.ChannelTypeMoonshot, `{"code":0,"status":true,"data":{}}`, 7.3, false},
+		{"malformed balance", constant.ChannelTypeSiliconFlow, `{"code":20000,"data":{"totalBalance":"NaN"}}`, 7.3, false},
+		{"invalid rate", constant.ChannelTypeMoonshot, `{"code":0,"status":true,"data":{"available_balance":73}}`, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			operation_setting.USDExchangeRate = tc.rate
+			client.Transport = balanceTransport(func(*http.Request) (*http.Response, error) {
+				return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(tc.body))}, nil
+			})
+			channel := model.Channel{Type: tc.provider, Key: "test-only", Balance: 42}
+			require.NoError(t, db.Create(&channel).Error)
+			amount, err := updateStandardChannelBalance(&channel)
+			var stored model.Channel
+			require.NoError(t, db.First(&stored, channel.Id).Error)
+			if !tc.valid {
+				assert.Error(t, err)
+				assert.Equal(t, 42.0, stored.Balance)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, 10.0, amount)
+			assert.Equal(t, 10.0, stored.Balance)
 		})
 	}
 }

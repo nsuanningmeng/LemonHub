@@ -20,6 +20,7 @@ import (
 	"github.com/QuantumNous/new-api/service"
 
 	"github.com/gin-gonic/gin"
+	"github.com/tidwall/gjson"
 	"github.com/tidwall/sjson"
 )
 
@@ -165,6 +166,30 @@ func OaiResponsesHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http
 	return accumulator.finish(), nil
 }
 
+// The server may acknowledge a request long before generating its first token.
+func hasResponsesStreamOutput(data string) bool {
+	event := gjson.Parse(data)
+	switch event.Get("type").Str {
+	case "response.output_text.delta", "response.reasoning_summary_text.delta", "response.reasoning_text.delta",
+		"response.function_call_arguments.delta", "response.custom_tool_call_input.delta", "response.refusal.delta",
+		"response.audio.delta", "response.audio_transcript.delta", "response.output_audio.delta":
+		return event.Get("delta").Str != ""
+	case "response.output_item.added", "response.output_item.done":
+		item := event.Get("item")
+		return strings.HasSuffix(item.Get("type").Str, "_call") || item.Get("content.0.text").Str != ""
+	case "response.output_text.done", "response.reasoning_summary_text.done", "response.reasoning_text.done":
+		return event.Get("text").Str != ""
+	case "response.completed", "response.incomplete":
+		// Some providers only include the output in the terminal snapshot.
+		for _, item := range event.Get("response.output").Array() {
+			if strings.HasSuffix(item.Get("type").Str, "_call") || item.Get("content.0.text").Str != "" || item.Get("summary.0.text").Str != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
 	if resp == nil || resp.Body == nil {
 		logger.LogError(c, "invalid response or response body")
@@ -190,7 +215,7 @@ func OaiResponsesStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp
 		strings.HasPrefix(strings.ToLower(c.Request.UserAgent()), "codex")
 	var compatErr *types.NewAPIError
 
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, hasResponsesStreamOutput, func(data string, sr *helper.StreamResult) {
 
 		failCompatibility := func(err error, frame string) {
 			failureReason = "invalid_tool"

@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
@@ -248,4 +249,40 @@ func TestStripeSubscriptionTiesCheckoutToLockedPlan(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestStripeMissingCustomerDoesNotEraseOrRebindAccount(t *testing.T) {
+	db, user := setupStripeWebhookRetry(t)
+	require.NoError(t, db.Model(&user).Update("stripe_customer", "cus_prior_env").Error)
+	require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}))
+	plan := model.SubscriptionPlan{Title: "plan", PriceAmount: 3, Enabled: true, StripePriceId: "price_plan"}
+	require.NoError(t, db.Create(&plan).Error)
+	model.InvalidateSubscriptionPlanCache(plan.Id)
+	t.Cleanup(func() { model.InvalidateSubscriptionPlanCache(plan.Id) })
+	var calls atomic.Int32
+	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls.Add(1)
+		assert.Equal(t, "cus_prior_env", r.FormValue("customer"))
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":{"code":"resource_missing","type":"invalid_request_error","param":"customer","message":"No such customer: cus_prior_env"}}`))
+	}))
+	t.Cleanup(provider.Close)
+	old := stripeCheckoutBackend
+	stripeCheckoutBackend = newStripeCheckoutBackend(provider.Client(), provider.URL)
+	t.Cleanup(func() { stripeCheckoutBackend = old })
+	rec := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(rec)
+	ctx.Set("id", user.Id)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "/api/subscription/stripe/pay", strings.NewReader(fmt.Sprintf(`{"plan_id":%d}`, plan.Id)))
+	SubscriptionRequestStripePay(ctx)
+	assert.Contains(t, rec.Body.String(), "Stripe 客户")
+	assert.NotContains(t, rec.Body.String(), "cus_prior_env")
+	assert.EqualValues(t, 1, calls.Load())
+	var stored model.User
+	require.NoError(t, db.First(&stored, user.Id).Error)
+	assert.Equal(t, "cus_prior_env", stored.StripeCustomer)
+	var count int64
+	require.NoError(t, db.Model(&model.SubscriptionOrder{}).Count(&count).Error)
+	assert.Zero(t, count)
 }

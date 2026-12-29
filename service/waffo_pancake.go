@@ -4,10 +4,12 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
+	"github.com/shopspring/decimal"
 	pancake "github.com/waffo-com/waffo-pancake-sdk-go"
 )
 
@@ -56,6 +58,8 @@ type WaffoPancakeWebhookEvent struct {
 type WaffoPancakeWebhookData struct {
 	// OrderID = Pancake ORD_* (logs); OrderMerchantExternalID = our trade_no (lookup).
 	OrderID                       string
+	OrderStatus                   *string
+	PaymentStatus                 *string
 	OrderMerchantExternalID       string
 	BuyerEmail                    string
 	Currency                      string
@@ -190,6 +194,8 @@ func VerifyConfiguredWaffoPancakeWebhook(payload string, signatureHeader string)
 		Mode:      string(evt.Mode),
 		Data: WaffoPancakeWebhookData{
 			OrderID:                       evt.Data.OrderID,
+			OrderStatus:                   evt.Data.OrderStatus,
+			PaymentStatus:                 evt.Data.PaymentStatus,
 			OrderMerchantExternalID:       externalID,
 			BuyerEmail:                    evt.Data.BuyerEmail,
 			Currency:                      evt.Data.Currency,
@@ -202,6 +208,44 @@ func VerifyConfiguredWaffoPancakeWebhook(payload string, signatureHeader string)
 }
 
 var ErrWaffoPancakeOrderLookup = errors.New("waffo pancake order lookup failed")
+
+// The signed external order ID selects the local order and thereby its sole
+// beneficiary. Never look up an account by an email supplied in a webhook.
+func validateWaffoPancakeOrder(data WaffoPancakeWebhookData, userID int, money float64) error {
+	if userID <= 0 || data.Currency != "USD" || money <= 0 || math.IsNaN(money) || math.IsInf(money, 0) {
+		return errors.New("invalid waffo pancake order or currency")
+	}
+	if (data.OrderStatus != nil && *data.OrderStatus != string(pancake.OnetimeOrderStatusCompleted)) ||
+		(data.PaymentStatus != nil && *data.PaymentStatus != string(pancake.PaymentStatusSucceeded)) {
+		return errors.New("waffo pancake payment incomplete")
+	}
+	// Both checkout paths send a USD snapshot rounded to cents. Compare
+	// exactly, without rounding the webhook amount or accepting exponents.
+	if len(data.Amount) > 64 || strings.Trim(data.Amount, "0123456789.") != "" {
+		return errors.New("invalid waffo pancake amount")
+	}
+	amount, err := decimal.NewFromString(data.Amount)
+	if err != nil || !amount.IsPositive() || !amount.Equal(decimal.NewFromFloat(money).Round(2)) {
+		return errors.New("waffo pancake amount mismatch")
+	}
+	identity := strings.TrimSpace(data.MerchantProvidedBuyerIdentity)
+	if identity == WaffoPancakeBuyerIdentityFromUserID(userID) {
+		return nil
+	}
+	// Some completed orders echo the buyer's email as the identity. Require
+	// agreement with both the signed buyer email and this order owner's email.
+	if !strings.Contains(identity, "@") || identity != data.BuyerEmail {
+		return errors.New("waffo pancake buyer identity mismatch")
+	}
+	email, err := model.GetUserEmail(userID)
+	if err != nil {
+		return errors.Join(ErrWaffoPancakeOrderLookup, err)
+	}
+	if identity != email {
+		return errors.New("waffo pancake buyer identity mismatch")
+	}
+	return nil
+}
 
 // ResolveWaffoPancakeTradeNo maps a verified webhook event to a local TopUp
 // trade_no via OrderMerchantExternalID, and rejects buyer-identity mismatches.
@@ -217,18 +261,11 @@ func ResolveWaffoPancakeTradeNo(event *WaffoPancakeWebhookEvent) (string, error)
 	if err != nil {
 		return "", errors.Join(ErrWaffoPancakeOrderLookup, err)
 	}
-	if topUp == nil || topUp.PaymentProvider != model.PaymentProviderWaffoPancake {
+	if topUp == nil || topUp.TradeNo != tradeNo || topUp.PaymentProvider != model.PaymentProviderWaffoPancake {
 		return "", fmt.Errorf("waffo pancake order not found for tradeNo=%s", tradeNo)
 	}
-	expectedIdentity := WaffoPancakeBuyerIdentityFromUserID(topUp.UserId)
-	actualIdentity := strings.TrimSpace(event.Data.MerchantProvidedBuyerIdentity)
-	if actualIdentity != expectedIdentity {
-		return "", fmt.Errorf(
-			"waffo pancake buyer identity mismatch for tradeNo=%s: expected=%q actual=%q",
-			tradeNo,
-			expectedIdentity,
-			actualIdentity,
-		)
+	if err := validateWaffoPancakeOrder(event.Data, topUp.UserId, topUp.Money); err != nil {
+		return "", err
 	}
 	return tradeNo, nil
 }
@@ -247,18 +284,11 @@ func ResolveWaffoPancakeSubscriptionTradeNo(event *WaffoPancakeWebhookEvent) (st
 	if err != nil {
 		return "", errors.Join(ErrWaffoPancakeOrderLookup, err)
 	}
-	if order == nil || order.PaymentProvider != model.PaymentProviderWaffoPancake {
+	if order == nil || order.TradeNo != tradeNo || order.PaymentProvider != model.PaymentProviderWaffoPancake {
 		return "", fmt.Errorf("waffo pancake subscription order not found for tradeNo=%s", tradeNo)
 	}
-	expectedIdentity := WaffoPancakeBuyerIdentityFromUserID(order.UserId)
-	actualIdentity := strings.TrimSpace(event.Data.MerchantProvidedBuyerIdentity)
-	if actualIdentity != expectedIdentity {
-		return "", fmt.Errorf(
-			"waffo pancake buyer identity mismatch for subscription tradeNo=%s: expected=%q actual=%q",
-			tradeNo,
-			expectedIdentity,
-			actualIdentity,
-		)
+	if err := validateWaffoPancakeOrder(event.Data, order.UserId, order.Money); err != nil {
+		return "", err
 	}
 	return tradeNo, nil
 }

@@ -100,20 +100,8 @@ type APGC2DGPTUsageResponse struct {
 type SiliconFlowUsageResponse struct {
 	Code    int    `json:"code"`
 	Message string `json:"message"`
-	Status  bool   `json:"status"`
 	Data    struct {
-		ID            string `json:"id"`
-		Name          string `json:"name"`
-		Image         string `json:"image"`
-		Email         string `json:"email"`
-		IsAdmin       bool   `json:"isAdmin"`
-		Balance       string `json:"balance"`
-		Status        string `json:"status"`
-		Introduction  string `json:"introduction"`
-		Role          string `json:"role"`
-		ChargeBalance string `json:"chargeBalance"`
-		TotalBalance  string `json:"totalBalance"`
-		Category      string `json:"category"`
+		TotalBalance json.Number `json:"totalBalance"`
 	} `json:"data"`
 }
 
@@ -268,7 +256,11 @@ func updateChannelSiliconFlowBalance(channel *model.Channel) (float64, error) {
 	if response.Code != 20000 {
 		return 0, fmt.Errorf("code: %d, message: %s", response.Code, response.Message)
 	}
-	balance, err := strconv.ParseFloat(response.Data.TotalBalance, 64)
+	amount, err := response.Data.TotalBalance.Float64()
+	if err != nil {
+		return 0, err
+	}
+	balance, err := cnyProviderBalanceUSD(amount, operation_setting.USDExchangeRate)
 	if err != nil {
 		return 0, err
 	}
@@ -317,13 +309,6 @@ func getDeepSeekBalanceUSD(response DeepSeekUsageResponse, usdExchangeRate float
 		}
 		return 0, errors.New("currency USD or CNY not found")
 	}
-	if math.IsNaN(usdExchangeRate) || math.IsInf(usdExchangeRate, 0) {
-		return 0, errors.New("USD exchange rate must be finite")
-	}
-	if usdExchangeRate <= 0 {
-		return 0, errors.New("USD exchange rate must be greater than zero")
-	}
-
 	balanceCNY, err := strconv.ParseFloat(*cnyBalance, 64)
 	if err != nil {
 		return 0, err
@@ -334,12 +319,25 @@ func getDeepSeekBalanceUSD(response DeepSeekUsageResponse, usdExchangeRate float
 	if balanceCNY < 0 {
 		return 0, errors.New("CNY balance must be non-negative")
 	}
+	return cnyProviderBalanceUSD(balanceCNY, usdExchangeRate)
+}
+
+// Channel balances are stored in USD. A site's top-up price is independent
+// of the exchange rate, and may include discounts or even be zero.
+func cnyProviderBalanceUSD(balanceCNY, usdExchangeRate float64) (float64, error) {
+	if math.IsNaN(balanceCNY) || math.IsInf(balanceCNY, 0) {
+		return 0, errors.New("CNY balance must be finite")
+	}
+	if math.IsNaN(usdExchangeRate) || math.IsInf(usdExchangeRate, 0) {
+		return 0, errors.New("USD exchange rate must be finite")
+	}
+	if usdExchangeRate <= 0 {
+		return 0, errors.New("USD exchange rate must be greater than zero")
+	}
+
 	balanceUSD := decimal.NewFromFloat(balanceCNY).Div(decimal.NewFromFloat(usdExchangeRate)).InexactFloat64()
 	if math.IsNaN(balanceUSD) || math.IsInf(balanceUSD, 0) {
 		return 0, errors.New("converted USD balance must be finite")
-	}
-	if balanceUSD < 0 {
-		return 0, errors.New("converted USD balance must be non-negative")
 	}
 	return balanceUSD, nil
 }
@@ -402,9 +400,9 @@ func updateChannelMoonshotBalance(channel *model.Channel) (float64, error) {
 	}
 
 	type MoonshotBalanceData struct {
-		AvailableBalance float64 `json:"available_balance"`
-		VoucherBalance   float64 `json:"voucher_balance"`
-		CashBalance      float64 `json:"cash_balance"`
+		AvailableBalance *float64 `json:"available_balance"`
+		VoucherBalance   float64  `json:"voucher_balance"`
+		CashBalance      float64  `json:"cash_balance"`
 	}
 
 	type MoonshotBalanceResponse struct {
@@ -422,8 +420,13 @@ func updateChannelMoonshotBalance(channel *model.Channel) (float64, error) {
 	if !response.Status || response.Code != 0 {
 		return 0, fmt.Errorf("failed to update moonshot balance, status: %v, code: %d, scode: %s", response.Status, response.Code, response.Scode)
 	}
-	availableBalanceCny := response.Data.AvailableBalance
-	availableBalanceUsd := decimal.NewFromFloat(availableBalanceCny).Div(decimal.NewFromFloat(operation_setting.Price)).InexactFloat64()
+	if response.Data.AvailableBalance == nil {
+		return 0, errors.New("missing moonshot balance")
+	}
+	availableBalanceUsd, err := cnyProviderBalanceUSD(*response.Data.AvailableBalance, operation_setting.USDExchangeRate)
+	if err != nil {
+		return 0, err
+	}
 	channel.UpdateBalance(availableBalanceUsd)
 	return availableBalanceUsd, nil
 }

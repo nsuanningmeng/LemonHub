@@ -234,6 +234,12 @@ func composeTieredTextQuota(relayInfo *relaycommon.RelayInfo, summary textQuotaS
 	return total
 }
 
+// PreviewTextQuota uses the settlement calculator without opening a billing
+// session, recording usage or touching a balance. Used for channel probes.
+func PreviewTextQuota(ctx *gin.Context, info *relaycommon.RelayInfo, usage *dto.Usage) int {
+	return calculateTextQuotaSummary(ctx, info, effectiveBillingUsage(usage)).Quota
+}
+
 // calculateTextQuotaSummary expects a usage already remapped by
 // effectiveBillingUsage; PostTextConsumeQuota performs that remap once and shares
 // the result with tiered billing, affinity observation and logging.

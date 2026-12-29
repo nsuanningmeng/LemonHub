@@ -15,6 +15,8 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/logger"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
+	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
 
@@ -458,4 +460,37 @@ func StreamScannerHandlerWithFirstResponse(c *gin.Context, resp *http.Response, 
 	} else {
 		logger.LogError(c, fmt.Sprintf("stream ended: %s, received=%d", info.StreamStatus.Summary(), info.ReceivedResponseCount))
 	}
+}
+
+// CloseStreamOnCancel unblocks a synchronous upstream read on client disconnect.
+// Only the closer escapes the request, never the pooled Gin context.
+func CloseStreamOnCancel(ctx context.Context, stream io.Closer) func() {
+	closeStream := sync.OnceFunc(func() { _ = stream.Close() })
+	stop := context.AfterFunc(ctx, closeStream)
+	return func() {
+		stop()
+		closeStream()
+	}
+}
+
+// InterruptedTextStream accounts only for text already flushed to the client.
+// The common settlement path refunds cancellations before the first delivery.
+func InterruptedTextStream(c *gin.Context, info *relaycommon.RelayInfo, delivered string, reported *dto.Usage) (*dto.Usage, *types.NewAPIError) {
+	var usage *dto.Usage
+	if delivered != "" {
+		if service.ValidUsage(reported) {
+			usage = reported
+		} else {
+			usage = service.ResponseText2Usage(c, delivered, info.UpstreamModelName, info.GetEstimatePromptTokens())
+		}
+	}
+	if requestContextDone(c) {
+		if usage == nil {
+			info.MarkCancelledWithoutBillableOutput()
+		} else {
+			info.MarkDownstreamCancelled()
+		}
+		return usage, nil
+	}
+	return nil, info.MarkResponseFailure("stream_error", usage)
 }

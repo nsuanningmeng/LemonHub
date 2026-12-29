@@ -502,9 +502,27 @@ func (s *claudeToolStream) finish(stop string, info *ClaudeResponseInfo, convert
 	return append(frames, delta, stop), nil
 }
 
+func hasClaudeStreamOutput(data string) bool {
+	event := gjson.Parse(data)
+	switch event.Get("type").Str {
+	case "content_block_start":
+		block := event.Get("content_block")
+		switch block.Get("type").Str {
+		case "tool_use", "server_tool_use", "mcp_tool_use":
+			return block.Get("name").Str != "" || block.Get("id").Str != ""
+		default:
+			return block.Get("text").Str != "" || block.Get("thinking").Str != ""
+		}
+	case "content_block_delta":
+		delta := event.Get("delta")
+		return delta.Get("text").Str != "" || delta.Get("thinking").Str != "" || delta.Get("partial_json").Str != ""
+	}
+	return false
+}
+
 func scanClaudeStream(c *gin.Context, resp *http.Response, info *relaycommon.RelayInfo, parsed *ClaudeResponseInfo, emit func(string, *helper.StreamResult)) *types.NewAPIError {
 	if info.ChannelMeta == nil || info.ToolCompatibility == nil {
-		helper.StreamScannerHandler(c, resp, info, emit)
+		helper.StreamScannerHandlerWithFirstResponse(c, resp, info, hasClaudeStreamOutput, emit)
 		return nil
 	}
 	if resp == nil || resp.Body == nil {
@@ -513,7 +531,7 @@ func scanClaudeStream(c *gin.Context, resp *http.Response, info *relaycommon.Rel
 	stream := &claudeToolStream{policy: info.ToolCompatibility}
 	body, _ := resp.Body.(*toolcompat.ResponseBody)
 	var apiErr *types.NewAPIError
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, hasClaudeStreamOutput, func(data string, sr *helper.StreamResult) {
 		if body != nil && body.Overflowed() {
 			apiErr = toolcompat.ResponseError(toolcompat.ErrResponseTooLarge)
 			sr.Stop(apiErr)

@@ -24,6 +24,7 @@ type SubscriptionBillingParams struct {
 	TokenKey                                          string
 	PreConsumedQuota, TokenConsumedQuota, ActualQuota int
 	AllowWalletOverflow                               bool
+	TaskSubscriptionLastReset                         *int64 // Initial task reservation period. Zero is a valid snapshot.
 }
 
 type SubscriptionBillingReceipt struct {
@@ -153,6 +154,11 @@ func changeSubscriptionBilling(p SubscriptionBillingParams, operation string) (*
 		if operation == "reserve" && subDelta <= 0 {
 			receipt = &SubscriptionBillingReceipt{ActualQuota: p.PreConsumedQuota, SubscriptionConsumed: reserved, SubscriptionUsedAfter: sub.AmountUsed, SubscriptionTotal: sub.AmountTotal}
 			return nil
+		}
+		// A retry on a pricier channel must not draw on a later period.
+		// Replays above and zero-delta settlements move no money.
+		if subDelta != 0 && p.TaskSubscriptionLastReset != nil && sub.LastResetTime != *p.TaskSubscriptionLastReset {
+			return ErrTaskSubscriptionPeriodChanged
 		}
 		if subDelta < 0 && sub.LastResetTime > record.CreatedAt {
 			return errors.New("subscription period changed; refund requires reconciliation")

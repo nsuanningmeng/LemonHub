@@ -45,7 +45,12 @@ import {
   paySubscriptionWaffoPancake,
   paySubscriptionBalance,
 } from '../../api'
-import { formatDuration, formatResetPeriod, formatTimestamp } from '../../lib'
+import {
+  formatDuration,
+  formatPlanPrice,
+  formatResetPeriod,
+  formatTimestamp,
+} from '../../lib'
 import type { PlanRecord, UserSubscriptionRecord } from '../../types'
 
 interface PaymentMethod {
@@ -108,7 +113,7 @@ export function SubscriptionPurchaseDialog(props: Props) {
     selectedEpayMethod ||
     t('Select payment method')
   const totalAmount = Number(plan.total_amount || 0)
-  const price = Number(plan.price_amount || 0).toFixed(2)
+  const price = formatPlanPrice(plan)
   const quotaPerUnit =
     currency?.quotaPerUnit && currency.quotaPerUnit > 0
       ? currency.quotaPerUnit
@@ -326,9 +331,16 @@ export function SubscriptionPurchaseDialog(props: Props) {
           )}
           <Separator />
           <div className='flex items-center justify-between'>
-            <span className='text-sm font-medium'>{t('Amount Due')}</span>
-            <span className='text-primary text-lg font-bold'>${price}</span>
+            <span className='text-sm font-medium'>{t('Plan Price')}</span>
+            <span className='text-primary text-lg font-bold'>{price}</span>
           </div>
+          {hasAnyPayment && (
+            <p className='text-muted-foreground text-xs'>
+              {t(
+                'Amount the user pays to purchase this plan; the actual currency depends on the payment gateway.'
+              )}
+            </p>
+          )}
         </div>
 
         <Alert>

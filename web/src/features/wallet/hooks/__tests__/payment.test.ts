@@ -169,3 +169,61 @@ describe('payment submission', () => {
     expect(submit).toHaveBeenCalledOnce()
   })
 })
+
+test('custom edits invalidate the quote immediately and request only the last value', async () => {
+  vi.useFakeTimers()
+  try {
+    const post = vi.spyOn(api, 'post').mockResolvedValue({
+      data: { message: 'success', data: '30.00' },
+    })
+    const { result, unmount } = renderHook(() => usePayment())
+    await act(async () => {
+      await result.current.calculatePaymentAmount(30, 'alipay')
+    })
+    expect(result.current.amount).toBe(30)
+    post.mockClear()
+    act(() => {
+      result.current.schedulePaymentAmount(3, 'alipay')
+      result.current.schedulePaymentAmount(30, 'alipay')
+      result.current.schedulePaymentAmount(300, 'alipay')
+    })
+    expect(result.current.amount).toBe(0)
+    expect(result.current.calculating).toBe(true)
+    expect(post).not.toHaveBeenCalled()
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(300)
+    })
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/user/amount',
+      { amount: 300 },
+      expect.any(Object)
+    )
+    post.mockClear()
+    act(() => {
+      result.current.schedulePaymentAmount(301, 'alipay')
+      result.current.schedulePaymentAmount(0, 'alipay')
+    })
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    expect(result.current.amount).toBe(0)
+    expect(result.current.calculating).toBe(false)
+    expect(post).not.toHaveBeenCalled()
+    await act(async () => {
+      result.current.schedulePaymentAmount(302, 'alipay')
+      await result.current.calculatePaymentAmount(302, 'stripe')
+      await vi.advanceTimersByTimeAsync(500)
+    })
+    expect(post).toHaveBeenCalledExactlyOnceWith(
+      '/api/user/stripe/amount',
+      { amount: 302 },
+      expect.any(Object)
+    )
+    act(() => result.current.schedulePaymentAmount(303, 'alipay'))
+    unmount()
+    await vi.advanceTimersByTimeAsync(500)
+    expect(post).toHaveBeenCalledTimes(1)
+  } finally {
+    vi.useRealTimers()
+  }
+})

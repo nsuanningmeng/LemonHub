@@ -35,7 +35,21 @@ func IsOpenAIResponseOnlyModel(modelName string) bool {
 	return false
 }
 
+// IsOpenAIImageOnlyModel uses exact public identifiers. Broad substring matches
+// would also disable third-party chat models that generate images.
+func IsOpenAIImageOnlyModel(modelName string) bool {
+	switch strings.ToLower(strings.TrimSpace(modelName)) {
+	case "gpt-image-1", "gpt-image-1-mini", "gpt-image-1.5", "gpt-image-2", "chatgpt-image-latest", "dall-e-2", "dall-e-3":
+		return true
+	default:
+		return false
+	}
+}
+
 func IsImageGenerationModel(modelName string) bool {
+	if IsOpenAIImageOnlyModel(modelName) {
+		return true
+	}
 	modelName = strings.ToLower(modelName)
 	for _, m := range ImageGenerationModels {
 		if strings.Contains(modelName, m) {

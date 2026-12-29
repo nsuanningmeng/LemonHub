@@ -73,3 +73,22 @@ func TestRelayOversizedRequestRemainsEntityTooLarge(t *testing.T) {
 	require.NoError(t, common.Unmarshal(recorder.Body.Bytes(), &response))
 	assert.Equal(t, string(types.ErrorCodeReadRequestBodyFailed), response.Error.Code)
 }
+
+func TestRelayRejectsImageOnlyChatBeforeBilling(t *testing.T) {
+	for _, model := range []string{"gpt-image-2", "GPT-IMAGE-1", "gpt-image-1-mini", "gpt-image-1.5", "chatgpt-image-latest", "dall-e-3"} {
+		t.Run(model, func(t *testing.T) {
+			recorder := httptest.NewRecorder()
+			c, _ := gin.CreateTestContext(recorder)
+			body := `{"model":"` + model + `","stream":true,"messages":[{"role":"user","content":"draw"}]}`
+			c.Request = httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			c.Request.Header.Set("Content-Type", "application/json")
+			t.Cleanup(func() { common.CleanupBodyStorage(c) })
+
+			// No billing or upstream fixture. This request must fail at validation.
+			Relay(c, types.RelayFormatOpenAI)
+			require.Equal(t, http.StatusBadRequest, recorder.Code)
+			require.Contains(t, recorder.Body.String(), "/v1/images/generations")
+			require.Contains(t, recorder.Body.String(), string(types.ErrorCodeInvalidRequest))
+		})
+	}
+}

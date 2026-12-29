@@ -2,6 +2,7 @@ package model
 
 import (
 	"errors"
+	"math"
 
 	"github.com/QuantumNous/new-api/common"
 
@@ -26,6 +27,23 @@ var ErrSiteTopUpUnresolved = errors.New("无法确定子站充值成本，结算
 // outcome as an idempotent no-op.
 var errTopUpRaceLost = errors.New("topup already settled concurrently")
 
+// SiteTopupCostMilli is the agent's procurement cost in 厘 for a recharge of `money` CNY at
+// the sub-site discount rate: money × 1000(厘/元) × discountRate / 10000.
+func SiteTopupCostMilli(money float64, discountRate int) int64 {
+	if money <= 0 || math.IsNaN(money) || math.IsInf(money, 0) || discountRate <= 0 {
+		return 0
+	}
+	cost := decimal.NewFromFloat(money).
+		Mul(decimal.NewFromInt(1000)).
+		Mul(decimal.NewFromInt(int64(discountRate))).
+		Div(decimal.NewFromInt(int64(DiscountRateBase)))
+	value, err := common.WalletQuotaFromDecimalStrict(cost)
+	if err != nil {
+		return 0
+	}
+	return int64(value)
+}
+
 // CompleteEpayTopUp settles a verified, paid epay top-up order exactly once. For a sub-site
 // order it credits the user AND debits the agent's procurement wallet (flow type=4) in ONE
 // transaction; insufficient wallet parks the order as manual_review (credits nothing).
@@ -37,17 +55,34 @@ var errTopUpRaceLost = errors.New("topup already settled concurrently")
 // SELECT ... FOR UPDATE (which GORM v2 does not emit via gorm:query_option, and which SQLite
 // rejects). A sub-site cost must be positive and fit the exact-integer wallet domain.
 func CompleteEpayTopUp(tradeNo string, costMilli int64, operatorUserId int) (finalStatus string, quotaAdded int, err error) {
+	return settleEpayTopUp(tradeNo, costMilli, operatorUserId, common.TopUpStatusPending)
+}
+
+// RetryManualReviewTopUp only claims a parked order in the settlement transaction.
+// Failed attempts must leave the paid order visible for another manual retry.
+func RetryManualReviewTopUp(tradeNo string, costMilli int64, operatorUserId int) (finalStatus string, quotaAdded int, err error) {
+	if costMilli <= 0 || costMilli > common.MaxWalletQuota {
+		return "", 0, ErrSiteTopUpUnresolved
+	}
+	return settleEpayTopUp(tradeNo, costMilli, operatorUserId, TopUpStatusManualReview)
+}
+
+func settleEpayTopUp(tradeNo string, costMilli int64, operatorUserId int, expectedStatus string) (finalStatus string, quotaAdded int, err error) {
 	var settledUserId int
 	var cacheGeneration string
 	err = DB.Transaction(func(tx *gorm.DB) error {
 		var topUp TopUp
-		if e := tx.Where("trade_no = ?", tradeNo).First(&topUp).Error; e != nil {
+		// Acquire locks in the same order as manual settlement: order, then site.
+		if e := lockForUpdate(tx).Where("trade_no = ?", tradeNo).First(&topUp).Error; e != nil {
 			if errors.Is(e, gorm.ErrRecordNotFound) {
 				return ErrTopUpNotFound
 			}
 			return e
 		}
-		if topUp.Status != common.TopUpStatusPending {
+		if topUp.Status != expectedStatus {
+			if expectedStatus == TopUpStatusManualReview {
+				return errors.New("订单不处于待人工处理状态")
+			}
 			finalStatus = topUp.Status // already settled / parked: idempotent no-op
 			return nil
 		}
@@ -75,10 +110,14 @@ func CompleteEpayTopUp(tradeNo string, costMilli int64, operatorUserId int) (fin
 			}
 		}
 
-		// Atomic claim: flip pending -> target only if STILL pending. Losing this race means
-		// another settlement already handled the order; roll back (incl. any wallet debit).
+		if target == expectedStatus {
+			// Still underfunded. Preserve the original manual-review timestamp.
+			finalStatus = target
+			return nil
+		}
+		// Losing the conditional claim rolls back any wallet debit.
 		claim := tx.Model(&TopUp{}).
-			Where("trade_no = ? AND status = ?", tradeNo, common.TopUpStatusPending).
+			Where("trade_no = ? AND status = ?", tradeNo, expectedStatus).
 			Updates(map[string]interface{}{"status": target, "complete_time": common.GetTimestamp()})
 		if claim.Error != nil {
 			return claim.Error
@@ -112,23 +151,4 @@ func CompleteEpayTopUp(tradeNo string, costMilli int64, operatorUserId int) (fin
 		syncCreditUserQuotaCache(settledUserId, quotaAdded, "sub-site epay topup", cacheGeneration)
 	}
 	return finalStatus, quotaAdded, err
-}
-
-// RetryManualReviewTopUp lets a platform admin re-settle a parked (manual_review) order
-// after the agent has topped up their wallet: it atomically returns the order to pending
-// and re-runs CompleteEpayTopUp. If the wallet is still insufficient it parks again.
-func RetryManualReviewTopUp(tradeNo string, costMilli int64, operatorUserId int) (finalStatus string, quotaAdded int, err error) {
-	if costMilli <= 0 || costMilli > common.MaxWalletQuota {
-		return "", 0, ErrSiteTopUpUnresolved
-	}
-	res := DB.Model(&TopUp{}).
-		Where("trade_no = ? AND status = ?", tradeNo, TopUpStatusManualReview).
-		Update("status", common.TopUpStatusPending)
-	if res.Error != nil {
-		return "", 0, res.Error
-	}
-	if res.RowsAffected == 0 {
-		return "", 0, errors.New("订单不处于待人工处理状态")
-	}
-	return CompleteEpayTopUp(tradeNo, costMilli, operatorUserId)
 }

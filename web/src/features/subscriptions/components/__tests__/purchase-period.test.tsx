@@ -150,3 +150,28 @@ test('the wallet plan list carries the actual active subscription into the purch
     )
   ).toBeInTheDocument()
 })
+
+test.each([
+  ['USD', '12.50'],
+  ['CNY', '12.50 CNY'],
+])(
+  'checkout preserves the quoted price for %s without assuming a gateway currency',
+  (currency, expected) => {
+    render(
+      <SubscriptionPurchaseDialog
+        open
+        onOpenChange={() => undefined}
+        plan={{ plan: { ...plan.plan, currency, price_amount: 12.5 } }}
+        enableStripe
+      />
+    )
+    const price = screen.getByText('Plan Price').parentElement
+    expect(price).toHaveTextContent(expected)
+    expect(price).not.toHaveTextContent('$')
+    expect(
+      screen.getByText(
+        'Amount the user pays to purchase this plan; the actual currency depends on the payment gateway.'
+      )
+    ).toBeInTheDocument()
+  }
+)

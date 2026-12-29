@@ -98,6 +98,8 @@ func (a *TaskAdaptor) ValidateRequestAndSetAction(c *gin.Context, info *relaycom
 	return relaycommon.ValidateMultipartDirect(c, info)
 }
 
+const defaultVideoSeconds = 4
+
 // EstimateBilling 根据用户请求的 seconds 和 size 计算 OtherRatios。
 func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInfo) map[string]float64 {
 	// remix 路径的 OtherRatios 已在 ResolveOriginTask 中设置
@@ -115,7 +117,7 @@ func (a *TaskAdaptor) EstimateBilling(c *gin.Context, info *relaycommon.RelayInf
 		seconds = req.Duration
 	}
 	if seconds <= 0 {
-		seconds = 4
+		seconds = defaultVideoSeconds
 	}
 
 	size := req.Size
@@ -151,6 +153,15 @@ func (a *TaskAdaptor) BuildRequestHeader(c *gin.Context, req *http.Request, info
 	return nil
 }
 
+// Only send the quoted default to models known to support the Sora seconds
+// parameter. Remix, per-call overrides and third-party defaults stay untouched.
+func shouldSendDefaultSeconds(info *relaycommon.RelayInfo) bool {
+	return info.TaskRelayInfo != nil && info.Action != constant.TaskActionRemix &&
+		common.StringsContains(ModelList, info.UpstreamModelName) &&
+		!common.StringsContains(constant.TaskPricePatches, info.OriginModelName) &&
+		info.PriceData.OtherRatios()["seconds"] == defaultVideoSeconds
+}
+
 func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayInfo) (io.Reader, error) {
 	a.multipartContentType = ""
 	storage, err := common.GetBodyStorage(c)
@@ -166,6 +177,11 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		var bodyMap map[string]interface{}
 		if err := common.Unmarshal(cachedBody, &bodyMap); err == nil {
 			bodyMap["model"] = info.UpstreamModelName
+			if _, hasSeconds := bodyMap["seconds"]; !hasSeconds && shouldSendDefaultSeconds(info) {
+				if _, hasDuration := bodyMap["duration"]; !hasDuration {
+					bodyMap["seconds"] = strconv.Itoa(defaultVideoSeconds)
+				}
+			}
 			if newBody, err := common.Marshal(bodyMap); err == nil {
 				return bytes.NewReader(newBody), nil
 			}
@@ -183,6 +199,11 @@ func (a *TaskAdaptor) BuildRequestBody(c *gin.Context, info *relaycommon.RelayIn
 		writer := multipart.NewWriter(&buf)
 		if err = writer.WriteField("model", info.UpstreamModelName); err != nil {
 			return nil, err
+		}
+		if len(formData.Value["seconds"]) == 0 && len(formData.Value["duration"]) == 0 && shouldSendDefaultSeconds(info) {
+			if err := writer.WriteField("seconds", strconv.Itoa(defaultVideoSeconds)); err != nil {
+				return nil, err
+			}
 		}
 		for key, values := range formData.Value {
 			if key == "model" {

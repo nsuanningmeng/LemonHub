@@ -370,7 +370,7 @@ func OaiResponsesToChatStreamHandler(c *gin.Context, info *relaycommon.RelayInfo
 		}
 	}
 
-	helper.StreamScannerHandler(c, resp, info, func(data string, sr *helper.StreamResult) {
+	helper.StreamScannerHandlerWithFirstResponse(c, resp, info, hasResponsesStreamOutput, func(data string, sr *helper.StreamResult) {
 		var streamResp dto.ResponsesStreamResponse
 		if err := tools.decodeEvent(data, &streamResp); err != nil {
 			streamErr = types.NewOpenAIError(fmt.Errorf("invalid upstream Responses stream event"), types.ErrorCodeBadResponse, http.StatusBadGateway)

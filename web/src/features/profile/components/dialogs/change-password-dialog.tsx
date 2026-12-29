@@ -66,12 +66,7 @@ export function ChangePasswordDialog({
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
 
-    // Validation
-    if (!formData.originalPassword) {
-      toast.error(t('Please enter your current password'))
-      return
-    }
-
+    // The server requires the original password for accounts that have one.
     if (!formData.newPassword) {
       toast.error(t('Please enter a new password'))
       return
@@ -157,9 +152,15 @@ export function ChangePasswordDialog({
             value={formData.originalPassword}
             onChange={(e) => handleChange('originalPassword', e.target.value)}
             disabled={loading}
-            required
+            aria-describedby='current-password-hint'
             autoComplete='current-password'
           />
+          <p
+            id='current-password-hint'
+            className='text-muted-foreground text-sm'
+          >
+            {t('Leave this field blank only if you have never set a password.')}
+          </p>
         </div>
 
         <div className='space-y-2'>

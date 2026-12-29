@@ -43,7 +43,7 @@ func applyUsagePostProcessing(info *relaycommon.RelayInfo, usage *dto.Usage, res
 		}
 	case constant.ChannelTypeOpenAI:
 		if usage.PromptTokensDetails.CachedTokens == 0 {
-			if cachedTokens, ok := extractLlamaCachedTokensFromBody(responseBody); ok {
+			if cachedTokens, ok := extractCompatibleCacheRead(responseBody, usage.PromptTokens, usage.PromptTokensDetails.CacheCreationTokensTotal()); ok {
 				usage.PromptTokensDetails.CachedTokens = cachedTokens
 			}
 		}
@@ -110,24 +110,33 @@ func extractMoonshotCachedTokensFromBody(body []byte) (int, bool) {
 	return 0, false
 }
 
-// extractLlamaCachedTokensFromBody 从llama.cpp的非标准位置提取cache_n
-func extractLlamaCachedTokensFromBody(body []byte) (int, bool) {
-	if len(body) == 0 {
-		return 0, false
-	}
-
+// Compatible Chat endpoints may put the read count directly in usage.
+// A reported zero in the standard field is authoritative. Do not allow a
+// fallback alias to discount more tokens than the prompt contains.
+func extractCompatibleCacheRead(body []byte, prompt, writes int) (int, bool) {
 	var payload struct {
+		Usage struct {
+			PromptTokensDetails struct {
+				Cached *int `json:"cached_tokens"`
+			} `json:"prompt_tokens_details"`
+			Cached *int `json:"cached_tokens"`
+			Hit    *int `json:"prompt_cache_hit_tokens"`
+		} `json:"usage"`
 		Timings struct {
-			CachedTokens *int `json:"cache_n"`
+			CacheN *int `json:"cache_n"`
 		} `json:"timings"`
 	}
-
-	if err := common.Unmarshal(body, &payload); err != nil {
+	if len(body) == 0 || common.Unmarshal(body, &payload) != nil {
 		return 0, false
 	}
-
-	if payload.Timings.CachedTokens == nil {
-		return 0, false
+	for _, value := range []*int{payload.Usage.PromptTokensDetails.Cached, payload.Usage.Cached, payload.Usage.Hit} {
+		if value != nil {
+			return *value, *value > 0 && writes <= prompt && *value <= prompt-writes
+		}
 	}
-	return *payload.Timings.CachedTokens, true
+	// llama.cpp reports cache_n separately from prompt processing time.
+	if payload.Timings.CacheN != nil && *payload.Timings.CacheN > 0 {
+		return *payload.Timings.CacheN, true
+	}
+	return 0, false
 }

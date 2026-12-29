@@ -378,3 +378,53 @@ func TestConcurrentSubscriptionSettlementsShareRemainingQuotaOnce(t *testing.T) 
 	assert.EqualValues(t, 100, walletDelta)
 	assertSubscriptionSettlementBalances(t, fixture, 100, 900, 800, 200)
 }
+
+func TestSubscriptionPreConsumeCollisionPreservesReceiptBinding(t *testing.T) {
+	for _, scenario := range []string{"identical", "wrong owner", "wrong amount", "different subscription", "settled", "refunded"} {
+		t.Run(scenario, func(t *testing.T) {
+			f := newSubscriptionSettlementFixture(t, 1000, 100)
+			requestID := f.params.RequestId
+			updates := map[string]any{}
+			switch scenario {
+			case "wrong owner":
+				updates["user_id"] = f.user.Id + 1
+			case "wrong amount":
+				updates["pre_consumed"] = 99
+			case "different subscription":
+				updates["user_subscription_id"] = f.sub.Id + 1
+			case "settled", "refunded":
+				updates["status"] = scenario
+			}
+			if len(updates) > 0 {
+				require.NoError(t, DB.Model(&SubscriptionPreConsumeRecord{}).Where("request_id = ?", requestID).Updates(updates).Error)
+			}
+			// Simulate the winning insert becoming visible only after the
+			// loser's first lookup, without requiring a second SQLite writer.
+			const hook = "test:preconsume_race"
+			hidden := false
+			require.NoError(t, DB.Callback().Query().After("gorm:query").Register(hook, func(tx *gorm.DB) {
+				if record, ok := tx.Statement.Dest.(*SubscriptionPreConsumeRecord); ok && !hidden && record.RequestId == requestID {
+					*record = SubscriptionPreConsumeRecord{}
+					tx.RowsAffected = 0
+					hidden = true
+				}
+			}))
+			result, err := PreConsumeUserSubscription(requestID, f.user.Id, "test-model", 0, 100)
+			require.NoError(t, DB.Callback().Query().Remove(hook))
+			require.True(t, hidden)
+			if scenario == "identical" {
+				require.NoError(t, err)
+				require.NotNil(t, result)
+				assert.Equal(t, f.sub.Id, result.UserSubscriptionId)
+				assert.EqualValues(t, 100, result.PreConsumed)
+			} else {
+				require.Error(t, err)
+				assert.Nil(t, result)
+			}
+			assertSubscriptionSettlementBalances(t, f, 100, 1000, 900, 100)
+			var count int64
+			require.NoError(t, DB.Model(&SubscriptionPreConsumeRecord{}).Where("request_id = ?", requestID).Count(&count).Error)
+			assert.EqualValues(t, 1, count)
+		})
+	}
+}

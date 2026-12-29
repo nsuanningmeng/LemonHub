@@ -114,6 +114,7 @@ function AccountWallet(props: WalletProps) {
     calculating,
     processing,
     calculatePaymentAmount,
+    schedulePaymentAmount,
     processPayment,
   } = usePayment()
   const {
@@ -192,7 +193,7 @@ function AccountWallet(props: WalletProps) {
   const handleTopupAmountChange = (amount: number) => {
     setTopupAmount(amount)
     setSelectedPreset(null)
-    calculatePaymentAmount(amount, getCurrentPaymentType())
+    schedulePaymentAmount(amount, getCurrentPaymentType())
   }
 
   // Handle payment method selection

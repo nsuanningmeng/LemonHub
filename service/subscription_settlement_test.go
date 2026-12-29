@@ -220,6 +220,65 @@ func TestSubscriptionSessionTaskSettlementKeepsSingleFundingSource(t *testing.T)
 	assert.Zero(t, stages, "a task that cannot stay on its original funding source must not commit partial accounting")
 }
 
+func TestSubscriptionTaskRetryAfterReset(t *testing.T) {
+	f := newSubscriptionSessionFixture(t, "subscription_first", 200, true)
+	var before model.SubscriptionPreConsumeRecord
+	require.NoError(t, model.DB.Where("request_id = ?", f.info.RequestId).First(&before).Error)
+	// A reset in the same second as the receipt cannot be distinguished by
+	// CreatedAt alone. The new period already contains unrelated usage.
+	require.NoError(t, model.DB.Model(&f.sub).Updates(map[string]any{
+		"last_reset_time": before.CreatedAt, "amount_used": 80,
+	}).Error)
+
+	apiErr := PreConsumeBilling(f.ctx, 120, f.info)
+	assert.ErrorIs(t, apiErr, model.ErrTaskSubscriptionPeriodChanged)
+	assert.Equal(t, 60, f.session.GetPreConsumedQuota())
+	assert.Equal(t, 60, f.info.FinalPreConsumedQuota)
+	assertSubscriptionSessionBalances(t, f, 80, 1000, 940, 60)
+	require.NotNil(t, apiErr)
+	assert.True(t, types.IsSkipRetryError(apiErr))
+	require.ErrorIs(t, f.session.Settle(120), model.ErrTaskSubscriptionPeriodChanged)
+	require.ErrorIs(t, f.session.Settle(30), model.ErrTaskSubscriptionPeriodChanged)
+	require.ErrorIs(t, model.RefundSubscriptionBilling(f.session.subscriptionBillingParams(0)), model.ErrTaskSubscriptionPeriodChanged)
+	var after model.SubscriptionPreConsumeRecord
+	require.NoError(t, model.DB.First(&after, before.Id).Error)
+	assert.Equal(t, before, after)
+	assertSubscriptionSessionBalances(t, f, 80, 1000, 940, 60)
+
+	// A submission matching the old reservation can close its receipt.
+	require.NoError(t, f.session.Settle(60))
+	assertSubscriptionSessionBalances(t, f, 80, 1000, 940, 60)
+}
+
+func TestSubscriptionTaskReceiptReplayAfterReset(t *testing.T) {
+	for _, operation := range []string{"reserve", "settle", "refund"} {
+		t.Run(operation, func(t *testing.T) {
+			f := newSubscriptionSessionFixture(t, "subscription_only", 200, true)
+			params := f.session.subscriptionBillingParams(120)
+			var replay func() error
+			used := 120
+			switch operation {
+			case "reserve":
+				require.Nil(t, PreConsumeBilling(f.ctx, 120, f.info))
+				replay = func() error { _, err := model.ReserveSubscriptionBilling(params); return err }
+			case "settle":
+				require.NoError(t, f.session.Settle(120))
+				replay = func() error { _, err := model.SettleSubscriptionBilling(params); return err }
+			case "refund":
+				used = 0
+				params.ActualQuota = 0
+				require.NoError(t, model.RefundSubscriptionBilling(params))
+				replay = func() error { return model.RefundSubscriptionBilling(params) }
+			}
+			require.NoError(t, model.DB.Model(&f.sub).Updates(map[string]any{
+				"last_reset_time": model.GetDBTimestamp() + 1, "amount_used": 80,
+			}).Error)
+			require.NoError(t, replay())
+			assertSubscriptionSessionBalances(t, f, 80, 1000, 1000-used, used)
+		})
+	}
+}
+
 func TestSubscriptionSessionReserveInsufficientQuotaPreservesHTTPContract(t *testing.T) {
 	for _, tc := range []struct {
 		name           string

@@ -8,6 +8,8 @@ import (
 
 	"github.com/expr-lang/expr"
 	"github.com/expr-lang/expr/ast"
+	"github.com/expr-lang/expr/file"
+	"github.com/expr-lang/expr/parser/lexer"
 	"github.com/expr-lang/expr/vm"
 )
 
@@ -179,6 +181,42 @@ func compileFromCacheByHash(exprStr, hash string) (*vm.Program, error) {
 	return entry.prog, nil
 }
 
+// The expression compiler's AST node limit does not bound recursion before
+// the first node is created. Count syntax with its lexer so quoted tier names,
+// request parameters and comments never affect the nesting budget.
+func checkExpressionSize(body string) error {
+	const maxBytes, maxDepth, maxTokens = 64 << 10, 256, 16384
+	if len(body) > maxBytes {
+		return fmt.Errorf("billing expression exceeds %d bytes", maxBytes)
+	}
+	if len(body) <= maxDepth {
+		return nil
+	}
+	scanner := lexer.New()
+	scanner.Reset(file.NewSource(body))
+	depth := 0
+	for count := 0; ; count++ {
+		token, err := scanner.Next()
+		if err != nil {
+			return fmt.Errorf("expr compile error: %w", err)
+		}
+		if token.Kind == lexer.EOF {
+			return nil
+		}
+		if count >= maxTokens {
+			return fmt.Errorf("billing expression exceeds %d tokens", maxTokens)
+		}
+		if token.Is(lexer.Bracket, "(", "[", "{") {
+			depth++
+			if depth > maxDepth {
+				return fmt.Errorf("billing expression nesting exceeds %d levels", maxDepth)
+			}
+		} else if token.Is(lexer.Bracket, ")", "]", "}") {
+			depth--
+		}
+	}
+}
+
 func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	cacheMu.RLock()
 	if entry, ok := cache[hash]; ok {
@@ -188,6 +226,9 @@ func compileEntryFromCacheByHash(exprStr, hash string) (*cachedEntry, error) {
 	cacheMu.RUnlock()
 
 	version, body := ParseExprVersion(exprStr)
+	if err := checkExpressionSize(body); err != nil {
+		return nil, err
+	}
 	patcher := &requestRulePatcher{}
 	prog, err := expr.Compile(body, expr.Env(getCompileEnv(version)), expr.Patch(patcher), expr.AsFloat64())
 	if patcher.restrictedIdentifier != "" {

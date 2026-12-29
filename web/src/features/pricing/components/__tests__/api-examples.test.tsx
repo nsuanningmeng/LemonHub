@@ -31,7 +31,12 @@ afterEach(() => {
   client.clear()
 })
 
-function renderSample(endpoint: string, path: string, model = 'demo') {
+function renderSample(
+  endpoint: string,
+  path: string,
+  model = 'demo',
+  customPath?: string
+) {
   client.setQueryData(['status'], { server_address: 'https://gateway.example' })
   render(
     <QueryClientProvider client={client}>
@@ -45,6 +50,9 @@ function renderSample(endpoint: string, path: string, model = 'demo') {
             completion_ratio: 1,
             enable_groups: ['default'],
             supported_endpoint_types: [endpoint],
+            endpoint_overrides: customPath
+              ? { [endpoint]: { path: customPath, method: 'POST' } }
+              : undefined,
           }}
           endpointMap={{ [endpoint]: { path } }}
         />
@@ -89,5 +97,17 @@ test('copied examples preserve quoted model names in each language', async () =>
     expect(await navigator.clipboard.readText()).toContain(
       name === 'cURL' ? "O'\\''Brien" : JSON.stringify(model)
     )
+  }
+})
+
+test('samples prefer the selected model endpoint over the shared default', async () => {
+  const user = userEvent.setup()
+  renderSample('openai', '/v1/chat/completions', 'special', '/custom/{model}')
+  for (const name of ['cURL', 'Python', 'TypeScript', 'JavaScript']) {
+    await user.click(screen.getByRole('tab', { name }))
+    await user.click(screen.getByRole('button', { name: /Copy code|Copied!/ }))
+    const sample = await navigator.clipboard.readText()
+    expect(sample).toContain('https://gateway.example/custom/special')
+    expect(sample).not.toContain('/v1/chat/completions')
   }
 })

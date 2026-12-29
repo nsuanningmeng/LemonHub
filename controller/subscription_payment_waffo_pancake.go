@@ -107,8 +107,7 @@ func SubscriptionRequestWaffoPancakePay(c *gin.Context) {
 	})
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo Pancake 订阅结账会话创建失败 user_id=%d plan_id=%d trade_no=%s reason=sdk_error", userId, plan.Id, tradeNo))
-		order.Status = common.TopUpStatusFailed
-		_ = order.Update()
+		_ = model.ExpireSubscriptionOrder(tradeNo, model.PaymentProviderWaffoPancake)
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
 		return
 	}

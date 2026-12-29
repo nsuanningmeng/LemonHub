@@ -333,15 +333,20 @@ func (s *BillingSession) GetPreConsumedQuota() int {
 func (s *BillingSession) taskSubmissionBillingSnapshot(targetQuota int, failure string) model.TaskSubmissionBilling {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	var lastReset *int64
+	if sub, ok := s.funding.(*SubscriptionFunding); ok {
+		lastReset = common.GetPointer(sub.lastResetTime)
+	}
 	return model.TaskSubmissionBilling{
-		PreConsumedQuota: s.preConsumedQuota,
-		TargetQuota:      targetQuota,
-		FundingQuota:     s.fundingConsumed,
-		TokenQuota:       s.tokenConsumed,
-		FundingUncertain: s.fundingUncertain,
-		TokenUncertain:   s.tokenUncertain,
-		Failure:          failure,
-		UpdatedAt:        common.GetTimestamp(),
+		SubscriptionLastReset: lastReset,
+		PreConsumedQuota:      s.preConsumedQuota,
+		TargetQuota:           targetQuota,
+		FundingQuota:          s.fundingConsumed,
+		TokenQuota:            s.tokenConsumed,
+		FundingUncertain:      s.fundingUncertain,
+		TokenUncertain:        s.tokenUncertain,
+		Failure:               failure,
+		UpdatedAt:             common.GetTimestamp(),
 	}
 }
 
@@ -437,7 +442,7 @@ func (s *BillingSession) preConsume(c *gin.Context, quota int) *types.NewAPIErro
 	effectiveQuota := quota
 
 	// ---- 信任额度旁路 ----
-	if s.shouldTrust(c) {
+	if s.shouldTrust(c, quota) {
 		s.trusted = true
 		effectiveQuota = 0
 		logger.LogInfo(c, fmt.Sprintf("用户 %d 额度充足, 信任且不需要预扣费 (funding=%s)", s.relayInfo.UserId, s.funding.Source()))
@@ -494,6 +499,9 @@ func (s *BillingSession) subscriptionBillingParams(actualQuota int) model.Subscr
 	p := model.SubscriptionBillingParams{RequestId: sub.requestId, UserId: sub.userId, SubscriptionId: sub.subscriptionId,
 		PreConsumedQuota: s.preConsumedQuota, ActualQuota: actualQuota,
 		AllowWalletOverflow: !s.relayInfo.ForcePreConsume && common.NormalizeBillingPreference(s.relayInfo.UserSetting.BillingPreference) != "subscription_only"}
+	if s.relayInfo.ForcePreConsume {
+		p.TaskSubscriptionLastReset = common.GetPointer(sub.lastResetTime)
+	}
 	if !s.relayInfo.IsPlayground {
 		p.TokenId, p.TokenKey, p.TokenConsumedQuota = s.relayInfo.TokenId, s.relayInfo.TokenKey, s.tokenConsumed
 	}
@@ -586,14 +594,16 @@ func (s *BillingSession) reserveToken(delta int) error {
 }
 
 // shouldTrust 统一信任额度检查，适用于钱包和订阅。
-func (s *BillingSession) shouldTrust(c *gin.Context) bool {
+func (s *BillingSession) shouldTrust(c *gin.Context, quota int) bool {
 	// 异步任务（ForcePreConsume=true）必须预扣全额，不允许信任旁路
 	if s.relayInfo.ForcePreConsume {
 		return false
 	}
 
 	trustQuota := common.GetTrustQuota()
-	if trustQuota <= 0 {
+	// A request large enough to consume the trust threshold must reserve
+	// both balances even if their snapshots currently exceed that threshold.
+	if trustQuota <= 0 || quota >= trustQuota {
 		return false
 	}
 

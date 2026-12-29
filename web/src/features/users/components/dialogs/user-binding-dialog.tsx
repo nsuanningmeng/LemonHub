@@ -44,6 +44,7 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip'
+import { CustomOAuthIcon } from '@/features/auth/components/custom-oauth-icon'
 import { api } from '@/lib/api'
 import { indexCustomOAuthBindings, type CustomOAuthBinding } from '@/lib/oauth'
 
@@ -145,20 +146,6 @@ const BUILTIN_BINDINGS: ReadonlyArray<{
   },
 ]
 
-function CustomProviderIcon(props: { iconUrl?: string }) {
-  if (!props.iconUrl) return <Link2 className='h-4 w-4' />
-  return (
-    <img
-      src={props.iconUrl}
-      alt=''
-      className='h-4 w-4 rounded-sm object-contain'
-      onError={(e) => {
-        e.currentTarget.style.display = 'none'
-      }}
-    />
-  )
-}
-
 export function UserBindingDialog(props: Props) {
   const { t } = useTranslation()
   const [user, setUser] = useState<User | null>(null)
@@ -247,7 +234,7 @@ export function UserBindingDialog(props: Props) {
       items.push({
         key: `oauth_${provider.id}`,
         label: provider.name || String(provider.id),
-        icon: <CustomProviderIcon iconUrl={provider.icon} />,
+        icon: <CustomOAuthIcon icon={provider.icon} />,
         value: binding?.provider_user_id || '',
         type: 'custom',
         providerId: provider.id,
@@ -261,7 +248,7 @@ export function UserBindingDialog(props: Props) {
         items.push({
           key: `oauth_${binding.provider_id}`,
           label: binding.provider_name || String(binding.provider_id),
-          icon: <Link2 className='h-4 w-4' />,
+          icon: <CustomOAuthIcon icon={binding.provider_icon} />,
           value: binding.provider_user_id || '-',
           type: 'custom',
           providerId: binding.provider_id,

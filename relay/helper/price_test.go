@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/config"
@@ -355,4 +356,133 @@ func TestDeepSeekToolsPricePreservesOperatorOverrides(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestModelPriceHelperPerCallCapturesVideoOutputRatio(t *testing.T) {
+	models, outputs := ratio_setting.ModelRatio2JSONString(), ratio_setting.CompletionRatio2JSONString()
+	t.Cleanup(func() {
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(models))
+		require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(outputs))
+	})
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"video-token-fixture":0.5}`))
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"video-token-fixture":140.25}`))
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{OriginModelName: "video-token-fixture", UsingGroup: "default", UserGroup: "default"}
+	price, err := ModelPriceHelperPerCall(ctx, info)
+	require.NoError(t, err)
+	assert.False(t, price.UsePrice)
+	assert.Equal(t, 0.5, price.ModelRatio)
+	assert.Equal(t, 140.25, price.CompletionRatio)
+}
+
+func TestModelPriceHelperHoldsDeclaredOutputAtCompletionPrice(t *testing.T) {
+	input := ratio_setting.ModelRatio2JSONString()
+	output := ratio_setting.CompletionRatio2JSONString()
+	groups := ratio_setting.GroupRatio2JSONString()
+	oldMinimum := common.PreConsumedQuota
+	t.Cleanup(func() {
+		common.PreConsumedQuota = oldMinimum
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(input))
+		require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(output))
+		require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(groups))
+	})
+	common.PreConsumedQuota = 500
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"output-budget-test":2}`))
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"output-budget-test":5}`))
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"budget":1.5,"free":0}`))
+
+	for _, tc := range []struct {
+		name   string
+		format types.RelayFormat
+		group  string
+		limit  int
+		want   int
+	}{
+		{"chat", types.RelayFormatOpenAI, "budget", 8000, 121500},
+		{"messages", types.RelayFormatClaude, "budget", 8000, 121500},
+		{"responses", types.RelayFormatOpenAIResponses, "budget", 8000, 121500},
+		{"gemini", types.RelayFormatGemini, "budget", 8000, 121500},
+		{"free", types.RelayFormatOpenAI, "free", 8000, 0},
+		{"image estimate is not a text limit", types.RelayFormatOpenAIImage, "budget", 1584, 6252},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+			info := &relaycommon.RelayInfo{OriginModelName: "output-budget-test", RelayFormat: tc.format, UsingGroup: tc.group, UserGroup: "default"}
+			price, err := ModelPriceHelper(ctx, info, 70, &types.TokenCountMeta{MaxTokens: tc.limit})
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, price.QuotaToPreConsume)
+		})
+	}
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	info := &relaycommon.RelayInfo{OriginModelName: "output-budget-test", RelayFormat: types.RelayFormatOpenAI, UsingGroup: "budget", UserGroup: "default"}
+	_, err := ModelPriceHelper(ctx, info, 70, &types.TokenCountMeta{MaxTokens: math.MaxInt32 / 10})
+	assert.Error(t, err)
+	_, err = ModelPriceHelper(ctx, info, 70, &types.TokenCountMeta{MaxTokens: -1})
+	assert.Error(t, err)
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"output-budget-test":-1}`))
+	_, err = ModelPriceHelper(ctx, info, 70, &types.TokenCountMeta{MaxTokens: 10})
+	assert.Error(t, err)
+}
+
+func TestModelPriceHelperMultiCandidateBudget(t *testing.T) {
+	input, output := ratio_setting.ModelRatio2JSONString(), ratio_setting.CompletionRatio2JSONString()
+	oldMinimum := common.PreConsumedQuota
+	t.Cleanup(func() {
+		common.PreConsumedQuota = oldMinimum
+		require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(input))
+		require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(output))
+	})
+	common.PreConsumedQuota = 500
+	require.NoError(t, ratio_setting.UpdateModelRatioByJSONString(`{"candidate-budget":2}`))
+	require.NoError(t, ratio_setting.UpdateCompletionRatioByJSONString(`{"candidate-budget":5}`))
+
+	for _, tc := range []struct {
+		name    string
+		request dto.Request
+		output  int
+	}{
+		{"chat", &dto.GeneralOpenAIRequest{MaxCompletionTokens: common.GetPointer(uint(1000)), N: common.GetPointer(4)}, 4000},
+		{"gemini", &dto.GeminiChatRequest{GenerationConfig: dto.GeminiChatGenerationConfig{MaxOutputTokens: common.GetPointer(uint(1000)), CandidateCount: common.GetPointer(4)}}, 4000},
+		{"omitted limit", &dto.GeneralOpenAIRequest{N: common.GetPointer(4)}, 0},
+		{"explicit zero limit", &dto.GeneralOpenAIRequest{MaxTokens: common.GetPointer(uint(0)), N: common.GetPointer(4)}, 0},
+		{"zero count", &dto.GeneralOpenAIRequest{MaxTokens: common.GetPointer(uint(1000)), N: common.GetPointer(0)}, 1000},
+		{"negative count", &dto.GeneralOpenAIRequest{MaxTokens: common.GetPointer(uint(1000)), N: common.GetPointer(-1)}, 1000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, info, _ := setupBillingExprBodyTest(t, `tier("base", p*2 + c*4)`, `{}`)
+			info.Request = tc.request
+			info.RelayFormat = types.RelayFormatOpenAI
+			if _, ok := tc.request.(*dto.GeminiChatRequest); ok {
+				info.RelayFormat = types.RelayFormatGemini
+			}
+			meta := tc.request.GetTokenCountMeta()
+			original := meta.MaxTokens
+			// The tiered estimator counts the prompt once and uses its existing
+			// fallback if no positive per-candidate limit was supplied.
+			price, err := ModelPriceHelper(ctx, info, 70, meta)
+			require.NoError(t, err)
+			estimated := tc.output
+			if estimated == 0 {
+				estimated = defaultTieredPreConsumeMaxTokens
+			}
+			require.NotNil(t, info.TieredBillingSnapshot)
+			assert.Equal(t, estimated, info.TieredBillingSnapshot.EstimatedCompletionTokens)
+			assert.Equal(t, 70+estimated*2, price.QuotaToPreConsume)
+
+			info.OriginModelName = "candidate-budget"
+			price, err = ModelPriceHelper(ctx, info, 70, meta)
+			require.NoError(t, err)
+			assert.Equal(t, (500+tc.output*5)*2, price.QuotaToPreConsume)
+			assert.Equal(t, original, meta.MaxTokens)
+		})
+	}
+}
+
+func TestModelPriceHelperRejectsCandidateOverflow(t *testing.T) {
+	ctx, info, _ := setupBillingExprBodyTest(t, `tier("base", 1)`, `{}`)
+	info.RelayFormat = types.RelayFormatOpenAI
+	info.Request = &dto.GeneralOpenAIRequest{MaxTokens: common.GetPointer(uint(2)), N: common.GetPointer(math.MaxInt)}
+	_, err := ModelPriceHelper(ctx, info, 10, info.Request.GetTokenCountMeta())
+	require.ErrorContains(t, err, "output budget")
+	assert.Nil(t, info.TieredBillingSnapshot)
 }

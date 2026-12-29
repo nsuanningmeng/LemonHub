@@ -675,6 +675,33 @@ func GetUserSiteId(id int) (int, error) {
 	return user.SiteId, nil
 }
 
+// Sixteen URL-safe alphanumeric characters fit existing varchar(32) columns.
+// Existing shorter links remain valid and are never rotated during lookup.
+const affiliateCodeLength = 16
+
+func GetOrCreateAffCode(userId int) (string, error) {
+	read := func() (string, error) {
+		var user User
+		err := DB.Select("aff_code").Where("id = ?", userId).First(&user).Error
+		return user.AffCode, err
+	}
+	code, err := read()
+	if err != nil || code != "" {
+		return code, err
+	}
+	candidate, err := common.GenerateRandomCharsKey(affiliateCodeLength)
+	if err != nil {
+		return "", err
+	}
+	// Never save a stale User snapshot. Another request can fill the same
+	// legacy NULL/empty value first, in which case its code is authoritative.
+	if err := DB.Model(&User{}).Where("id = ? AND (aff_code IS NULL OR aff_code = ?)", userId, "").
+		UpdateColumn("aff_code", candidate).Error; err != nil {
+		return "", err
+	}
+	return read()
+}
+
 func GetUserIdByAffCode(affCode string) (int, error) {
 	if affCode == "" {
 		return 0, errors.New("affCode 为空！")
@@ -747,10 +774,14 @@ func (user *User) prepareForInsert(tx *gorm.DB) error {
 	if err := ensureEmailAvailableWithTx(tx, user.Email, user.SiteId, 0); err != nil {
 		return err
 	}
+	code, err := common.GenerateRandomCharsKey(affiliateCodeLength)
+	if err != nil {
+		return err
+	}
+	user.AffCode = code
 	if user.Password == "" {
 		return nil
 	}
-	var err error
 	user.Password, err = common.Password2Hash(user.Password)
 	return err
 }
@@ -762,7 +793,6 @@ func (user *User) Insert(inviterId int) error {
 				return err
 			}
 			user.Quota = common.QuotaForNewUser
-			user.AffCode = common.GetRandomString(4)
 			// LemonHub defers referral rewards until the invitee's first paid
 			// top-up, but the relationship itself must be persisted at signup.
 			if inviterId != 0 {
@@ -831,7 +861,6 @@ func (user *User) InsertWithTx(tx *gorm.DB, inviterId int) error {
 			return err
 		}
 		user.Quota = common.QuotaForNewUser
-		user.AffCode = common.GetRandomString(4)
 		if inviterId != 0 {
 			user.InviterId = inviterId
 		}

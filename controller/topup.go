@@ -308,42 +308,42 @@ func getEpayClientForSite(site *model.Site) *epay.Client {
 	return client
 }
 
-// siteTopupCostMilli is the agent's procurement cost in 厘 for a recharge of `money` CNY at
-// the sub-site discount rate: money × 1000(厘/元) × discountRate / 10000.
-func siteTopupCostMilli(money float64, discountRate int) int64 {
-	if money <= 0 || math.IsNaN(money) || math.IsInf(money, 0) || discountRate <= 0 {
-		return 0
-	}
-	cost := decimal.NewFromFloat(money).
-		Mul(decimal.NewFromInt(1000)).
-		Mul(decimal.NewFromInt(int64(discountRate))).
-		Div(decimal.NewFromInt(int64(model.DiscountRateBase)))
-	value, err := common.WalletQuotaFromDecimalStrict(cost)
-	if err != nil {
-		return 0
-	}
-	return int64(value)
+// Keep the same input units throughout capacity checks, pricing and order creation,
+// even if an option refresh switches the display mode during a database lookup.
+type topUpUnits struct {
+	tokens       bool
+	quotaPerUnit float64
 }
 
-func getPayMoney(amount int64, group string) float64 {
-	return calculateTopUpPayMoney(amount, operation_setting.Price, group)
+func currentTopUpUnits() topUpUnits {
+	common.OptionMapRWMutex.RLock()
+	defer common.OptionMapRWMutex.RUnlock()
+	return topUpUnits{
+		tokens:       operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens,
+		quotaPerUnit: common.QuotaPerUnit,
+	}
+}
+
+func (u topUpUnits) valid() bool {
+	return u.quotaPerUnit > 0 && !math.IsNaN(u.quotaPerUnit) && !math.IsInf(u.quotaPerUnit, 0)
+}
+
+func (u topUpUnits) billingUnits(amount int64) decimal.Decimal {
+	value := decimal.NewFromInt(amount)
+	if u.tokens {
+		return value.Div(decimal.NewFromFloat(u.quotaPerUnit))
+	}
+	return value
 }
 
 // calculateTopUpPayMoney keeps all configurable multipliers finite and positive
 // before decimal conversion. Invalid configuration must never produce a checkout.
-func calculateTopUpPayMoney(amount int64, unitPrice float64, group string) float64 {
-	if amount <= 0 || amount > common.MaxWalletQuota || common.QuotaPerUnit <= 0 ||
-		math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) ||
+func (u topUpUnits) calculateTopUpPayMoney(amount int64, unitPrice float64, group string) float64 {
+	if amount <= 0 || amount > common.MaxWalletQuota || !u.valid() ||
 		unitPrice <= 0 || math.IsNaN(unitPrice) || math.IsInf(unitPrice, 0) {
 		return math.NaN()
 	}
-	dAmount := decimal.NewFromInt(amount)
-	// 充值金额以“展示类型”为准：
-	// - USD/CNY: 前端传 amount 为金额单位；TOKENS: 前端传 tokens，需要换成 USD 金额
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		dAmount = dAmount.Div(dQuotaPerUnit)
-	}
+	dAmount := u.billingUnits(amount)
 
 	topupGroupRatio := common.GetTopupGroupRatio(group)
 	if topupGroupRatio == 0 {
@@ -382,17 +382,13 @@ func rejectInvalidTopUpPayMoney(c *gin.Context, amount float64) bool {
 	return false
 }
 
-func getMinTopup() int64 {
-	return getMinimumTopUpAmount(operation_setting.MinTopUp)
-}
-
-func getMinimumTopUpAmount(minTopup int) int64 {
-	if common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+func (u topUpUnits) getMinimumTopUpAmount(minTopup int) int64 {
+	if !u.valid() {
 		return common.MaxWalletQuota + 1
 	}
 	amount := decimal.NewFromInt(int64(minTopup))
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		amount = amount.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	if u.tokens {
+		amount = amount.Mul(decimal.NewFromFloat(u.quotaPerUnit))
 	}
 	minimum, err := common.WalletQuotaFromDecimalStrict(amount)
 	if err != nil {
@@ -402,30 +398,29 @@ func getMinimumTopUpAmount(minTopup int) int64 {
 	return int64(minimum)
 }
 
-func getTopUpQuota(amount int64) (int, error) {
-	if amount < 0 || amount > common.MaxWalletQuota || common.QuotaPerUnit <= 0 ||
-		math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+func (u topUpUnits) getTopUpQuota(amount int64) (int, error) {
+	if amount < 0 || amount > common.MaxWalletQuota || !u.valid() {
 		return 0, common.ErrWalletQuotaOutOfRange
 	}
-	quota := decimal.NewFromInt(amount)
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		quota = decimal.NewFromInt(quota.Div(quotaPerUnit).IntPart()).Mul(quotaPerUnit)
-	} else {
-		quota = quota.Mul(decimal.NewFromFloat(common.QuotaPerUnit))
+	// TopUp.Amount is an int64. A tiny configured unit can overflow it even
+	// when the resulting token balance would fit.
+	storedAmount := u.billingUnits(amount).Truncate(0)
+	if storedAmount.GreaterThan(decimal.NewFromInt(math.MaxInt64)) {
+		return 0, common.ErrWalletQuotaOutOfRange
 	}
+	quota := storedAmount.Mul(decimal.NewFromFloat(u.quotaPerUnit))
 	return common.WalletQuotaFromDecimalStrict(quota)
 }
 
-func getMaxTopUpAmount() int64 {
-	if common.QuotaPerUnit <= 0 || math.IsNaN(common.QuotaPerUnit) || math.IsInf(common.QuotaPerUnit, 0) {
+func (u topUpUnits) getMaxTopUpAmount() int64 {
+	if !u.valid() {
 		return 0
 	}
-	quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
+	quotaPerUnit := decimal.NewFromFloat(u.quotaPerUnit)
 	maxStoredAmount := decimal.NewFromInt(common.MaxWalletQuota).
 		Div(quotaPerUnit).
 		Floor()
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+	if u.tokens {
 		maxStoredAmount = maxStoredAmount.Add(decimal.NewFromInt(1)).
 			Mul(quotaPerUnit).
 			Ceil().
@@ -448,12 +443,12 @@ func validateCreditedQuota(quota decimal.Decimal) (int, error) {
 	return value, nil
 }
 
-func validateTopUpQuota(amount int64) (int, error) {
-	quota, err := getTopUpQuota(amount)
+func (u topUpUnits) validateTopUpQuota(amount int64) (int, error) {
+	quota, err := u.getTopUpQuota(amount)
 	if err == nil && quota > 0 {
 		return quota, nil
 	}
-	maxAmount := getMaxTopUpAmount()
+	maxAmount := u.getMaxTopUpAmount()
 	if maxAmount > 0 && amount > maxAmount {
 		return 0, fmt.Errorf("单笔充值数量不能大于 %d", maxAmount)
 	}
@@ -472,8 +467,13 @@ func rejectInvalidCreditedQuota(c *gin.Context, userId int, quota decimal.Decima
 	return false
 }
 
-func rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64) bool {
-	creditedQuota, err := validateTopUpQuota(amount)
+func (u topUpUnits) rejectInvalidTopUpQuota(c *gin.Context, userId int, amount int64) bool {
+	creditedQuota, err := u.validateTopUpQuota(amount)
+	// New orders store whole units, while the gateway price is based on the
+	// full token count. Do not charge for a remainder that cannot be credited.
+	if err == nil && u.tokens && int64(creditedQuota) != amount {
+		err = fmt.Errorf("充值数量必须是 %s 的整数倍", decimal.NewFromFloat(u.quotaPerUnit).String())
+	}
 	if err == nil {
 		err = model.ValidateTopUpQuotaCapacity(userId, creditedQuota)
 	}
@@ -491,12 +491,13 @@ func RequestEpay(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "参数错误"})
 		return
 	}
-	if req.Amount < getMinTopup() {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": fmt.Sprintf("充值数量不能小于 %d", getMinTopup())})
+	units := currentTopUpUnits()
+	if minimum := units.getMinimumTopUpAmount(operation_setting.MinTopUp); req.Amount < minimum {
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": fmt.Sprintf("充值数量不能小于 %d", minimum)})
 		return
 	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
+	if units.rejectInvalidTopUpQuota(c, id, req.Amount) {
 		return
 	}
 
@@ -505,7 +506,7 @@ func RequestEpay(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "获取用户分组失败"})
 		return
 	}
-	payMoney := getPayMoney(req.Amount, group)
+	payMoney := units.calculateTopUpPayMoney(req.Amount, operation_setting.Price, group)
 	if rejectInvalidTopUpPayMoney(c, payMoney) {
 		return
 	}
@@ -531,7 +532,7 @@ func RequestEpay(c *gin.Context) {
 	// cover this recharge's wholesale cost (面值 × discount_rate). If not, reject up front
 	// so the user never pays into an order the platform can't settle (auto-degradation).
 	if site != nil {
-		cost := siteTopupCostMilli(payMoney, site.DiscountRate)
+		cost := model.SiteTopupCostMilli(payMoney, site.DiscountRate)
 		bal, balErr := model.GetSiteWalletBalance(site.Id)
 		if cost <= 0 || balErr != nil || bal < cost {
 			c.JSON(http.StatusOK, gin.H{"message": "error", "data": "本站充值暂时不可用"})
@@ -581,16 +582,10 @@ func RequestEpay(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
 		return
 	}
-	amount := req.Amount
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
-		dAmount := decimal.NewFromInt(int64(amount))
-		dQuotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-		amount = dAmount.Div(dQuotaPerUnit).IntPart()
-	}
 	topUp := &model.TopUp{
 		SiteId:          middleware.GetRequestSiteId(c),
 		UserId:          id,
-		Amount:          amount,
+		Amount:          units.billingUnits(req.Amount).IntPart(),
 		Money:           payMoney,
 		TradeNo:         tradeNo,
 		PaymentMethod:   req.PaymentMethod,
@@ -859,7 +854,7 @@ func settleEpayTopUpWithPaymentMethod(ctx context.Context, topUp *model.TopUp, s
 	// Settle: for a sub-site, debit the agent wallet (面值 × discount_rate) atomically with
 	// crediting the user; idempotent across duplicate callbacks; insufficient wallet parks
 	// the order for manual review (user is NOT credited until an admin resolves it).
-	cost := siteTopupCostMilli(topUp.Money, site.DiscountRate)
+	cost := model.SiteTopupCostMilli(topUp.Money, site.DiscountRate)
 	finalStatus, quotaAdded, settleErr := model.CompleteEpayTopUp(topUp.TradeNo, cost, 0)
 	if settleErr != nil {
 		// Transient settlement error: reject so the gateway retries / the reconciler
@@ -963,12 +958,13 @@ func RequestAmount(c *gin.Context) {
 		return
 	}
 
-	if req.Amount < getMinTopup() {
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": fmt.Sprintf("充值数量不能小于 %d", getMinTopup())})
+	units := currentTopUpUnits()
+	if minimum := units.getMinimumTopUpAmount(operation_setting.MinTopUp); req.Amount < minimum {
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": fmt.Sprintf("充值数量不能小于 %d", minimum)})
 		return
 	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
+	if units.rejectInvalidTopUpQuota(c, id, req.Amount) {
 		return
 	}
 	group, err := model.GetUserGroup(id, true)
@@ -976,7 +972,7 @@ func RequestAmount(c *gin.Context) {
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "获取用户分组失败"})
 		return
 	}
-	payMoney := getPayMoney(req.Amount, group)
+	payMoney := units.calculateTopUpPayMoney(req.Amount, operation_setting.Price, group)
 	if rejectInvalidTopUpPayMoney(c, payMoney) {
 		return
 	}
@@ -1056,7 +1052,7 @@ func AdminCompleteTopUp(c *gin.Context) {
 
 	// NOTE: admin manual 补单 is intentionally NOT a referral-qualifying top-up — only real
 	// online payments settle referral rewards (see SettleReferralOnTopUp call sites).
-	if err := model.ManualCompleteTopUp(req.TradeNo, c.ClientIP()); err != nil {
+	if err := model.ManualCompleteTopUp(req.TradeNo, c.ClientIP(), c.GetInt("id")); err != nil {
 		common.ApiError(c, err)
 		return
 	}
@@ -1091,7 +1087,7 @@ func AdminRetryManualReviewTopUp(c *gin.Context) {
 			common.ApiErrorMsg(c, "订单所属子站不存在")
 			return
 		}
-		cost = siteTopupCostMilli(topUp.Money, site.DiscountRate)
+		cost = model.SiteTopupCostMilli(topUp.Money, site.DiscountRate)
 		if cost <= 0 {
 			common.ApiErrorMsg(c, "无法计算子站成本，请检查支付金额与折扣率")
 			return

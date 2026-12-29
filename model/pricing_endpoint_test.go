@@ -292,3 +292,65 @@ func TestCacheUpdateChannelSyncsAdvancedCustomConfig(t *testing.T) {
 
 	assert.Nil(t, channel2advancedCustomConfig[401])
 }
+
+func TestPricingRefreshRespectsVendorDeletionAndStatus(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	insertPricingEndpointChannel(t, 501, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})
+	insertPricingEndpointAbility(t, 501, "gpt-4o")
+	initial := GetPricing()
+	require.Len(t, initial, 1)
+	require.NotZero(t, initial[0].VendorID)
+	id := initial[0].VendorID
+	require.NoError(t, DB.Model(&Vendor{}).Where("id = ?", id).Update("status", 0).Error)
+	checkHidden := func() {
+		t.Helper()
+		InvalidatePricingCache()
+		prices, vendors := pricingSnapshot()
+		require.Len(t, prices, 1)
+		expected := initial[0]
+		expected.VendorID = 0
+		assert.Equal(t, expected, prices[0])
+		assert.Empty(t, vendors)
+		var count int64
+		require.NoError(t, DB.Unscoped().Model(&Vendor{}).Count(&count).Error)
+		assert.EqualValues(t, 1, count)
+	}
+	checkHidden()
+	require.NoError(t, DB.Delete(&Vendor{}, id).Error)
+	checkHidden()
+	checkHidden()
+	// An explicit recreation by the admin must override the older deletion.
+	restored := Vendor{Name: "OpenAI", Status: 1}
+	require.NoError(t, restored.Insert())
+	InvalidatePricingCache()
+	prices, vendors := pricingSnapshot()
+	require.Len(t, prices, 1)
+	require.Len(t, vendors, 1)
+	require.Equal(t, restored.Id, vendors[0].ID)
+	require.Equal(t, restored.Id, prices[0].VendorID)
+}
+
+func TestPricingModelEndpointOverridesAreScopedToOneModel(t *testing.T) {
+	resetPricingEndpointTestTables(t)
+	insertPricingEndpointChannel(t, 502, constant.ChannelTypeOpenAI, dto.ChannelOtherSettings{})
+	for _, name := range []string{"default-model", "model-a", "model-b"} {
+		insertPricingEndpointAbility(t, 502, name)
+	}
+	require.NoError(t, DB.Create(&[]Model{
+		{ModelName: "model-a", Status: 1, Endpoints: `{"openai":{"path":"/custom/a","method":"post"},"shared":"/a","extra":"/extra"}`},
+		{ModelName: "model-b", Status: 1, Endpoints: `{"openai":"/custom/b","shared":"/b"}`},
+	}).Error)
+	overrides := make(map[string]map[string]common.EndpointInfo)
+	for _, row := range GetPricing() {
+		overrides[row.ModelName] = row.EndpointOverrides
+	}
+	require.Len(t, overrides, 3)
+	require.Empty(t, overrides["default-model"])
+	require.Equal(t, common.EndpointInfo{Path: "/custom/a", Method: "POST"}, overrides["model-a"]["openai"])
+	require.Equal(t, "/custom/b", overrides["model-b"]["openai"].Path)
+	require.Equal(t, "/b", overrides["model-b"]["shared"].Path)
+	defaults := GetSupportedEndpointMap()
+	require.Equal(t, "/v1/chat/completions", defaults["openai"].Path)
+	require.Equal(t, "/extra", defaults["extra"].Path)
+	require.NotContains(t, defaults, "shared")
+}

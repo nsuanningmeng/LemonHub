@@ -547,7 +547,7 @@ func testChannelWithKeyProbe(ctx context.Context, channel *model.Channel, testUs
 	perfSample := perfmetrics.BuildRelaySample(info, true, int64(usage.CompletionTokens), time.Now())
 	info.SetEstimatePromptTokens(usage.PromptTokens)
 
-	quota, tieredResult := settleTestQuota(info, priceData, usage)
+	quota, tieredResult := settleTestQuota(c, info, priceData, usage)
 	tok := time.Now()
 	milliseconds := (tok.Sub(tik) - info.ToolCheckOverhead).Milliseconds()
 	consumedTime := float64(milliseconds) / 1000.0
@@ -588,7 +588,7 @@ func attachTestBillingRequestInput(info *relaycommon.RelayInfo, request dto.Requ
 	return nil
 }
 
-func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage) (int, *billingexpr.TieredResult) {
+func settleTestQuota(c *gin.Context, info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage) (int, *billingexpr.TieredResult) {
 	if service.TextBillingExemptionReason(usage) != "" {
 		return 0, nil
 	}
@@ -602,6 +602,14 @@ func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData,
 
 	quota := 0
 	if !priceData.UsePrice {
+		// OpenAI includes cached input in the prompt while Claude reports
+		// it separately. Delegate cache and lifetime pricing to settlement,
+		// preserving the historical two-stage rounding of plain probes.
+		if info != nil && (usage.PromptTokensDetails.CachedTokens > 0 || usage.PromptTokensDetails.CacheCreationTokensTotal() > 0 ||
+			usage.ClaudeCacheCreation5mTokens > 0 || usage.ClaudeCacheCreation1hTokens > 0) {
+			info.PriceData = priceData
+			return service.PreviewTextQuota(c, info, usage), nil
+		}
 		completionQuota, clamp := common.QuotaRoundChecked(float64(usage.CompletionTokens) * priceData.CompletionRatio)
 		if info != nil && info.QuotaClamp == nil && clamp != nil {
 			info.QuotaClamp = clamp
@@ -630,6 +638,11 @@ func settleTestQuota(info *relaycommon.RelayInfo, priceData hosttypes.PriceData,
 func buildTestLogOther(c *gin.Context, info *relaycommon.RelayInfo, priceData hosttypes.PriceData, usage *dto.Usage, tieredResult *billingexpr.TieredResult) map[string]interface{} {
 	other := service.GenerateTextOtherInfo(c, info, priceData.ModelRatio, priceData.GroupRatioInfo.GroupRatio, priceData.CompletionRatio,
 		usage.PromptTokensDetails.CachedTokens, priceData.CacheRatio, priceData.ModelPrice, priceData.GroupRatioInfo.GroupSpecialRatio)
+	if writes := usage.PromptTokensDetails.CacheCreationTokensTotal(); writes > 0 {
+		other["cache_creation_tokens"] = writes
+		other["cache_creation_ratio"] = priceData.CacheCreationRatio
+		other["cache_write_tokens"] = writes
+	}
 	if reason := service.TextBillingExemptionReason(usage); reason != "" {
 		other["billing_exempt_reason"] = reason
 	}

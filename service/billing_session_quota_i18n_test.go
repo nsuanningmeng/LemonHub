@@ -151,3 +151,51 @@ func TestB19LegacySubscriptionFundingReservationKeepsErrorContract(t *testing.T)
 	waitSubscriptionSessionRefund(t)
 	assertSubscriptionSessionBalances(t, fixture, 0, 1000, 1000, 0)
 }
+
+func TestLargeReservationCannotBypassWalletOrTokenChecks(t *testing.T) {
+	for _, test := range []struct {
+		name       string
+		shortToken bool
+	}{
+		{"wallet reserved once", false}, {"limited token below estimate", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			truncate(t)
+			const id = 19003
+			hold := common.GetTrustQuota() + 100
+			balance, token := hold+10, hold+10
+			if test.shortToken {
+				token = hold - 1
+			}
+			seedUser(t, id, balance)
+			seedToken(t, id, id, "large-hold", token)
+			c := taskBillingTestContext()
+			c.Set("token_quota", token)
+			reserve := func() (*BillingSession, *types.NewAPIError) {
+				return NewBillingSession(c, &relaycommon.RelayInfo{
+					UserId: id, TokenId: id, TokenKey: "large-hold",
+					UserSetting: dto.UserSetting{BillingPreference: "wallet_only"},
+				}, hold)
+			}
+			session, err := reserve()
+			if test.shortToken {
+				require.NotNil(t, err)
+				assert.Equal(t, types.ErrorCodePreConsumeTokenQuotaFailed, err.GetErrorCode())
+				assert.Nil(t, session)
+				assert.Equal(t, balance, getUserQuota(t, id))
+				assert.Equal(t, token, getTokenRemainQuota(t, id))
+				assert.Zero(t, getTokenUsedQuota(t, id))
+				return
+			}
+			require.Nil(t, err)
+			require.NotNil(t, session)
+			assert.Equal(t, hold, session.GetPreConsumedQuota())
+			second, err := reserve()
+			require.NotNil(t, err)
+			assert.Nil(t, second)
+			assert.Equal(t, balance-hold, getUserQuota(t, id))
+			assert.Equal(t, token-hold, getTokenRemainQuota(t, id))
+			assert.Equal(t, hold, getTokenUsedQuota(t, id))
+		})
+	}
+}

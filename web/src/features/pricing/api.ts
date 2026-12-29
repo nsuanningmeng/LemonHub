@@ -26,7 +26,9 @@ import type { PricingData } from './types'
 
 // Get model pricing data
 export async function getPricing(): Promise<PricingData> {
-  const res = await api.get<PricingData>('/api/pricing')
+  const res = await api.get<PricingData>('/api/pricing', {
+    params: { available_only: true },
+  })
   if (!res.data.success) {
     throw new Error(res.data.message || 'Unable to load the model catalog.')
   }

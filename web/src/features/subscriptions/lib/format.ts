@@ -22,6 +22,17 @@ import dayjs from '@/lib/dayjs'
 
 import type { SubscriptionPlan } from '../types'
 
+// The plan API writes USD as its default regardless of the checkout gateway.
+// Keep explicit historical currency labels without converting the quoted price
+// through the unrelated balance display exchange rate.
+export function formatPlanPrice(
+  plan: Pick<SubscriptionPlan, 'price_amount' | 'currency'>
+): string {
+  const price = Number(plan.price_amount || 0).toFixed(2)
+  const currency = plan.currency?.trim().toUpperCase()
+  return currency && currency !== 'USD' ? `${price} ${currency}` : price
+}
+
 export function formatDuration(
   plan: Partial<SubscriptionPlan>,
   t: TFunction

@@ -10,6 +10,7 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/pkg/billingexpr"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
+	"github.com/QuantumNous/new-api/relaykit/dto"
 	"github.com/QuantumNous/new-api/relaykit/types"
 	"github.com/QuantumNous/new-api/setting/billing_setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -89,6 +90,36 @@ func HandleGroupRatio(ctx *gin.Context, relayInfo *relaycommon.RelayInfo) hostty
 	return groupRatioInfo
 }
 
+// OpenAI and Gemini specify output limits per candidate but settle against
+// combined usage. A missing or zero limit keeps the existing fallback.
+func declaredOutputBudget(request dto.Request, limit int) (int, error) {
+	if limit < 0 {
+		return 0, fmt.Errorf("invalid output budget")
+	}
+	if limit == 0 {
+		return 0, nil
+	}
+	var count *int
+	switch req := request.(type) {
+	case *dto.GeneralOpenAIRequest:
+		if req != nil {
+			count = req.N
+		}
+	case *dto.GeminiChatRequest:
+		if req != nil {
+			count = req.GenerationConfig.CandidateCount
+		}
+	}
+	// Do not let nonpositive counts reduce the original reservation.
+	if count == nil || *count <= 1 {
+		return limit, nil
+	}
+	if *count > math.MaxInt/limit {
+		return 0, fmt.Errorf("output budget exceeds integer range")
+	}
+	return limit * *count, nil
+}
+
 func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta) (hosttypes.PriceData, error) {
 	modelPrice, usePrice := ratio_setting.GetModelPrice(info.OriginModelName, false)
 	// Older installations may have a complete saved ModelPrice map predating
@@ -100,9 +131,17 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 
 	groupRatioInfo := HandleGroupRatio(c, info)
 
-	// Check if this model uses tiered_expr billing
-	if billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr {
-		return modelPriceHelperTiered(c, info, promptTokens, meta, groupRatioInfo)
+	tiered := billing_setting.GetBillingMode(info.OriginModelName) == billing_setting.BillingModeTieredExpr
+	var outputBudget int
+	if tiered || !usePrice {
+		var err error
+		outputBudget, err = declaredOutputBudget(info.Request, meta.MaxTokens)
+		if err != nil {
+			return hosttypes.PriceData{}, err
+		}
+	}
+	if tiered {
+		return modelPriceHelperTiered(c, info, promptTokens, outputBudget, groupRatioInfo)
 	}
 
 	var preConsumedQuota int
@@ -118,10 +157,6 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 	var audioCompletionRatio float64
 	var freeModel bool
 	if !usePrice {
-		preConsumedTokens := common.Max(promptTokens, common.PreConsumedQuota)
-		if meta.MaxTokens != 0 {
-			preConsumedTokens += meta.MaxTokens
-		}
 		var success bool
 		var matchName string
 		modelRatio, success, matchName = ratio_setting.GetModelRatio(info.OriginModelName)
@@ -149,7 +184,20 @@ func ModelPriceHelper(c *gin.Context, info *relaycommon.RelayInfo, promptTokens 
 		audioRatio = ratio_setting.GetAudioRatio(info.OriginModelName)
 		audioCompletionRatio = ratio_setting.GetAudioCompletionRatio(info.OriginModelName)
 		ratio := modelRatio * groupRatioInfo.GroupRatio
-		quota, err := common.QuotaFromFloatStrict(float64(preConsumedTokens) * ratio)
+		// Reserve declared output at its actual rate before concurrent requests
+		// can spend the same balance. Image metadata uses a synthetic token
+		// estimate, not a text completion limit. Keep its existing treatment.
+		input := float64(common.Max(promptTokens, common.PreConsumedQuota))
+		output := float64(outputBudget)
+		switch info.RelayFormat {
+		case types.RelayFormatOpenAI, types.RelayFormatOpenAIResponses, types.RelayFormatOpenAIResponsesCompaction,
+			types.RelayFormatClaude, types.RelayFormatGemini:
+			if completionRatio < 0 || math.IsNaN(completionRatio) || math.IsInf(completionRatio, 0) {
+				return hosttypes.PriceData{}, fmt.Errorf("invalid completion ratio for model %s", info.OriginModelName)
+			}
+			output *= completionRatio
+		}
+		quota, err := common.QuotaFromFloatStrict((input + output) * ratio)
 		if err != nil {
 			return hosttypes.PriceData{}, err
 		}
@@ -221,7 +269,7 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 
 	modelPrice, success := ratio_setting.GetModelPrice(info.OriginModelName, true)
 	usePrice := success
-	var modelRatio float64
+	var modelRatio, completionRatio float64
 
 	if !success {
 		defaultPrice, ok := ratio_setting.GetDefaultModelPriceMap()[info.OriginModelName]
@@ -258,6 +306,10 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 			}
 		}
 	} else {
+		completionRatio = ratio_setting.GetCompletionRatio(info.OriginModelName)
+		if completionRatio < 0 || math.IsNaN(completionRatio) || math.IsInf(completionRatio, 0) {
+			return hosttypes.PriceData{}, fmt.Errorf("invalid completion ratio for task model %s", info.OriginModelName)
+		}
 		// 按量计费：以模型倍率的一半作为预扣额度
 		var err error
 		quota, err = common.QuotaFromFloatStrict(modelRatio / 2 * common.QuotaPerUnit * groupRatioInfo.GroupRatio)
@@ -274,12 +326,13 @@ func ModelPriceHelperPerCall(c *gin.Context, info *relaycommon.RelayInfo) (hostt
 	}
 
 	priceData := hosttypes.PriceData{
-		FreeModel:      freeModel,
-		ModelPrice:     modelPrice,
-		ModelRatio:     modelRatio,
-		UsePrice:       usePrice,
-		Quota:          quota,
-		GroupRatioInfo: groupRatioInfo,
+		FreeModel:       freeModel,
+		ModelPrice:      modelPrice,
+		ModelRatio:      modelRatio,
+		CompletionRatio: completionRatio,
+		UsePrice:        usePrice,
+		Quota:           quota,
+		GroupRatioInfo:  groupRatioInfo,
 	}
 	return priceData, nil
 }
@@ -298,13 +351,12 @@ func HasModelBillingConfig(modelName string) bool {
 	return ok && strings.TrimSpace(expr) != ""
 }
 
-func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptTokens int, meta *types.TokenCountMeta, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
+func modelPriceHelperTiered(c *gin.Context, info *relaycommon.RelayInfo, promptTokens, estimatedCompletionTokens int, groupRatioInfo hosttypes.GroupRatioInfo) (hosttypes.PriceData, error) {
 	exprStr, ok := billing_setting.GetBillingExpr(info.OriginModelName)
 	if !ok {
 		return hosttypes.PriceData{}, fmt.Errorf("model %s is configured as tiered_expr but has no billing expression", info.OriginModelName)
 	}
 
-	estimatedCompletionTokens := meta.MaxTokens
 	if estimatedCompletionTokens == 0 && groupRatioInfo.GroupRatio != 0 {
 		estimatedCompletionTokens = defaultTieredPreConsumeMaxTokens
 	}

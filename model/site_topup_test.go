@@ -376,3 +376,56 @@ func TestSiteTopUpRejectsInvalidProcurementCostWithoutChangingOrder(t *testing.T
 		}
 	}
 }
+
+func TestRetryManualReviewTopUpPreservesPaidMarkerOnCreditFailure(t *testing.T) {
+	require.NoError(t, DB.AutoMigrate(&Site{}, &SiteWalletLog{}))
+	truncateTables(t)
+	user := createReserveTestUser(t, common.MaxWalletQuota)
+	site := Site{Name: "paid-retry", Status: SiteStatusNormal, WalletBalance: 10000, DiscountRate: DiscountRateBase}
+	require.NoError(t, DB.Create(&site).Error)
+	t.Cleanup(func() {
+		DB.Where("site_id = ?", site.Id).Delete(&SiteWalletLog{})
+		DB.Delete(&site)
+	})
+	order := TopUp{SiteId: site.Id, UserId: user.Id, Amount: 1, Money: 1, TradeNo: "retry-limit",
+		PaymentProvider: PaymentProviderEpay, PaymentMethod: "alipay", Status: TopUpStatusManualReview, CompleteTime: 1234}
+	require.NoError(t, DB.Create(&order).Error)
+
+	status, added, err := RetryManualReviewTopUp(order.TradeNo, 11000, 1)
+	require.NoError(t, err)
+	assert.Equal(t, TopUpStatusManualReview, status)
+	assert.Zero(t, added)
+
+	_, added, err = RetryManualReviewTopUp(order.TradeNo, 1000, 1)
+	require.ErrorIs(t, err, ErrTopUpQuotaLimitExceeded)
+	assert.Zero(t, added)
+	var stored TopUp
+	require.NoError(t, DB.First(&stored, order.Id).Error)
+	assert.Equal(t, TopUpStatusManualReview, stored.Status)
+	assert.EqualValues(t, 1234, stored.CompleteTime)
+	assert.Equal(t, common.MaxWalletQuota, getUserQuotaFromDB(t, user.Id))
+	wallet, err := GetSiteWalletBalance(site.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 10000, wallet)
+	var flows int64
+	require.NoError(t, DB.Model(&SiteWalletLog{}).Where("site_id = ?", site.Id).Count(&flows).Error)
+	assert.Zero(t, flows)
+
+	require.NoError(t, DB.Model(&user).Update("quota", 0).Error)
+	status, added, err = CompleteEpayTopUp(order.TradeNo, 1000, 1)
+	require.NoError(t, err)
+	assert.Equal(t, TopUpStatusManualReview, status)
+	assert.Zero(t, added)
+	status, added, err = RetryManualReviewTopUp(order.TradeNo, 1000, 1)
+	require.NoError(t, err)
+	assert.Equal(t, common.TopUpStatusSuccess, status)
+	assert.Equal(t, int(common.QuotaPerUnit), added)
+	_, _, err = RetryManualReviewTopUp(order.TradeNo, 1000, 1)
+	require.Error(t, err)
+	assert.Equal(t, int(common.QuotaPerUnit), getUserQuotaFromDB(t, user.Id))
+	wallet, err = GetSiteWalletBalance(site.Id)
+	require.NoError(t, err)
+	assert.EqualValues(t, 9000, wallet)
+	require.NoError(t, DB.Model(&SiteWalletLog{}).Where("site_id = ?", site.Id).Count(&flows).Error)
+	assert.EqualValues(t, 1, flows)
+}

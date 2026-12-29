@@ -162,8 +162,9 @@ func handleStreamResponseData(c *gin.Context, info *relaycommon.RelayInfo, claud
 	}
 	if info.RelayFormat == types.RelayFormatClaude {
 		if claudeResponse.Type == "message_start" {
-			// message_start, 获取usage
-			if claudeResponse.Message != nil {
+			// Bedrock can echo a provider ID distinct from the configured mapping.
+			// FormatClaudeResponseInfo already keeps that ID in claudeInfo.Model.
+			if claudeResponse.Message != nil && !info.IsModelMapped && claudeResponse.Message.Model != "" {
 				info.UpstreamModelName = claudeResponse.Message.Model
 			}
 		} else if claudeResponse.Type == "message_delta" {

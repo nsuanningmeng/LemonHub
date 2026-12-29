@@ -953,7 +953,7 @@ func SearchAllTopUps(keyword string, pageInfo *common.PageInfo, siteScope int) (
 }
 
 // ManualCompleteTopUp 管理员手动完成订单并给用户充值
-func ManualCompleteTopUp(tradeNo string, callerIp string) error {
+func ManualCompleteTopUp(tradeNo string, callerIp string, operatorUserId ...int) error {
 	var cacheGeneration string
 	if tradeNo == "" {
 		return errors.New("未提供订单号")
@@ -1006,6 +1006,36 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 			return ErrInvalidTopUpQuota
 		}
 
+		// A sub-site takes payment via its own Epay merchant. A manual
+		// confirmation must cover the same wholesale cost as its webhook.
+		if topUp.SiteId < 0 {
+			return ErrSiteTopUpUnresolved
+		}
+		if topUp.SiteId > 0 {
+			switch topUp.PaymentProvider {
+			case PaymentProviderEpay:
+				var site Site
+				if err := lockForUpdate(tx).Select("discount_rate").First(&site, topUp.SiteId).Error; err != nil {
+					return ErrSiteTopUpUnresolved
+				}
+				cost := SiteTopupCostMilli(topUp.Money, site.DiscountRate)
+				if cost <= 0 {
+					return ErrSiteTopUpUnresolved
+				}
+				operator := 0
+				if len(operatorUserId) > 0 {
+					operator = operatorUserId[0]
+				}
+				if err := DeductSiteWallet(tx, topUp.SiteId, cost, WalletLogTypeTopupDeduct, topUp.TradeNo, "用户在线充值补单扣货款", operator); err != nil {
+					return err
+				}
+			case PaymentProviderStripe, PaymentProviderCreem, PaymentProviderWaffo, PaymentProviderWaffoPancake:
+				// The platform collects directly for these providers.
+			default:
+				return ErrSiteTopUpUnresolved
+			}
+		}
+
 		// 标记完成
 		topUp.CompleteTime = common.GetTimestamp()
 		topUp.Status = common.TopUpStatusSuccess
@@ -1031,6 +1061,9 @@ func ManualCompleteTopUp(tradeNo string, callerIp string) error {
 		return err
 	}
 
+	if quotaToAdd == 0 {
+		return nil // A previous attempt already completed this order.
+	}
 	// 事务外记录日志，避免阻塞
 	syncCreditUserQuotaCache(userId, quotaToAdd, "manual topup", cacheGeneration)
 	RecordTopupLog(userId, fmt.Sprintf("管理员补单成功，充值金额: %v，支付金额：%f", logger.FormatQuota(quotaToAdd), payMoney), callerIp, paymentMethod, "admin")

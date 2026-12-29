@@ -454,13 +454,14 @@ func validateTaskBillingUndoState(tx *gorm.DB, p TaskBillingStageParams) error {
 }
 
 var (
-	ErrTaskBillingStageConflict     = errors.New("task billing stage conflicts with its durable journal")
-	ErrTaskBillingOperationPending  = errors.New("another task billing operation is pending")
-	ErrTaskBillingQuotaChanged      = errors.New("task quota changed before billing operation")
-	ErrTaskBillingCommitUncertain   = errors.New("task billing commit outcome is uncertain")
-	ErrTaskBillingStageNotCommitted = errors.New("task billing stage did not commit")
-	errTaskBillingStageApplied      = errors.New("task billing stage already applied")
-	errTaskBillingStageNotApplied   = errors.New("task billing stage is not applied")
+	ErrTaskBillingStageConflict      = errors.New("task billing stage conflicts with its durable journal")
+	ErrTaskSubscriptionPeriodChanged = errors.New("task subscription period changed or unknown; manual reconciliation required")
+	ErrTaskBillingOperationPending   = errors.New("another task billing operation is pending")
+	ErrTaskBillingQuotaChanged       = errors.New("task quota changed before billing operation")
+	ErrTaskBillingCommitUncertain    = errors.New("task billing commit outcome is uncertain")
+	ErrTaskBillingStageNotCommitted  = errors.New("task billing stage did not commit")
+	errTaskBillingStageApplied       = errors.New("task billing stage already applied")
+	errTaskBillingStageNotApplied    = errors.New("task billing stage is not applied")
 
 	// These indirections keep commit-outcome ambiguity deterministic in tests.
 	// Production always uses GORM's transaction and the durable-ledger recheck.
@@ -1537,15 +1538,35 @@ func applyTaskFundingDelta(tx *gorm.DB, p TaskBillingStageParams) error {
 		return nil
 	}
 	if p.BillingSource == "subscription" {
-		if p.SubscriptionId <= 0 {
-			return errors.New("subscription billing stage requires subscription id")
+		if p.TaskType != TaskBillingTypeTask || p.SubscriptionId <= 0 || p.UserId <= 0 {
+			return ErrTaskBillingStageConflict
 		}
-		var sub UserSubscription
-		if err := lockForUpdate(tx).Where("id = ?", p.SubscriptionId).First(&sub).Error; err != nil {
+		// Apply and compensation both run with the task locked. Only use the
+		// persisted funding identity, including for callbacks after a restart.
+		var task Task
+		if err := tx.Select("id", "submit_time", "private_data").
+			Where("id = ? AND user_id = ?", p.TaskRecordId, p.UserId).First(&task).Error; err != nil {
 			return err
 		}
+		if task.PrivateData.SubscriptionId != p.SubscriptionId || task.PrivateData.BillingSource != p.BillingSource {
+			return ErrTaskBillingStageConflict
+		}
+		var sub UserSubscription
+		if err := lockForUpdate(tx).Where("id = ? AND user_id = ?", p.SubscriptionId, p.UserId).First(&sub).Error; err != nil {
+			return err
+		}
+		// Legacy task timestamps have second precision. Equal or missing
+		// timestamps cannot establish that the reservation followed a reset.
+		snapshot := task.PrivateData.SubmissionBilling
+		if snapshot != nil && snapshot.SubscriptionLastReset != nil {
+			if *snapshot.SubscriptionLastReset != sub.LastResetTime {
+				return ErrTaskSubscriptionPeriodChanged
+			}
+		} else if sub.LastResetTime > 0 && task.SubmitTime <= sub.LastResetTime {
+			return ErrTaskSubscriptionPeriodChanged
+		}
 		newUsed := sub.AmountUsed + int64(p.Delta)
-		if newUsed < 0 || newUsed > sub.AmountTotal {
+		if sub.AmountUsed < 0 || sub.AmountTotal < 0 || newUsed < 0 || (sub.AmountTotal > 0 && newUsed > sub.AmountTotal) {
 			return fmt.Errorf("subscription quota delta out of range: used=%d delta=%d total=%d", sub.AmountUsed, p.Delta, sub.AmountTotal)
 		}
 		return tx.Model(&UserSubscription{}).Where("id = ?", sub.Id).Update("amount_used", newUsed).Error
@@ -1580,7 +1601,7 @@ func applyTaskTokenDelta(tx *gorm.DB, p TaskBillingStageParams, usedDeltaOverrid
 		return 0, nil
 	}
 	var token Token
-	if err := lockForUpdate(tx).Select("id", "remain_quota", "used_quota").Where("id = ?", p.TokenId).First(&token).Error; err != nil {
+	if err := lockForUpdate(tx).Select("id", "remain_quota", "used_quota").Where("id = ? AND user_id = ?", p.TokenId, p.UserId).First(&token).Error; err != nil {
 		return 0, err
 	}
 	usedDelta := int64(p.Delta)

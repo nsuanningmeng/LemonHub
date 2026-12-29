@@ -16,26 +16,27 @@ import (
 )
 
 type Pricing struct {
-	ModelName              string                  `json:"model_name"`
-	Description            string                  `json:"description,omitempty"`
-	Icon                   string                  `json:"icon,omitempty"`
-	Tags                   string                  `json:"tags,omitempty"`
-	VendorID               int                     `json:"vendor_id,omitempty"`
-	QuotaType              int                     `json:"quota_type"`
-	ModelRatio             float64                 `json:"model_ratio"`
-	ModelPrice             float64                 `json:"model_price"`
-	OwnerBy                string                  `json:"owner_by"`
-	CompletionRatio        float64                 `json:"completion_ratio"`
-	CacheRatio             *float64                `json:"cache_ratio,omitempty"`
-	CreateCacheRatio       *float64                `json:"create_cache_ratio,omitempty"`
-	ImageRatio             *float64                `json:"image_ratio,omitempty"`
-	AudioRatio             *float64                `json:"audio_ratio,omitempty"`
-	AudioCompletionRatio   *float64                `json:"audio_completion_ratio,omitempty"`
-	EnableGroup            []string                `json:"enable_groups"`
-	SupportedEndpointTypes []constant.EndpointType `json:"supported_endpoint_types"`
-	BillingMode            string                  `json:"billing_mode,omitempty"`
-	BillingExpr            string                  `json:"billing_expr,omitempty"`
-	PricingVersion         string                  `json:"pricing_version,omitempty"`
+	ModelName              string                         `json:"model_name"`
+	Description            string                         `json:"description,omitempty"`
+	Icon                   string                         `json:"icon,omitempty"`
+	Tags                   string                         `json:"tags,omitempty"`
+	VendorID               int                            `json:"vendor_id,omitempty"`
+	QuotaType              int                            `json:"quota_type"`
+	ModelRatio             float64                        `json:"model_ratio"`
+	ModelPrice             float64                        `json:"model_price"`
+	OwnerBy                string                         `json:"owner_by"`
+	CompletionRatio        float64                        `json:"completion_ratio"`
+	CacheRatio             *float64                       `json:"cache_ratio,omitempty"`
+	CreateCacheRatio       *float64                       `json:"create_cache_ratio,omitempty"`
+	ImageRatio             *float64                       `json:"image_ratio,omitempty"`
+	AudioRatio             *float64                       `json:"audio_ratio,omitempty"`
+	AudioCompletionRatio   *float64                       `json:"audio_completion_ratio,omitempty"`
+	EnableGroup            []string                       `json:"enable_groups"`
+	SupportedEndpointTypes []constant.EndpointType        `json:"supported_endpoint_types"`
+	EndpointOverrides      map[string]common.EndpointInfo `json:"endpoint_overrides,omitempty"`
+	BillingMode            string                         `json:"billing_mode,omitempty"`
+	BillingExpr            string                         `json:"billing_expr,omitempty"`
+	PricingVersion         string                         `json:"pricing_version,omitempty"`
 }
 
 type PricingVendor struct {
@@ -252,19 +253,30 @@ func updatePricing() {
 		}
 	}
 
-	// 预加载供应商
+	// Remember inactive and deleted names so a catalog refresh never
+	// recreates an administrator's removed default vendor.
 	var vendors []Vendor
-	if err := DB.Find(&vendors).Error; err != nil {
+	if err := DB.Unscoped().Find(&vendors).Error; err != nil {
 		common.SysError("pricing vendor refresh failed")
 		return
 	}
 	vendorMap := make(map[int]*Vendor)
+	vendorIDs := make(map[string]int)
 	for i := range vendors {
-		vendorMap[vendors[i].Id] = &vendors[i]
+		v := &vendors[i]
+		if v.Status != 1 || v.DeletedAt.Valid {
+			// Explicit recreation takes precedence, independent of row order.
+			if _, exists := vendorIDs[v.Name]; !exists {
+				vendorIDs[v.Name] = 0
+			}
+			continue
+		}
+		vendorMap[v.Id] = v
+		vendorIDs[v.Name] = v.Id
 	}
 
 	// 初始化默认供应商映射
-	initDefaultVendorMapping(metaMap, vendorMap, enableAbilities)
+	initDefaultVendorMapping(metaMap, vendorMap, vendorIDs, enableAbilities)
 
 	// 构建对前端友好的供应商列表
 	vendorsList = make([]PricingVendor, 0, len(vendorMap))
@@ -305,6 +317,7 @@ func updatePricing() {
 	}
 
 	// 再补充模型自定义端点：若配置有效则追加到已有推断，不再裁剪渠道真实能力
+	modelEndpoints := make(map[string]map[string]common.EndpointInfo)
 	for modelName, meta := range metaMap {
 		if strings.TrimSpace(meta.Endpoints) == "" {
 			continue
@@ -312,12 +325,26 @@ func updatePricing() {
 		var raw map[string]interface{}
 		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
 			endpoints := modelSupportEndpointsStr[modelName]
+			overrides := make(map[string]common.EndpointInfo)
 			for k, v := range raw {
-				switch v.(type) {
-				case string, map[string]interface{}:
-					endpoints = appendPricingEndpoint(endpoints, k)
+				info := common.EndpointInfo{Method: "POST"}
+				switch val := v.(type) {
+				case string:
+					info.Path = val
+				case map[string]interface{}:
+					info.Path, _ = val["path"].(string)
+					if method, ok := val["method"].(string); ok && method != "" {
+						info.Method = strings.ToUpper(method)
+					}
+				default:
+					continue
+				}
+				endpoints = appendPricingEndpoint(endpoints, k)
+				if k != "" && info.Path != "" {
+					overrides[k] = info
 				}
 			}
+			modelEndpoints[modelName] = overrides
 			if len(endpoints) > 0 {
 				modelSupportEndpointsStr[modelName] = endpoints
 			}
@@ -334,7 +361,7 @@ func updatePricing() {
 		modelSupportEndpointTypes[model] = supportedEndpoints
 	}
 
-	// 构建全局 supportedEndpointMap（默认 + 自定义覆盖）
+	// Keep built-in paths global. A model override is scoped to its pricing row.
 	supportedEndpointMap = make(map[string]common.EndpointInfo)
 	// 1. 默认端点
 	for _, endpoints := range modelSupportEndpointTypes {
@@ -346,30 +373,19 @@ func updatePricing() {
 			}
 		}
 	}
-	// 2. 自定义端点（models 表）覆盖默认
-	for _, meta := range metaMap {
-		if strings.TrimSpace(meta.Endpoints) == "" {
-			continue
-		}
-		var raw map[string]interface{}
-		if err := common.Unmarshal([]byte(meta.Endpoints), &raw); err == nil {
-			for k, v := range raw {
-				switch val := v.(type) {
-				case string:
-					supportedEndpointMap[k] = common.EndpointInfo{Path: val, Method: "POST"}
-				case map[string]interface{}:
-					ep := common.EndpointInfo{Method: "POST"}
-					if p, ok := val["path"].(string); ok {
-						ep.Path = p
-					}
-					if m, ok := val["method"].(string); ok {
-						ep.Method = strings.ToUpper(m)
-					}
-					supportedEndpointMap[k] = ep
-				default:
-					// ignore unsupported types
-				}
+	// Preserve unambiguous custom-only types for older API clients.
+	conflicts := make(map[string]bool)
+	for _, overrides := range modelEndpoints {
+		for key, info := range overrides {
+			if _, builtIn := common.GetDefaultEndpointInfo(constant.EndpointType(key)); builtIn || conflicts[key] {
+				continue
 			}
+			if prior, exists := supportedEndpointMap[key]; exists && prior != info {
+				delete(supportedEndpointMap, key)
+				conflicts[key] = true
+				continue
+			}
+			supportedEndpointMap[key] = info
 		}
 	}
 
@@ -379,6 +395,7 @@ func updatePricing() {
 			ModelName:              model,
 			EnableGroup:            groups.Items(),
 			SupportedEndpointTypes: modelSupportEndpointTypes[model],
+			EndpointOverrides:      modelEndpoints[model],
 		}
 
 		// 补充模型元数据（描述、标签、供应商、状态）
@@ -390,7 +407,9 @@ func updatePricing() {
 			pricing.Description = meta.Description
 			pricing.Icon = meta.Icon
 			pricing.Tags = meta.Tags
-			pricing.VendorID = meta.VendorID
+			if _, enabled := vendorMap[meta.VendorID]; enabled {
+				pricing.VendorID = meta.VendorID
+			}
 		}
 		modelPrice, findPrice := ratio_setting.GetModelPrice(model, false)
 		if findPrice {

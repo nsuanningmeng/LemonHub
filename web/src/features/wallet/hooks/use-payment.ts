@@ -17,7 +17,7 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import i18next from 'i18next'
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { toast } from 'sonner'
 
 import {
@@ -95,13 +95,25 @@ export function usePayment() {
   const [calculating, setCalculating] = useState(false)
   const [processing, setProcessing] = useState(false)
   const quoteRequestId = useRef(0)
+  const pendingQuote = useRef<number | undefined>(undefined)
+
+  const clearQuoteTimer = useCallback(() => {
+    window.clearTimeout(pendingQuote.current)
+  }, [])
+
+  useEffect(() => clearQuoteTimer, [clearQuoteTimer])
+
+  const resetQuote = useCallback(() => {
+    clearQuoteTimer()
+    setAmount(0)
+    setError(null)
+    return ++quoteRequestId.current
+  }, [clearQuoteTimer])
 
   // Calculate payment amount
   const calculatePaymentAmount = useCallback(
     async (topupAmount: number, paymentType: string) => {
-      const requestId = ++quoteRequestId.current
-      setAmount(0)
-      setError(null)
+      const requestId = resetQuote()
       // Invalid edits must also supersede a payment method's pending quote.
       if (topupAmount <= 0) {
         setCalculating(false)
@@ -129,7 +141,21 @@ export function usePayment() {
         if (requestId === quoteRequestId.current) setCalculating(false)
       }
     },
-    []
+    [resetQuote]
+  )
+
+  // Clear the previous price as soon as the draft changes. Explicit preset
+  // selection and checkout still request a fresh price immediately.
+  const schedulePaymentAmount = useCallback(
+    (topupAmount: number, paymentType: string) => {
+      resetQuote()
+      setCalculating(topupAmount > 0)
+      if (topupAmount <= 0) return
+      pendingQuote.current = window.setTimeout(() => {
+        void calculatePaymentAmount(topupAmount, paymentType)
+      }, 300)
+    },
+    [calculatePaymentAmount, resetQuote]
   )
 
   // Process payment
@@ -163,7 +189,7 @@ export function usePayment() {
             toast.error(i18next.t('Payment request failed'))
             return false
           }
-          window.open(paymentUrl, '_blank', 'noopener,noreferrer')
+          window.location.assign(paymentUrl)
           toast.success(i18next.t('Redirecting to payment page...'))
           return true
         }
@@ -196,6 +222,7 @@ export function usePayment() {
     calculating,
     processing,
     calculatePaymentAmount,
+    schedulePaymentAmount,
     processPayment,
     setAmount,
   }

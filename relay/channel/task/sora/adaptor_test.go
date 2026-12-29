@@ -2,6 +2,7 @@ package sora
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"mime/multipart"
 	"net/http"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/gin-gonic/gin"
@@ -104,4 +106,71 @@ func TestSoraMalformedMultipartDoesNotBypassModelMapping(t *testing.T) {
 	body, err := (&TaskAdaptor{}).BuildRequestBody(c, info)
 	require.Error(t, err)
 	assert.Nil(t, body)
+}
+
+func TestSoraDefaultsMatchReservedSeconds(t *testing.T) {
+	previous := constant.TaskPricePatches
+	constant.TaskPricePatches = []string{"per-call"}
+	t.Cleanup(func() { constant.TaskPricePatches = previous })
+	for _, tc := range []struct{ name, model, origin, action, seconds, duration, want string }{
+		{"official default", "sora-2", "sora-2", "", "", "", "4"},
+		{"mapped default", "sora-2-pro", "mapped-model", "", "", "", "4"},
+		{"other provider default", "sora-v3-pro", "sora-v3-pro", "", "", "", ""},
+		{"explicit seconds", "sora-2", "sora-2", "", "8", "", "8"},
+		{"duration already present", "sora-2", "sora-2", "", "", "12", ""},
+		{"per call", "sora-2", "per-call", "", "", "", ""},
+		{"remix", "sora-2", "sora-2", constant.TaskActionRemix, "", "", ""},
+	} {
+		for _, multipartBody := range []bool{true, false} {
+			t.Run(fmt.Sprintf("%s/multipart=%v", tc.name, multipartBody), func(t *testing.T) {
+				payload := map[string]string{"model": tc.origin, "prompt": "pond"}
+				if tc.seconds != "" {
+					payload["seconds"] = tc.seconds
+				}
+				if tc.duration != "" {
+					payload["duration"] = tc.duration
+				}
+				var buf bytes.Buffer
+				contentType := "application/json"
+				if multipartBody {
+					writer := multipart.NewWriter(&buf)
+					for key, value := range payload {
+						require.NoError(t, writer.WriteField(key, value))
+					}
+					require.NoError(t, writer.Close())
+					contentType = writer.FormDataContentType()
+				} else {
+					b, err := common.Marshal(payload)
+					require.NoError(t, err)
+					buf.Write(b)
+				}
+				c, _ := gin.CreateTestContext(httptest.NewRecorder())
+				c.Request = httptest.NewRequest(http.MethodPost, "/v1/videos", &buf)
+				c.Request.Header.Set("Content-Type", contentType)
+				defer common.CleanupBodyStorage(c)
+				info := &relaycommon.RelayInfo{OriginModelName: tc.origin, ChannelMeta: &relaycommon.ChannelMeta{UpstreamModelName: tc.model}}
+				info.TaskRelayInfo = &relaycommon.TaskRelayInfo{Action: tc.action}
+				adaptor := &TaskAdaptor{}
+				c.Set("task_request", relaycommon.TaskSubmitReq{Model: tc.origin, Seconds: tc.seconds})
+				info.PriceData.ReplaceOtherRatios(adaptor.EstimateBilling(c, info))
+				body, err := adaptor.BuildRequestBody(c, info)
+				require.NoError(t, err)
+				if multipartBody {
+					req := httptest.NewRequest(http.MethodPost, "/v1/videos", body)
+					req.Header.Set("Content-Type", adaptor.multipartContentType)
+					require.NoError(t, req.ParseMultipartForm(1024))
+					defer req.MultipartForm.RemoveAll()
+					assert.Equal(t, tc.want, req.PostFormValue("seconds"))
+					assert.Equal(t, tc.duration, req.PostFormValue("duration"))
+				} else {
+					b, err := io.ReadAll(body)
+					require.NoError(t, err)
+					var sent map[string]string
+					require.NoError(t, common.Unmarshal(b, &sent))
+					assert.Equal(t, tc.want, sent["seconds"])
+					assert.Equal(t, tc.duration, sent["duration"])
+				}
+			})
+		}
+	}
 }

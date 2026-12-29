@@ -11,6 +11,7 @@ import (
 
 	"github.com/Calcium-Ion/go-epay/epay"
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -260,4 +261,35 @@ func setupStripeTopUpProvider(t *testing.T, priceJSON string) <-chan url.Values 
 	t.Cleanup(provider.Close)
 	stripeCheckoutBackend = newStripeCheckoutBackend(provider.Client(), provider.URL)
 	return requests
+}
+
+func TestRequestEpayKeepsQuotedUnitsWhenDisplayChanges(t *testing.T) {
+	db, user := setupTopUpRequest(t)
+	gateway := newEpayQueryTLSServer(t, http.NotFoundHandler())
+	site := model.Site{Name: "unit-change", Status: model.SiteStatusNormal,
+		WalletBalance: 10000, DiscountRate: model.DiscountRateBase,
+		PayConfig: fmt.Sprintf(`{"epay_id":"1001","epay_key":"test-key","pay_address":%q,"pay_methods":["alipay"]}`, gateway.URL)}
+	require.NoError(t, db.Create(&site).Error)
+	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
+	// The wallet preflight runs after pricing and before the order is persisted.
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:change_units", func(tx *gorm.DB) {
+		if tx.Statement.Table == "sites" {
+			operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeUSD
+		}
+	}))
+	recorder := httptest.NewRecorder()
+	ctx, _ := gin.CreateTestContext(recorder)
+	ctx.Set("id", user.Id)
+	common.SetContextKey(ctx, constant.ContextKeySite, &site)
+	common.SetContextKey(ctx, constant.ContextKeySiteId, site.Id)
+	ctx.Request = httptest.NewRequest(http.MethodPost, "https://wallet.example.invalid/api/user/pay", strings.NewReader(`{"amount":500000,"payment_method":"alipay"}`))
+
+	RequestEpay(ctx)
+
+	require.Equal(t, operation_setting.QuotaDisplayTypeUSD, operation_setting.GetQuotaDisplayType())
+	require.Contains(t, recorder.Body.String(), `"message":"success"`)
+	var order model.TopUp
+	require.NoError(t, db.First(&order).Error)
+	assert.Equal(t, 1.0, order.Money)
+	assert.EqualValues(t, 1, order.Amount)
 }

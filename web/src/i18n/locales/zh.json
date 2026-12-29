@@ -3418,6 +3418,7 @@
     "Leave empty to use username": "留空以使用用户名",
     "Leave the final split empty as the fallback for models not matched above.": "将最后一个分流留空作为兜底，用于匹配前面未命中的模型。",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "只有最后一个兜底分流可以留空；它会匹配前面未命中的客户端模型。",
+    "Leave this field blank only if you have never set a password.": "仅在首次设置密码时留空。",
     "Leave this field unchanged to preserve it, or replace or clear it explicitly.": "保持此字段不变可保留现有配置，也可以明确替换或清除它。",
     "Leave warning and suspension messages blank for defaults. Each template accepts up to 1024 bytes.": "警告与禁用邮件留空时使用默认模板，每个模板最多 1024 字节。",
     "Ledger": "采购账本",

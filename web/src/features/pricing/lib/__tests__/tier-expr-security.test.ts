@@ -150,3 +150,36 @@ describe('billing expression preview security', () => {
     }
   })
 })
+
+describe('empty-request billing preview', () => {
+  test.each([
+    ['header("x-fast") == ""', true],
+    ['has(header("x-fast"), "fast")', false],
+    ['param("service_tier") == "priority"', false],
+    ['param("service_tier") == ""', false],
+    ['param("n") == nil', true],
+    ['param("n") != nil && param("n") > 5', false],
+    ['has(param("messages"), "null")', false],
+    ['has("priority", "prio")', true],
+    ['has("priority", "")', false],
+  ] as const)('evaluates %s without any request data', (condition, matched) => {
+    const expression = `tier("base", p) * (${condition} ? 2 : 1)`
+    expect(evalExprLocally(expression, 100, 10, extras)).toEqual({
+      cost: matched ? 200 : 100,
+      matchedTier: 'base',
+      error: null,
+    })
+  })
+
+  test.each([
+    'param("n") > 0 ? 1 : 2',
+    'param("n") * 100',
+    'has(unknownCall(), "test") ? 1 : 2',
+    'true ? p : header(1)',
+    'false ? param() : 1',
+    'has("abc", 1) ? p : c',
+    'has("abc", "a")',
+  ])('rejects unpriced or invalid request expressions: %s', (expression) => {
+    expect(evalExprLocally(expression, 100, 10, extras).error).toBeTruthy()
+  })
+})

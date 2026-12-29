@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/i18n"
 	"github.com/QuantumNous/new-api/model"
 	relaycommon "github.com/QuantumNous/new-api/relay/common"
@@ -2368,4 +2369,197 @@ func TestSettle_NonPerCallBilling_AppliesAdaptorAdjustment(t *testing.T) {
 
 func (s *taskSubmissionBillingRecorder) ReserveBeforeSubmit(targetQuota int) error {
 	return s.Reserve(targetQuota)
+}
+
+func TestTaskPollingLogsKeepSubmissionIdentity(t *testing.T) {
+	for _, refund := range []bool{false, true} {
+		t.Run(fmt.Sprintf("refund=%v", refund), func(t *testing.T) {
+			truncate(t)
+			const userID, channelID, quota = 91, 91, 125
+			seedUser(t, userID, 1000)
+			seedChannel(t, channelID)
+			task := makeTask(userID, channelID, quota, 0, BillingSourceWallet, 0)
+			task.PrivateData.AggregateUsageState = ""
+			info := &relaycommon.RelayInfo{UserId: userID, Billing: &taskSubmissionBillingRecorder{taskID: task.TaskID, preConsumedQuota: quota}}
+			info.PriceData.ModelRatio = 0.5
+			info.PriceData.CompletionRatio = 140.25
+			task.PrivateData.BillingContext.ModelRatio = info.PriceData.ModelRatio
+			ctx := taskBillingTestContext()
+			common.SetContextKey(ctx, constant.ContextKeySiteId, 8)
+			ctx.Set(common.RequestIdKey, "gateway-req")
+			ctx.Set(common.UpstreamRequestIdKey, "provider-req")
+			require.NoError(t, PersistAndSettleTaskSubmission(ctx, info, task))
+			// Poll without the original HTTP context, even after a process restart.
+			reloaded := &model.Task{ID: task.ID}
+			for i := 0; i < 2; i++ {
+				if refund {
+					require.True(t, RefundTaskQuota(context.Background(), reloaded, "failed"))
+				} else {
+					RecalculateTaskQuota(context.Background(), reloaded, 150, "adjust")
+				}
+			}
+			require.EqualValues(t, 1, countLogs(t))
+			log := getLastLog(t)
+			require.NotNil(t, log)
+			assert.Equal(t, "gateway-req", log.RequestId)
+			assert.Equal(t, "provider-req", log.UpstreamRequestId)
+			assert.Equal(t, 8, log.SiteId)
+			require.NotNil(t, reloaded.PrivateData.BillingContext.CompletionRatio)
+			assert.Equal(t, 140.25, *reloaded.PrivateData.BillingContext.CompletionRatio)
+		})
+	}
+}
+
+func TestTaskTokenSettlementUsesSnapshotOutputPrice(t *testing.T) {
+	for _, tc := range []struct {
+		name                string
+		ratio               float64
+		total, output, want int
+	}{
+		{"mixed", 3, 100, 40, 540},
+		{"all output", 2.5, 100, 100, 750},
+		{"zero output price", 0, 100, 100, 0},
+		{"no breakdown", 3, 100, 0, 300},
+		{"inconsistent breakdown", 3, 100, 120, 300},
+		{"negative output", 3, 100, -10, 300},
+		{"no total", 3, 0, 30, 100},
+		{"negative total", 3, -1, 30, 100},
+		{"overflows quota", 3, common.MaxQuota, 30, 100},
+		{"legacy snapshot", 3, 100, 50, 300},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const uid, token, channel, held, initial = 92, 92, 92, 100, 10000
+			seedUser(t, uid, initial)
+			seedChannel(t, channel)
+			seedToken(t, token, uid, "test-task-pricing", initial)
+			seedChargedAccounting(t, uid, channel, token, held, 1)
+			task := makeTask(uid, channel, held, token, BillingSourceWallet, 0)
+			raw := fmt.Sprintf(`{"model_ratio":0.5,"completion_ratio":%v,"group_ratio":2,"other_ratios":{"size":3},"origin_model_name":"test-model"}`, tc.ratio)
+			require.NoError(t, common.Unmarshal([]byte(raw), task.PrivateData.BillingContext))
+			if tc.name == "legacy snapshot" {
+				task.PrivateData.BillingContext.CompletionRatio = nil
+			}
+			require.NoError(t, model.DB.Create(task).Error)
+			var saved model.Task
+			require.NoError(t, model.DB.First(&saved, task.ID).Error)
+			result := &relaycommon.TaskInfo{Status: model.TaskStatusSuccess, TotalTokens: tc.total, CompletionTokens: tc.output}
+			for range 2 {
+				settleTaskBillingOnComplete(context.Background(), &mockAdaptor{}, &saved, result)
+			}
+			assert.Equal(t, tc.want, getTaskQuota(t, task.ID))
+			assert.Equal(t, initial+held-tc.want, getUserQuota(t, uid))
+			assert.Equal(t, initial+held-tc.want, getTokenRemainQuota(t, token))
+			assertLegacyUsageAccountingUnchanged(t, uid, token, channel, tc.want, 1)
+			if tc.want != held {
+				assert.EqualValues(t, 1, countLogs(t))
+			} else {
+				assert.Zero(t, countLogs(t))
+			}
+		})
+	}
+}
+
+func TestSubscriptionTaskFundingIsolation(t *testing.T) {
+	for _, tc := range []struct {
+		name                            string
+		owner                           int
+		limit, used, resetAt, submitted int64
+		target                          int
+	}{
+		{"refund after renewal", 1, 1000, 150, 200, 100, 0},
+		{"extra charge after renewal", 1, 1000, 150, 200, 100, 140},
+		{"refund with ambiguous legacy timestamp", 1, 1000, 150, 200, 200, 0},
+		{"another subscriber", 2, 1000, 150, 0, 100, 0},
+		{"unlimited subscription", 1, 0, 150, 100, 200, 140},
+		{"unlimited refund", 1, 0, 150, 100, 200, 0},
+		{"unlimited overflow", 1, 0, math.MaxInt64 - 1, 100, 200, 140},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			const userID, tokenID, channelID, subID, initial = 1, 2, 3, 4, 100
+			seedUser(t, userID, 900)
+			seedToken(t, tokenID, userID, "subscription-task", 900)
+			seedChannel(t, channelID)
+			seedSubscription(t, subID, tc.owner, tc.limit, tc.used)
+			require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", subID).Update("last_reset_time", tc.resetAt).Error)
+			seedChargedAccounting(t, userID, channelID, tokenID, initial, 1)
+			task := makeTask(userID, channelID, initial, tokenID, BillingSourceSubscription, subID)
+			task.SubmitTime = tc.submitted
+			require.NoError(t, model.DB.Create(task).Error)
+
+			for attempt := 0; attempt < 2; attempt++ {
+				if tc.target == 0 {
+					RefundTaskQuota(context.Background(), task, "subscription task failed")
+				} else {
+					RecalculateTaskQuota(context.Background(), task, tc.target, "subscription task completed")
+				}
+			}
+			var saved model.Task
+			require.NoError(t, model.DB.First(&saved, task.ID).Error)
+			assert.Equal(t, 900, getUserQuota(t, userID))
+			if tc.limit == 0 && tc.used == 150 {
+				assert.True(t, saved.BillingReady())
+				assert.Equal(t, tc.used+int64(tc.target-initial), getSubscriptionUsed(t, subID))
+				assert.Equal(t, 1000-tc.target, getTokenRemainQuota(t, tokenID))
+				assert.Equal(t, tc.target, saved.Quota)
+				return
+			}
+			assert.Equal(t, model.TaskBillingStatusManualReview, saved.BillingStatus)
+			assert.Equal(t, initial, saved.Quota)
+			assert.Equal(t, tc.used, getSubscriptionUsed(t, subID))
+			assert.Equal(t, 900, getTokenRemainQuota(t, tokenID))
+			assertLegacyUsageAccountingUnchanged(t, userID, tokenID, channelID, initial, 1)
+			var rows int64
+			require.NoError(t, model.DB.Model(&model.TaskBillingLedger{}).Where("task_record_id = ?", task.ID).Count(&rows).Error)
+			assert.Zero(t, rows)
+		})
+	}
+}
+
+func TestSubscriptionTaskReservationSnapshotSurvivesRestart(t *testing.T) {
+	const userID, tokenID, channelID, subID, initial = 1, 2, 3, 4, 100
+	for _, tc := range []struct {
+		name           string
+		reservedPeriod int64
+		tokenOwner     int
+		manual         bool
+	}{
+		{"same period as submission", 200, userID, false},
+		{"reset after reservation before upstream returned", 0, userID, true},
+		{"task linked to a different user's token", 200, userID + 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			truncate(t)
+			seedUser(t, userID, 900)
+			seedToken(t, tokenID, tc.tokenOwner, "subscription-owner", 900)
+			seedChannel(t, channelID)
+			seedSubscription(t, subID, userID, 500, 150)
+			require.NoError(t, model.DB.Model(&model.UserSubscription{}).Where("id = ?", subID).Update("last_reset_time", 200).Error)
+			seedChargedAccounting(t, userID, channelID, tokenID, initial, 1)
+			task := makeTask(userID, channelID, initial, tokenID, BillingSourceSubscription, subID)
+			task.SubmitTime = 201
+			session := &BillingSession{funding: &SubscriptionFunding{subscriptionId: subID, lastResetTime: tc.reservedPeriod}, preConsumedQuota: initial, fundingConsumed: initial, tokenConsumed: initial}
+			snapshot := session.taskSubmissionBillingSnapshot(initial, "")
+			task.PrivateData.SubmissionBilling = &snapshot
+			require.NoError(t, model.DB.Create(task).Error)
+			var restarted model.Task
+			require.NoError(t, model.DB.First(&restarted, task.ID).Error)
+			require.NotNil(t, restarted.PrivateData.SubmissionBilling)
+			require.NotNil(t, restarted.PrivateData.SubmissionBilling.SubscriptionLastReset)
+			require.Equal(t, tc.reservedPeriod, *restarted.PrivateData.SubmissionBilling.SubscriptionLastReset)
+			refunded := RefundTaskQuota(context.Background(), &restarted, "subscription task failed")
+			assert.Equal(t, !tc.manual, refunded)
+			assert.Equal(t, 900, getUserQuota(t, userID))
+			if tc.manual {
+				assert.Equal(t, model.TaskBillingStatusManualReview, restarted.BillingStatus)
+				assert.EqualValues(t, 150, getSubscriptionUsed(t, subID))
+				assert.Equal(t, 900, getTokenRemainQuota(t, tokenID))
+				assertLegacyUsageAccountingUnchanged(t, userID, tokenID, channelID, initial, 1)
+			} else {
+				assert.EqualValues(t, 50, getSubscriptionUsed(t, subID))
+				assert.Equal(t, 1000, getTokenRemainQuota(t, tokenID))
+			}
+		})
+	}
 }

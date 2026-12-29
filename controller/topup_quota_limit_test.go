@@ -116,7 +116,7 @@ func TestSiteTopupCostMilliRejectsUnrepresentableCost(t *testing.T) {
 		{"negative discount", 30000, -1, 0},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			assert.Equal(t, test.want, siteTopupCostMilli(test.money, test.discountRate))
+			assert.Equal(t, test.want, model.SiteTopupCostMilli(test.money, test.discountRate))
 		})
 	}
 }
@@ -196,7 +196,7 @@ func TestTopUpQuotaValidation(t *testing.T) {
 	for _, tc := range testCases {
 		t.Run(tc.name, func(t *testing.T) {
 			operation_setting.GetGeneralSetting().QuotaDisplayType = tc.displayType
-			quota, err := getTopUpQuota(tc.amount)
+			quota, err := currentTopUpUnits().getTopUpQuota(tc.amount)
 			if tc.wantErr {
 				require.Error(t, err)
 				return
@@ -205,6 +205,12 @@ func TestTopUpQuotaValidation(t *testing.T) {
 			assert.Equal(t, tc.wantQuota, quota)
 		})
 	}
+}
+
+func TestTopUpQuotaRejectsUnstorableUnitCount(t *testing.T) {
+	units := topUpUnits{tokens: true, quotaPerUnit: 1e-20}
+	_, err := units.getTopUpQuota(1)
+	require.ErrorIs(t, err, common.ErrWalletQuotaOutOfRange)
 }
 
 func TestValidateTopUpQuotaReturnsMaximumAmount(t *testing.T) {
@@ -221,15 +227,15 @@ func TestValidateTopUpQuotaReturnsMaximumAmount(t *testing.T) {
 		Div(decimal.NewFromFloat(common.QuotaPerUnit)).
 		Floor().IntPart()
 
-	_, err := validateTopUpQuota(maxAmount)
+	_, err := currentTopUpUnits().validateTopUpQuota(maxAmount)
 	require.NoError(t, err)
-	_, err = validateTopUpQuota(maxAmount + 1)
+	_, err = currentTopUpUnits().validateTopUpQuota(maxAmount + 1)
 	require.EqualError(t, err, "单笔充值数量不能大于 18014398509")
 
 	operation_setting.GetGeneralSetting().QuotaDisplayType = operation_setting.QuotaDisplayTypeTokens
-	_, err = validateTopUpQuota(common.MaxWalletQuota)
+	_, err = currentTopUpUnits().validateTopUpQuota(common.MaxWalletQuota)
 	require.NoError(t, err)
-	_, err = validateTopUpQuota(common.MaxWalletQuota + 1)
+	_, err = currentTopUpUnits().validateTopUpQuota(common.MaxWalletQuota + 1)
 	require.EqualError(t, err, "单笔充值数量不能大于 9007199254740991")
 }
 
@@ -243,8 +249,8 @@ func TestMinimumTopUpAmountPreservesLargeTokenMinimum(t *testing.T) {
 		operation_setting.GetGeneralSetting().QuotaDisplayType = oldDisplayType
 	})
 
-	assert.Equal(t, int64(2_500_000_000), getMinimumTopUpAmount(5000))
-	assert.Greater(t, getMinimumTopUpAmount(common.MaxWalletQuota), int64(common.MaxWalletQuota), "an invalid minimum must reject all representable payments")
+	assert.Equal(t, int64(2_500_000_000), currentTopUpUnits().getMinimumTopUpAmount(5000))
+	assert.Greater(t, currentTopUpUnits().getMinimumTopUpAmount(common.MaxWalletQuota), int64(common.MaxWalletQuota), "an invalid minimum must reject all representable payments")
 }
 
 func TestRequestAmountRejectsTopUpThatCannotBeSettled(t *testing.T) {

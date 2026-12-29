@@ -113,11 +113,15 @@ func (m Properties) Value() (driver.Value, error) {
 }
 
 type TaskPrivateData struct {
-	Key            string `json:"key,omitempty"`
-	IsMultiKey     *bool  `json:"is_multi_key,omitempty"`
-	KeyIndex       *int   `json:"key_index,omitempty"`
-	UpstreamTaskID string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
-	ResultURL      string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
+	// Preserve the submission's tenant and correlation IDs for background settlement.
+	SiteId            int    `json:"site_id,omitempty"`
+	RequestId         string `json:"request_id,omitempty"`
+	UpstreamRequestId string `json:"upstream_request_id,omitempty"`
+	Key               string `json:"key,omitempty"`
+	IsMultiKey        *bool  `json:"is_multi_key,omitempty"`
+	KeyIndex          *int   `json:"key_index,omitempty"`
+	UpstreamTaskID    string `json:"upstream_task_id,omitempty"` // 上游真实 task ID
+	ResultURL         string `json:"result_url,omitempty"`       // 任务成功后的结果 URL（视频地址等）
 	// 计费上下文：用于异步退款/差额结算（轮询阶段读取）
 	BillingSource  string              `json:"billing_source,omitempty"`  // "wallet" 或 "subscription"
 	SubscriptionId int                 `json:"subscription_id,omitempty"` // 订阅 ID，用于订阅退款
@@ -137,6 +141,7 @@ const (
 	TaskAggregateUsageLegacyUnknown = "legacy_unknown"
 
 	TaskBillingStatusPending      = "settlement_pending"
+	TaskBillingStatusCompleting   = "completion_pending"
 	TaskBillingStatusReconciling  = "reconciliation_pending"
 	TaskBillingStatusReady        = "ready"
 	TaskBillingStatusManualReview = "manual_review"
@@ -152,14 +157,16 @@ const (
 // between upstream acceptance and billing readiness. It contains accounting
 // amounts and uncertainty markers only; no credentials are persisted.
 type TaskSubmissionBilling struct {
-	PreConsumedQuota int    `json:"pre_consumed_quota"`
-	TargetQuota      int    `json:"target_quota"`
-	FundingQuota     int    `json:"funding_quota"`
-	TokenQuota       int    `json:"token_quota"`
-	FundingUncertain bool   `json:"funding_uncertain,omitempty"`
-	TokenUncertain   bool   `json:"token_uncertain,omitempty"`
-	Failure          string `json:"failure,omitempty"`
-	UpdatedAt        int64  `json:"updated_at"`
+	// Snapshot taken under the reservation lock. Zero is a valid initial period.
+	SubscriptionLastReset *int64 `json:"subscription_last_reset,omitempty"`
+	PreConsumedQuota      int    `json:"pre_consumed_quota"`
+	TargetQuota           int    `json:"target_quota"`
+	FundingQuota          int    `json:"funding_quota"`
+	TokenQuota            int    `json:"token_quota"`
+	FundingUncertain      bool   `json:"funding_uncertain,omitempty"`
+	TokenUncertain        bool   `json:"token_uncertain,omitempty"`
+	Failure               string `json:"failure,omitempty"`
+	UpdatedAt             int64  `json:"updated_at"`
 }
 
 // TaskBillingOperation is the durable admin-facing snapshot for a terminal
@@ -200,6 +207,8 @@ func taskBillingReadyScope(query *gorm.DB) *gorm.DB {
 
 // TaskBillingContext 记录任务提交时的计费参数，以便轮询阶段可以重新计算额度。
 type TaskBillingContext struct {
+	// nil means an older total-only snapshot. An explicit zero prices output for free.
+	CompletionRatio *float64           `json:"completion_ratio,omitempty"`
 	ModelPrice      float64            `json:"model_price,omitempty"`       // 模型单价
 	GroupRatio      float64            `json:"group_ratio,omitempty"`       // 分组倍率
 	ModelRatio      float64            `json:"model_ratio,omitempty"`       // 模型倍率
@@ -441,7 +450,7 @@ func GetTimedOutUnfinishedTasks(cutoffUnix int64, limit int) []*Task {
 // settling task that happened to run for longer than the grace period.
 func GetStalePendingBillingTasks(cutoffUnix int64, limit int) []*Task {
 	var tasks []*Task
-	err := DB.Where("billing_status IN ?", []string{TaskBillingStatusPending, TaskBillingStatusReconciling}).
+	err := DB.Where("billing_status IN ?", []string{TaskBillingStatusPending, TaskBillingStatusCompleting, TaskBillingStatusReconciling}).
 		Where("updated_at < ?", cutoffUnix).
 		Order("submit_time").
 		Limit(limit).
@@ -469,8 +478,8 @@ func (t *Task) MarkBillingManualReview(reason string) (bool, error) {
 		t.PrivateData.SubmissionBilling.UpdatedAt = common.GetTimestamp()
 	}
 	result := DB.Model(&Task{}).
-		Where("id = ? AND billing_status IN ?", t.ID,
-			[]string{TaskBillingStatusPending, TaskBillingStatusReconciling}).
+		Where("id = ? AND billing_status = ?", t.ID, t.BillingStatus).
+		Where("billing_status IN ?", []string{TaskBillingStatusPending, TaskBillingStatusCompleting, TaskBillingStatusReconciling}).
 		Updates(map[string]interface{}{
 			"billing_status": TaskBillingStatusManualReview,
 			"private_data":   t.PrivateData,
@@ -493,14 +502,17 @@ func (t *Task) BeginBillingReconciliation(operation TaskBillingOperation) (bool,
 	now := common.GetTimestamp()
 	operation.UpdatedAt = now
 	t.PrivateData.BillingOperation = &operation
-	result := DB.Model(&Task{}).
-		Where("id = ? AND (billing_status IS NULL OR billing_status = ? OR billing_status = ?)",
-			t.ID, "", TaskBillingStatusReady).
-		Updates(map[string]interface{}{
-			"billing_status": TaskBillingStatusReconciling,
-			"private_data":   t.PrivateData,
-			"updated_at":     now,
-		})
+	query := DB.Model(&Task{}).Where("id = ?", t.ID)
+	if t.BillingStatus == TaskBillingStatusCompleting {
+		query = query.Where("billing_status = ? AND status = ?", TaskBillingStatusCompleting, TaskStatusSuccess)
+	} else {
+		query = taskBillingReadyScope(query)
+	}
+	result := query.Updates(map[string]interface{}{
+		"billing_status": TaskBillingStatusReconciling,
+		"private_data":   t.PrivateData,
+		"updated_at":     now,
+	})
 	if result.Error != nil {
 		return false, result.Error
 	}
@@ -515,8 +527,12 @@ func (t *Task) CompleteBillingReconciliation() (bool, error) {
 	if t == nil || t.ID <= 0 {
 		return false, errors.New("task must be persisted before billing reconciliation")
 	}
+	expected := TaskBillingStatusReconciling
+	if t.BillingStatus == TaskBillingStatusCompleting {
+		expected = TaskBillingStatusCompleting
+	}
 	result := DB.Model(&Task{}).
-		Where("id = ? AND billing_status = ?", t.ID, TaskBillingStatusReconciling).
+		Where("id = ? AND billing_status = ?", t.ID, expected).
 		Updates(map[string]interface{}{
 			"billing_status": TaskBillingStatusReady,
 			"updated_at":     common.GetTimestamp(),

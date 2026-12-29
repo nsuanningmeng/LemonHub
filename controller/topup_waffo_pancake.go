@@ -14,7 +14,6 @@ import (
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting"
-	"github.com/QuantumNous/new-api/setting/operation_setting"
 	"github.com/gin-gonic/gin"
 	"github.com/shopspring/decimal"
 	"github.com/thanhpk/randstr"
@@ -36,7 +35,8 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
+	units := currentTopUpUnits()
+	if units.rejectInvalidTopUpQuota(c, id, req.Amount) {
 		return
 	}
 
@@ -46,7 +46,7 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 		return
 	}
 
-	payMoney := getWaffoPancakePayMoney(req.Amount, group)
+	payMoney := units.calculateTopUpPayMoney(req.Amount, setting.WaffoPancakeUnitPrice, group)
 	if rejectInvalidTopUpPayMoney(c, payMoney) {
 		return
 	}
@@ -56,24 +56,6 @@ func RequestWaffoPancakeAmount(c *gin.Context) {
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "success", "data": fmt.Sprintf("%.2f", payMoney)})
-}
-
-func getWaffoPancakePayMoney(amount int64, group string) float64 {
-	return calculateTopUpPayMoney(amount, setting.WaffoPancakeUnitPrice, group)
-}
-
-func normalizeWaffoPancakeTopUpAmount(amount int64) int64 {
-	if operation_setting.GetQuotaDisplayType() != operation_setting.QuotaDisplayTypeTokens {
-		return amount
-	}
-
-	normalized := decimal.NewFromInt(amount).
-		Div(decimal.NewFromFloat(common.QuotaPerUnit)).
-		IntPart()
-	if normalized < 1 {
-		return 1
-	}
-	return normalized
 }
 
 func formatWaffoPancakeAmount(payMoney float64) string {
@@ -351,7 +333,8 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 	id := c.GetInt("id")
-	if rejectInvalidTopUpQuota(c, id, req.Amount) {
+	units := currentTopUpUnits()
+	if units.rejectInvalidTopUpQuota(c, id, req.Amount) {
 		return
 	}
 
@@ -367,7 +350,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 		return
 	}
 
-	payMoney := getWaffoPancakePayMoney(req.Amount, group)
+	payMoney := units.calculateTopUpPayMoney(req.Amount, setting.WaffoPancakeUnitPrice, group)
 	if rejectInvalidTopUpPayMoney(c, payMoney) {
 		return
 	}
@@ -380,7 +363,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	topUp := &model.TopUp{
 		SiteId:          middleware.GetRequestSiteId(c),
 		UserId:          id,
-		Amount:          normalizeWaffoPancakeTopUpAmount(req.Amount),
+		Amount:          units.billingUnits(req.Amount).IntPart(),
 		Money:           payMoney,
 		TradeNo:         tradeNo,
 		PaymentMethod:   model.PaymentMethodWaffoPancake,
@@ -408,8 +391,7 @@ func RequestWaffoPancakePay(c *gin.Context) {
 	})
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Waffo Pancake 创建结账会话失败 user_id=%d trade_no=%s reason=sdk_error", id, tradeNo))
-		topUp.Status = common.TopUpStatusFailed
-		_ = topUp.Update()
+		_ = model.UpdatePendingTopUpStatus(topUp.TradeNo, topUp.PaymentProvider, common.TopUpStatusFailed)
 		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
 		return
 	}
@@ -496,7 +478,7 @@ func WaffoPancakeWebhook(c *gin.Context) {
 				c.String(http.StatusServiceUnavailable, "retry")
 				return
 			}
-			c.String(http.StatusOK, "OK")
+			c.String(http.StatusUnprocessableEntity, "order rejected")
 			return
 		}
 		LockOrder(tradeNo)
@@ -513,9 +495,6 @@ func WaffoPancakeWebhook(c *gin.Context) {
 
 	tradeNo, err := service.ResolveWaffoPancakeTradeNo(event)
 	if err != nil {
-		// LogError (not LogWarn): covers order-not-found and buyer-identity
-		// mismatch — both warrant human attention. 200 OK so Waffo doesn't
-		// retry a permanently-unresolvable webhook.
 		logger.LogError(c.Request.Context(), fmt.Sprintf(
 			"Waffo Pancake webhook 订单解析失败 event_id=%q order_id=%q client_ip=%s reason=order_resolution_failed",
 			event.ID, event.Data.OrderID, c.ClientIP(),
@@ -524,7 +503,7 @@ func WaffoPancakeWebhook(c *gin.Context) {
 			c.String(http.StatusServiceUnavailable, "retry")
 			return
 		}
-		c.String(http.StatusOK, "OK")
+		c.String(http.StatusUnprocessableEntity, "order rejected")
 		return
 	}
 

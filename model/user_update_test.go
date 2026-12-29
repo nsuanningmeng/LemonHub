@@ -547,3 +547,66 @@ func checkExactAccountEmail(t *testing.T, db *gorm.DB) {
 	require.ErrorIs(t, (&User{Username: address, Password: "new-password-123"}).ValidateAndFill(), ErrInvalidCredentials)
 	require.ErrorIs(t, ResetUserPasswordByEmail(address, "second-password", 0), ErrEmailAmbiguous)
 }
+
+func TestNewUserAffiliateCodesAndLegacyLinks(t *testing.T) {
+	setupUserUpdateTestState(t)
+	inviter := User{Username: "old-inviter", AffCode: "Ab12"}
+	require.NoError(t, DB.Create(&inviter).Error)
+	direct := User{Username: "aff-direct"}
+	require.NoError(t, direct.Insert(inviter.Id))
+	oauth := User{Username: "aff-oauth"}
+	require.NoError(t, DB.Transaction(func(tx *gorm.DB) error {
+		return oauth.InsertWithTx(tx, inviter.Id)
+	}))
+	for _, account := range []User{direct, oauth} {
+		require.Regexp(t, "^[A-Za-z0-9]{16}$", account.AffCode)
+		assert.Equal(t, inviter.Id, account.InviterId)
+		id, err := GetUserIdByAffCode(account.AffCode)
+		require.NoError(t, err)
+		assert.Equal(t, account.Id, id)
+	}
+	code, err := GetOrCreateAffCode(inviter.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "Ab12", code)
+	id, err := GetUserIdByAffCode("Ab12")
+	require.NoError(t, err)
+	assert.Equal(t, inviter.Id, id)
+}
+
+func TestMissingAffiliateCodeReturnsConcurrentWinnerWithoutAccountOverwrite(t *testing.T) {
+	setupUserUpdateTestState(t)
+	user := User{Username: "missing-aff", Quota: 100, AffQuota: 25}
+	require.NoError(t, DB.Create(&user).Error)
+	const callback = "test:affiliate_claim_race"
+	// Simulate another request claiming the empty code and updating the wallet
+	// after this request's read but before its conditional write.
+	require.NoError(t, DB.Callback().Update().Before("gorm:update").Register(callback, func(tx *gorm.DB) {
+		r := tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE users SET aff_code = ?, quota = ?, aff_quota = ?, display_name = ? WHERE id = ?",
+			"Win1", 137, 38, "fresh", user.Id)
+		tx.AddError(r.Error)
+	}))
+	t.Cleanup(func() { _ = DB.Callback().Update().Remove(callback) })
+	code, err := GetOrCreateAffCode(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, "Win1", code)
+	var stored User
+	require.NoError(t, DB.First(&stored, user.Id).Error)
+	assert.Equal(t, "Win1", stored.AffCode)
+	assert.Equal(t, 137, stored.Quota)
+	assert.Equal(t, 38, stored.AffQuota)
+	assert.Equal(t, "fresh", stored.DisplayName)
+}
+
+func TestMissingAffiliateCodeBackfillsLegacyNullOnce(t *testing.T) {
+	setupUserUpdateTestState(t)
+	user := User{Username: "null-aff", Quota: 100}
+	require.NoError(t, DB.Create(&user).Error)
+	require.NoError(t, DB.Model(&user).UpdateColumn("aff_code", nil).Error)
+	code, err := GetOrCreateAffCode(user.Id)
+	require.NoError(t, err)
+	require.Regexp(t, "^[A-Za-z0-9]{16}$", code)
+	repeated, err := GetOrCreateAffCode(user.Id)
+	require.NoError(t, err)
+	assert.Equal(t, code, repeated)
+	assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
+}

@@ -46,7 +46,11 @@ func sweepTimedOutTasks(ctx context.Context) {
 	const pendingBillingGraceSeconds = int64(300)
 	pendingCutoff := time.Now().Unix() - pendingBillingGraceSeconds
 	for _, task := range model.GetStalePendingBillingTasks(pendingCutoff, 100) {
-		marked, err := task.MarkBillingManualReview("submission_interrupted_before_billing_ready")
+		reason := "submission_interrupted_before_billing_ready"
+		if task.BillingStatus == model.TaskBillingStatusCompleting {
+			reason = "completion_interrupted_before_billing_ready"
+		}
+		marked, err := task.MarkBillingManualReview(reason)
 		if err != nil {
 			logger.LogError(ctx, fmt.Sprintf("mark stale pending task billing for review %s: %v", task.TaskID, err))
 			continue
@@ -570,16 +574,20 @@ func ApplyVideoTaskResult(ctx context.Context, adaptor TaskPollingAdaptor, task 
 
 	taskResult := &relaycommon.TaskInfo{}
 	// try parse as New API response format
-	var responseItems taskdto.TaskResponse[model.Task]
+	var responseItems taskdto.TaskResponse[taskdto.TaskDto]
 	if err = common.Unmarshal(responseBody, &responseItems); err == nil && responseItems.IsSuccess() {
 		logger.LogDebug(ctx, "updateVideoSingleTask parsed as new api response format: %+v", responseItems)
 		t := responseItems.Data
 		taskResult.TaskID = t.TaskID
-		taskResult.Status = string(t.Status)
-		taskResult.Url = t.GetResultURL()
+		taskResult.Status = t.Status
+		taskResult.Url = t.ResultURL
+		if taskResult.Url == "" {
+			// Older instances carried a successful result URL in fail_reason.
+			legacy := model.Task{Status: model.TaskStatus(t.Status), FailReason: t.FailReason}
+			taskResult.Url = legacy.GetResultURL()
+		}
 		taskResult.Progress = t.Progress
 		taskResult.Reason = t.FailReason
-		task.Data = t.Data
 	} else if taskResult, err = adaptor.ParseTaskResult(responseBody); err != nil {
 		return fmt.Errorf("parseTaskResult failed for task %s: %w", taskId, err)
 	}
@@ -668,6 +676,13 @@ func ApplyVideoTaskResult(ctx context.Context, adaptor TaskPollingAdaptor, task 
 
 	isDone := task.Status == model.TaskStatusSuccess || task.Status == model.TaskStatusFailure
 	if isDone && snap.Status != task.Status {
+		// Publish success and the billing hold together. Otherwise a manual
+		// subscription reset can run before the final price is calculated.
+		bc := task.PrivateData.BillingContext
+		if shouldSettle && task.PrivateData.BillingSource == BillingSourceSubscription && (bc == nil || !bc.PerCallBilling) {
+			task.BillingStatus = model.TaskBillingStatusCompleting
+			task.UpdatedAt = now
+		}
 		won, err := task.UpdateWithStatus(snap.Status)
 		if err != nil {
 			return fmt.Errorf("update task %s: %w", task.TaskID, err)
@@ -747,9 +762,13 @@ func settleTaskBillingOnComplete(ctx context.Context, adaptor TaskPollingAdaptor
 		return
 	}
 	// 2. 回退到 token 重算
-	if taskResult.TotalTokens > 0 {
-		RecalculateTaskQuotaByTokens(ctx, task, taskResult.TotalTokens)
+	if taskResult.TotalTokens > 0 && recalculateTaskQuotaByUsage(ctx, task, taskResult.TotalTokens, taskResult.CompletionTokens) {
 		return
 	}
 	// 3. 无调整，保持预扣额度
+	if task.BillingStatus == model.TaskBillingStatusCompleting {
+		if won, err := task.CompleteBillingReconciliation(); err != nil || !won {
+			logger.LogError(ctx, fmt.Sprintf("cannot release task completion hold %s: won=%t error=%v", task.TaskID, won, err))
+		}
+	}
 }

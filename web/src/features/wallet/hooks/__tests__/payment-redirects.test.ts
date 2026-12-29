@@ -66,7 +66,7 @@ test.each(['stripe', 'creem', 'waffo', 'pancake'] as const)(
   }
 )
 
-test.each(['stripe', 'creem', 'waffo'] as const)(
+test.each(['creem', 'waffo'] as const)(
   '%s opens a valid checkout without an opener and accepts a null window handle',
   async (provider) => {
     const url = 'https://pay.example.com/checkout?session=payment-test'
@@ -87,23 +87,29 @@ test.each(['stripe', 'creem', 'waffo'] as const)(
   }
 )
 
-test('Pancake keeps its same-tab checkout navigation after URL validation', async () => {
-  const originalUrl = window.location.href
-  const checkoutUrl = new URL('#wallet-checkout', originalUrl).href
-  vi.spyOn(api, 'post').mockResolvedValue({
-    data: { message: 'success', data: { checkout_url: checkoutUrl } },
-  })
-  const open = vi.spyOn(window, 'open').mockReturnValue(null)
-  const { result } = renderHook(usePaymentRedirects)
-
-  try {
-    await act(async () => {
-      expect(await result.current.pancake()).toBe(true)
+test.each(['stripe', 'pancake'] as const)(
+  '%s navigates in the current tab after URL validation without requiring a popup',
+  async (provider) => {
+    const originalUrl = window.location.href
+    const checkoutUrl = new URL('#wallet-checkout', originalUrl).href
+    vi.spyOn(api, 'post').mockResolvedValue({
+      data: {
+        message: 'success',
+        data: { checkout_url: checkoutUrl, pay_link: checkoutUrl },
+      },
     })
+    const open = vi.spyOn(window, 'open').mockReturnValue(null)
+    const { result } = renderHook(usePaymentRedirects)
 
-    expect(window.location.href).toBe(checkoutUrl)
-    expect(open).not.toHaveBeenCalled()
-  } finally {
-    window.history.replaceState(null, '', originalUrl)
+    try {
+      await act(async () => {
+        expect(await result.current[provider]()).toBe(true)
+      })
+
+      expect(window.location.href).toBe(checkoutUrl)
+      expect(open).not.toHaveBeenCalled()
+    } finally {
+      window.history.replaceState(null, '', originalUrl)
+    }
   }
-})
+)

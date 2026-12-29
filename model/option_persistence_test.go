@@ -350,3 +350,84 @@ func TestOptionStorageErrorsKeepDriverValuesPrivate(t *testing.T) {
 		})
 	}
 }
+
+func TestStoredPricingOptionsPreferCanonicalKeys(t *testing.T) {
+	for _, reverse := range []bool{false, true} {
+		t.Run(map[bool]string{false: "canonical first", true: "legacy first"}[reverse], func(t *testing.T) {
+			db := optionPersistenceDB(t)
+			group, special := ratio_setting.GroupRatio2JSONString(), ratio_setting.GroupGroupRatio2JSONString()
+			display := operation_setting.GetQuotaDisplayType()
+			t.Cleanup(func() {
+				require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(group))
+				require.NoError(t, ratio_setting.UpdateGroupGroupRatioByJSONString(special))
+				operation_setting.GetGeneralSetting().QuotaDisplayType = display
+			})
+			canonical := []Option{
+				{Key: "GroupRatio", Value: `{"vip":0.5}`},
+				{Key: "GroupGroupRatio", Value: `{"default":{"vip":0.3}}`},
+				{Key: "general_setting.quota_display_type", Value: "CNY"},
+			}
+			legacy := []Option{
+				{Key: "group_ratio_setting.group_ratio", Value: `{"vip":3}`},
+				{Key: "group_ratio_setting.group_group_ratio", Value: `{"default":{"vip":2}}`},
+				{Key: "DisplayInCurrencyEnabled", Value: "true"},
+			}
+			rows := append(canonical, legacy...)
+			if reverse {
+				rows = append(legacy, canonical...)
+			}
+			require.NoError(t, db.Create(&rows).Error)
+			for _, load := range []func() error{InitOptionMap, loadOptionsFromDatabase} {
+				require.NoError(t, load())
+				assert.Equal(t, 0.5, ratio_setting.GetGroupRatio("vip"))
+				ratio, ok := ratio_setting.GetGroupGroupRatio("default", "vip")
+				require.True(t, ok)
+				assert.Equal(t, 0.3, ratio)
+				assert.Equal(t, "CNY", operation_setting.GetQuotaDisplayType())
+				assert.Equal(t, "CNY", common.OptionMap["general_setting.quota_display_type"])
+				for _, row := range rows {
+					assert.Equal(t, row.Value, requireOptionValue(t, db, row.Key))
+				}
+			}
+		})
+	}
+}
+
+func TestLegacyCurrencyOptionWithoutDisplayType(t *testing.T) {
+	db := optionPersistenceDB(t)
+	before := operation_setting.GetQuotaDisplayType()
+	t.Cleanup(func() { operation_setting.GetGeneralSetting().QuotaDisplayType = before })
+	require.NoError(t, db.Create(&Option{Key: "DisplayInCurrencyEnabled", Value: "false"}).Error)
+	require.NoError(t, InitOptionMap())
+	assert.Equal(t, "TOKENS", operation_setting.GetQuotaDisplayType())
+	assert.Equal(t, "TOKENS", common.OptionMap["general_setting.quota_display_type"])
+	require.NoError(t, UpdateOption("general_setting.quota_display_type", "CUSTOM"))
+	require.NoError(t, loadOptionsFromDatabase())
+	assert.Equal(t, "CUSTOM", operation_setting.GetQuotaDisplayType())
+	assert.Equal(t, "true", common.OptionMap["DisplayInCurrencyEnabled"])
+	require.NoError(t, UpdateOption("DisplayInCurrencyEnabled", "false"))
+	require.NoError(t, loadOptionsFromDatabase())
+	assert.Equal(t, "TOKENS", operation_setting.GetGeneralSetting().QuotaDisplayType)
+	require.NoError(t, UpdateOptionsBulk(map[string]string{"DisplayInCurrencyEnabled": "true", quotaDisplayOption: "CNY"}))
+	require.NoError(t, loadOptionsFromDatabase())
+	assert.Equal(t, "CNY", operation_setting.GetGeneralSetting().QuotaDisplayType)
+}
+
+func TestGroupPolicyReadyUsesAuthoritativePricingKey(t *testing.T) {
+	db := optionPersistenceDB(t)
+	previous := ratio_setting.GroupRatio2JSONString()
+	t.Cleanup(func() { require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(previous)) })
+	require.NoError(t, ratio_setting.UpdateGroupRatioByJSONString(`{"default":1}`))
+	const alias = "group_ratio_setting.group_ratio"
+	require.NoError(t, db.Create(&Option{Key: alias, Value: `{"legacy":1}`}).Error)
+	// Before a node reloads, a newly registered group must wait even on
+	// installations which still have only the legacy key.
+	require.False(t, GroupPolicyReady("legacy"))
+	require.NoError(t, db.Create(&Option{Key: "GroupRatio", Value: `{"renamed":0}`}).Error)
+	require.False(t, GroupPolicyReady("renamed"))
+	require.True(t, GroupPolicyReady("legacy"))
+	require.NoError(t, loadOptionsFromDatabase())
+	require.True(t, GroupPolicyReady("renamed"))
+	require.True(t, GroupPolicyReady("legacy"))
+	require.Equal(t, `{"legacy":1}`, requireOptionValue(t, db, alias))
+}

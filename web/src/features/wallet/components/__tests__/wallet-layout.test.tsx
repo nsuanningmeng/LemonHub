@@ -188,7 +188,7 @@ test('subscription comparisons keep long plan names readable and retain purchase
   expect(within(limited).getByRole('heading', { name: title })).toHaveClass(
     'wrap-anywhere'
   )
-  expect(within(limited).getByText('$8798765432123456.00')).toHaveClass(
+  expect(within(limited).getByText('8798765432123456.00')).toHaveClass(
     'wrap-anywhere'
   )
   const benefits = within(limited).getByRole('list')

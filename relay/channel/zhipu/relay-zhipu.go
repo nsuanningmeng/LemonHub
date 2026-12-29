@@ -1,7 +1,6 @@
 package zhipu
 
 import (
-	"bufio"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -154,71 +153,39 @@ func streamMetaResponseZhipu2OpenAI(zhipuResponse *ZhipuStreamMetaResponse) (*dt
 }
 
 func zhipuStreamHandler(c *gin.Context, info *relaycommon.RelayInfo, resp *http.Response) (*dto.Usage, *types.NewAPIError) {
+	ctx := c.Request.Context()
+	defer helper.CloseStreamOnCancel(ctx, resp.Body)()
 	var usage *dto.Usage
+	var text strings.Builder
 	scanner := helper.NewStreamScanner(resp.Body)
-	scanner.Split(bufio.ScanLines)
-	dataChan := make(chan string)
-	metaChan := make(chan string)
-	stopChan := make(chan bool)
-	go func() {
-		for scanner.Scan() {
-			data := scanner.Text()
-			lines := strings.Split(data, "\n")
-			for i, line := range lines {
-				if len(line) < 5 {
-					continue
-				}
-				if line[:5] == "data:" {
-					dataChan <- line[5:]
-					if i != len(lines)-1 {
-						dataChan <- "\n"
-					}
-				} else if line[:5] == "meta:" {
-					metaChan <- line[5:]
-				}
-			}
-		}
-		if err := scanner.Err(); err != nil {
-			common.SysLog("error reading stream: " + err.Error())
-		}
-		stopChan <- true
-	}()
 	helper.SetEventStreamHeaders(c)
-	c.Stream(func(w io.Writer) bool {
-		select {
-		case data := <-dataChan:
-			response := streamResponseZhipu2OpenAI(data)
-			response.Model = info.PublicResponseModelName(response.Model)
-			jsonResponse, err := json.Marshal(response)
-			if err != nil {
-				common.SysLog("error marshalling stream response: " + err.Error())
-				return true
+	for ctx.Err() == nil && scanner.Scan() {
+		line := scanner.Text()
+		var response *dto.ChatCompletionsStreamResponse
+		var delivered string
+		if data, ok := strings.CutPrefix(line, "data:"); ok {
+			response = streamResponseZhipu2OpenAI(data)
+			delivered = data
+		} else if data, ok := strings.CutPrefix(line, "meta:"); ok {
+			var meta ZhipuStreamMetaResponse
+			if err := common.UnmarshalJsonStr(data, &meta); err != nil {
+				continue
 			}
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
-			return true
-		case data := <-metaChan:
-			var zhipuResponse ZhipuStreamMetaResponse
-			err := json.Unmarshal([]byte(data), &zhipuResponse)
-			if err != nil {
-				common.SysLog("error unmarshalling stream response: " + err.Error())
-				return true
-			}
-			response, zhipuUsage := streamMetaResponseZhipu2OpenAI(&zhipuResponse)
-			response.Model = info.PublicResponseModelName(response.Model)
-			jsonResponse, err := json.Marshal(response)
-			if err != nil {
-				common.SysLog("error marshalling stream response: " + err.Error())
-				return true
-			}
-			usage = zhipuUsage
-			c.Render(-1, common.CustomEvent{Data: "data: " + string(jsonResponse)})
-			return true
-		case <-stopChan:
-			c.Render(-1, common.CustomEvent{Data: "data: [DONE]"})
-			return false
+			response, usage = streamMetaResponseZhipu2OpenAI(&meta)
+		} else {
+			continue
 		}
-	})
-	service.CloseResponseBodyGracefully(resp)
+		response.Model = info.PublicResponseModelName(response.Model)
+		if err := helper.ObjectData(c, response); err != nil {
+			return helper.InterruptedTextStream(c, info, text.String(), usage)
+		}
+		text.WriteString(delivered)
+	}
+	// Only a parsed meta frame terminates this protocol. Truncated text
+	// still needs partial settlement, even if the transport ended cleanly.
+	if usage == nil || ctx.Err() != nil || scanner.Err() != nil || helper.Done(c) != nil {
+		return helper.InterruptedTextStream(c, info, text.String(), usage)
+	}
 	return usage, nil
 }
 

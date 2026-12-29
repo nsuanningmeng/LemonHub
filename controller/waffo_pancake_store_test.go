@@ -44,13 +44,18 @@ func pancakeWebhookSigningKey(t *testing.T) *rsa.PrivateKey {
 
 func signedPancakeWebhook(t *testing.T, key *rsa.PrivateKey, storeID, tradeNo string, userID int, timestamp time.Time) (string, string) {
 	t.Helper()
+	return signPancakeOrder(t, key, storeID, timestamp, map[string]any{
+		"orderId": "ORD_store_test", "orderMerchantExternalId": tradeNo,
+		"merchantProvidedBuyerIdentity": service.WaffoPancakeBuyerIdentityFromUserID(userID),
+		"amount":                        "3.00", "currency": "USD", "taxAmount": "0",
+	})
+}
+
+func signPancakeOrder(t *testing.T, key *rsa.PrivateKey, storeID string, timestamp time.Time, data map[string]any) (string, string) {
+	t.Helper()
 	body, err := common.Marshal(map[string]any{
 		"id": "pancake-store-event", "eventType": "order.completed", "storeId": storeID, "mode": "prod",
-		"data": map[string]any{
-			"orderId": "ORD_store_test", "orderMerchantExternalId": tradeNo,
-			"merchantProvidedBuyerIdentity": service.WaffoPancakeBuyerIdentityFromUserID(userID),
-			"amount":                        "3.00", "currency": "USD", "taxAmount": "0",
-		},
+		"data": data,
 	})
 	require.NoError(t, err)
 	ts := strconv.FormatInt(timestamp.UnixMilli(), 10)
@@ -205,5 +210,87 @@ func TestPancakeWebhookStoreBindingProtectsWalletAndSubscription(t *testing.T) {
 				assert.Equal(t, wantSubscriptions, subscriptions)
 			})
 		}
+	}
+}
+
+func TestPancakeSignedEmailIdentityRequiresMatchingOrderAndCreditsOnce(t *testing.T) {
+	key := pancakeWebhookSigningKey(t)
+	store, merchant := setting.WaffoPancakeStoreID, setting.WaffoPancakeMerchantID
+	privateKey, product := setting.WaffoPancakePrivateKey, setting.WaffoPancakeProductID
+	t.Cleanup(func() {
+		setting.WaffoPancakeStoreID, setting.WaffoPancakeMerchantID = store, merchant
+		setting.WaffoPancakePrivateKey, setting.WaffoPancakeProductID = privateKey, product
+	})
+	setting.WaffoPancakeMerchantID, setting.WaffoPancakePrivateKey = "merchant", "configured"
+	setting.WaffoPancakeStoreID, setting.WaffoPancakeProductID = "STO_ours", "PRO_ours"
+	confirmPaymentComplianceForTest(t)
+	router := gin.New()
+	router.POST("/webhook/:env", WaffoPancakeWebhook)
+	for _, kind := range []string{"wallet", "subscription"} {
+		t.Run(kind, func(t *testing.T) {
+			db, user := setupStripeWebhookRetry(t)
+			require.NoError(t, db.AutoMigrate(&model.SubscriptionPlan{}, &model.UserSubscription{}))
+			const email = "paid@example.org"
+			require.NoError(t, db.Model(&user).Update("email", email).Error)
+			tradeNo := "WAFFO_PANCAKE-wallet"
+			if kind == "subscription" {
+				tradeNo = "WAFFO_PANCAKE_SUB-plan"
+				plan := model.SubscriptionPlan{Title: "Subscription", PriceAmount: 3, Currency: "USD", Enabled: true,
+					DurationUnit: model.SubscriptionDurationDay, DurationValue: 1, TotalAmount: 100}
+				require.NoError(t, db.Create(&plan).Error)
+				order := model.SubscriptionOrder{TradeNo: tradeNo, UserId: user.Id, PlanId: plan.Id,
+					PaymentProvider: model.PaymentProviderWaffoPancake, PaymentMethod: model.PaymentMethodWaffoPancake, Status: common.TopUpStatusPending}
+				require.NoError(t, order.InsertWithPlanSnapshot(&plan))
+			} else {
+				require.NoError(t, db.Create(&model.TopUp{TradeNo: tradeNo, UserId: user.Id, Amount: 3, Money: 3,
+					PaymentProvider: model.PaymentProviderWaffoPancake, PaymentMethod: model.PaymentMethodWaffoPancake, Status: common.TopUpStatusPending}).Error)
+			}
+			paymentStatus := "succeeded"
+			deliver := func(ref, identity, buyer, money, currency string) int {
+				body, signature := signPancakeOrder(t, key, "STO_ours", time.Now(), map[string]any{
+					"orderId": "ORD_email", "orderMerchantExternalId": ref,
+					"orderStatus": "completed", "paymentStatus": paymentStatus,
+					"buyerEmail": buyer, "merchantProvidedBuyerIdentity": identity,
+					"amount": money, "currency": currency, "taxAmount": "0",
+				})
+				request := httptest.NewRequest(http.MethodPost, "/webhook/prod", strings.NewReader(body))
+				request.Header.Set("X-Waffo-Signature", signature)
+				recorder := httptest.NewRecorder()
+				router.ServeHTTP(recorder, request)
+				return recorder.Code
+			}
+			assert.GreaterOrEqual(t, deliver(tradeNo+"-missing", email, email, "3", "USD"), 400)
+			assert.GreaterOrEqual(t, deliver(tradeNo, "other@example.org", "other@example.org", "3", "USD"), 400)
+			assert.GreaterOrEqual(t, deliver(tradeNo, email, "other@example.org", "3", "USD"), 400)
+			assert.GreaterOrEqual(t, deliver(tradeNo, email, email, "3", "CNY"), 400)
+			assert.GreaterOrEqual(t, deliver(tradeNo, email, email, "2.999", "USD"), 400)
+			assert.GreaterOrEqual(t, deliver(tradeNo, service.WaffoPancakeBuyerIdentityFromUserID(user.Id), email, "0.01", "USD"), 400)
+			paymentStatus = "pending"
+			assert.Equal(t, http.StatusUnprocessableEntity, deliver(tradeNo, email, email, "3", "USD"))
+			paymentStatus = "succeeded"
+			var paid, subscriptions int64
+			var stored model.User
+			require.NoError(t, db.Model(&model.TopUp{}).Where("status = ?", common.TopUpStatusSuccess).Count(&paid).Error)
+			assert.Zero(t, paid)
+			require.NoError(t, db.First(&stored, user.Id).Error)
+			assert.Equal(t, user.Quota, stored.Quota)
+			require.NoError(t, db.Model(&model.UserSubscription{}).Count(&subscriptions).Error)
+			assert.Zero(t, subscriptions)
+
+			for range 2 {
+				require.Equal(t, http.StatusOK, deliver(tradeNo, email, email, "3.00", "USD"))
+			}
+			require.NoError(t, db.Model(&model.TopUp{}).Where("trade_no = ? AND user_id = ? AND status = ?", tradeNo, user.Id, common.TopUpStatusSuccess).Count(&paid).Error)
+			assert.EqualValues(t, 1, paid)
+			require.NoError(t, db.Model(&model.UserSubscription{}).Where("user_id = ?", user.Id).Count(&subscriptions).Error)
+			require.NoError(t, db.First(&stored, user.Id).Error)
+			if kind == "subscription" {
+				assert.EqualValues(t, 1, subscriptions)
+				assert.Equal(t, user.Quota, stored.Quota)
+			} else {
+				assert.Zero(t, subscriptions)
+				assert.Equal(t, user.Quota+int(3*common.QuotaPerUnit), stored.Quota)
+			}
+		})
 	}
 }

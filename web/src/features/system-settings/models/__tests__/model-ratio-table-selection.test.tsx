@@ -1,3 +1,13 @@
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
 /*
 Copyright (C) 2023-2026 QuantumNous
 
@@ -16,20 +26,15 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import {
-  fireEvent,
-  render,
-  screen,
-  waitFor,
-  within,
-} from '@testing-library/react'
-import userEvent from '@testing-library/user-event'
+import { createRef } from 'react'
 import { afterEach, expect, it, vi } from 'vitest'
 
 import { api } from '@/lib/api'
 
-import { ModelRatioVisualEditor } from '../model-ratio-visual-editor'
+import {
+  ModelRatioVisualEditor,
+  type ModelRatioVisualEditorHandle,
+} from '../model-ratio-visual-editor'
 
 let client: QueryClient | undefined
 
@@ -40,7 +45,8 @@ afterEach(() => {
   vi.restoreAllMocks()
 })
 
-async function renderEditor(onChange = vi.fn()) {
+async function renderEditor(onChange = vi.fn(), modelPrice = '{}') {
+  const editor = createRef<ModelRatioVisualEditorHandle>()
   vi.spyOn(api, 'get').mockImplementation(async (url) => {
     if (url === '/api/pricing') {
       return { data: { success: true, data: [], vendors: [] } }
@@ -58,7 +64,8 @@ async function renderEditor(onChange = vi.fn()) {
   const view = render(
     <QueryClientProvider client={client}>
       <ModelRatioVisualEditor
-        savedModelPrice='{}'
+        ref={editor}
+        savedModelPrice={modelPrice}
         savedModelRatio={modelRatio}
         savedCacheRatio='{}'
         savedCreateCacheRatio='{}'
@@ -68,7 +75,7 @@ async function renderEditor(onChange = vi.fn()) {
         savedAudioCompletionRatio='{}'
         savedBillingMode='{}'
         savedBillingExpr='{}'
-        modelPrice='{}'
+        modelPrice={modelPrice}
         modelRatio={modelRatio}
         cacheRatio='{}'
         createCacheRatio='{}'
@@ -87,7 +94,7 @@ async function renderEditor(onChange = vi.fn()) {
   // The real page has pricing metadata loaded long before the user drags over
   // a model name, so settle the pricing query before interacting.
   await waitFor(() => expect(queryClient.isFetching()).toBe(0))
-  return view
+  return { ...view, editor }
 }
 
 // A drag-select ends with mousedown/mouseup inside the row and the browser
@@ -155,3 +162,20 @@ it.each([
     )
   }
 )
+
+it('removes a previous fixed price when saving per-token pricing', async () => {
+  const onChange = vi.fn()
+  const user = userEvent.setup()
+  const { editor } = await renderEditor(onChange, '{"fixed-model":0.01}')
+  const row = screen.getByRole('row', { name: /fixed-model/ })
+  await user.click(within(row).getByRole('button', { name: 'Edit' }))
+  await user.click(screen.getByRole('tab', { name: 'Per-token' }))
+  fireEvent.change(screen.getByPlaceholderText('3'), { target: { value: '6' } })
+  await act(async () => {
+    expect(await editor.current?.commitOpenEditor()).toBe(true)
+  })
+
+  expect(onChange).toHaveBeenCalledWith('ModelPrice', '{}')
+  const saved = onChange.mock.calls.find(([key]) => key === 'ModelRatio')
+  expect(JSON.parse(saved?.[1] ?? '{}')).toHaveProperty('fixed-model', 3)
+})

@@ -3418,6 +3418,7 @@
     "Leave empty to use username": "Để trống để sử dụng tên người dùng",
     "Leave the final split empty as the fallback for models not matched above.": "Để nhánh cuối trống làm dự phòng cho các model chưa khớp ở trên.",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "Chỉ để trống cho nhánh dự phòng cuối cùng; nhánh này nhận các model client chưa khớp ở trên.",
+    "Leave this field blank only if you have never set a password.": "Chỉ để trống mục này nếu bạn chưa từng đặt mật khẩu.",
     "Leave this field unchanged to preserve it, or replace or clear it explicitly.": "Giữ nguyên trường này để bảo toàn cấu hình, hoặc chủ động thay thế hay xóa cấu hình đó.",
     "Leave warning and suspension messages blank for defaults. Each template accepts up to 1024 bytes.": "Leave warning and suspension messages blank for defaults. Each template accepts up to 1024 bytes.",
     "Ledger": "Sổ cái giao dịch",

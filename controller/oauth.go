@@ -4,7 +4,6 @@ import (
 	"crypto/hmac"
 	"errors"
 	"net/http"
-	"strconv"
 	"strings"
 	"time"
 
@@ -368,6 +367,16 @@ func handleOAuthBind(c *gin.Context, provider oauth.Provider, pendingFlow *model
 	})
 }
 
+// Sparse primary keys and concurrent sign-ups make max(id)+1 unreliable.
+// Keep the site-scoped unique index as the final arbiter of ownership.
+func newExternalUsername(prefix string) string {
+	const suffixLength = 12
+	if len(prefix) > model.UserNameMaxLength-suffixLength {
+		prefix = "oauth_"
+	}
+	return prefix + common.GetRandomString(suffixLength)
+}
+
 // findOrCreateOAuthUser finds existing user or creates new user
 func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *oauth.OAuthUser, affiliateCode string) (*model.User, error) {
 	user := &model.User{}
@@ -415,16 +424,13 @@ func findOrCreateOAuthUser(c *gin.Context, provider oauth.Provider, oauthUser *o
 		return nil, &OAuthRegistrationDisabledError{}
 	}
 
-	// Set up new user
-	user.Username = provider.GetProviderPrefix() + strconv.Itoa(model.GetMaxUserId()+1)
-
-	if oauthUser.Username != "" {
+	if oauthUser.Username != "" && len(oauthUser.Username) <= model.UserNameMaxLength {
 		if exists, err := model.CheckUserExistOrDeleted(oauthUser.Username, "", siteId); err == nil && !exists {
-			// 防止索引退化
-			if len(oauthUser.Username) <= model.UserNameMaxLength {
-				user.Username = oauthUser.Username
-			}
+			user.Username = oauthUser.Username
 		}
+	}
+	if user.Username == "" {
+		user.Username = newExternalUsername(provider.GetProviderPrefix())
 	}
 
 	if oauthUser.DisplayName != "" {

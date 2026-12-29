@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
@@ -54,6 +55,21 @@ func PersistAndSettleTaskSubmission(c *gin.Context, info *relaycommon.RelayInfo,
 	}
 	if info == nil {
 		return errors.New("relay info is nil")
+	}
+	if c != nil {
+		task.PrivateData.SiteId = common.GetContextKeyInt(c, constant.ContextKeySiteId)
+		task.PrivateData.RequestId = c.GetString(common.RequestIdKey)
+		// The provider controls this header. Reject invalid metadata before storing
+		// the task JSON or writing either log's varchar(128) field.
+		upstreamID := c.GetString(common.UpstreamRequestIdKey)
+		if !utf8.ValidString(upstreamID) || utf8.RuneCountInString(upstreamID) > 128 || strings.ContainsRune(upstreamID, '\x00') {
+			upstreamID = ""
+			c.Set(common.UpstreamRequestIdKey, "")
+		}
+		task.PrivateData.UpstreamRequestId = upstreamID
+	}
+	if bc := task.PrivateData.BillingContext; bc != nil && !bc.PerCallBilling && info.PriceData.ModelRatio > 0 {
+		bc.CompletionRatio = common.GetPointer(info.PriceData.CompletionRatio)
 	}
 	tokenCharged := !info.IsPlayground && info.TokenId > 0
 	task.TokenCharged = common.GetPointer(tokenCharged)
@@ -205,50 +221,17 @@ func LogTaskConsumption(c *gin.Context, info *relaycommon.RelayInfo, task *model
 
 // resolveTokenKey 通过 TokenId 运行时获取令牌 Key（用于 Redis 缓存操作）。
 // 如果令牌已被删除或查询失败，返回空字符串。
-func resolveTokenKey(ctx context.Context, tokenId int, taskID string) string {
+func resolveTokenKey(ctx context.Context, tokenId, userId int, taskID string) string {
 	token, err := model.GetTokenById(tokenId)
 	if err != nil {
 		logger.LogWarn(ctx, fmt.Sprintf("获取令牌 key 失败 (tokenId=%d, task=%s): %s", tokenId, taskID, err.Error()))
 		return ""
 	}
+	if token.UserId != userId || userId <= 0 {
+		logger.LogWarn(ctx, fmt.Sprintf("task token owner mismatch (tokenId=%d, task=%s)", tokenId, taskID))
+		return ""
+	}
 	return token.Key
-}
-
-// taskIsSubscription 判断任务是否通过订阅计费。
-func taskIsSubscription(task *model.Task) bool {
-	return task.PrivateData.BillingSource == BillingSourceSubscription && task.PrivateData.SubscriptionId > 0
-}
-
-// taskAdjustFunding 调整任务的资金来源（钱包或订阅），delta > 0 表示扣费，delta < 0 表示退还。
-func taskAdjustFunding(task *model.Task, delta int) error {
-	if taskIsSubscription(task) {
-		return model.PostConsumeUserSubscriptionDelta(task.PrivateData.SubscriptionId, int64(delta))
-	}
-	if delta > 0 {
-		return model.DecreaseUserQuota(task.UserId, delta, false)
-	}
-	return model.IncreaseUserQuota(task.UserId, -delta, false)
-}
-
-// taskAdjustTokenQuota 调整任务的令牌额度，delta > 0 表示扣费，delta < 0 表示退还。
-// 需要通过 resolveTokenKey 运行时获取 key（不从 PrivateData 中读取）。
-func taskAdjustTokenQuota(ctx context.Context, task *model.Task, delta int) {
-	if task.PrivateData.TokenId <= 0 || delta == 0 {
-		return
-	}
-	tokenKey := resolveTokenKey(ctx, task.PrivateData.TokenId, task.TaskID)
-	if tokenKey == "" {
-		return
-	}
-	var err error
-	if delta > 0 {
-		err = model.DecreaseTokenQuota(task.PrivateData.TokenId, tokenKey, delta)
-	} else {
-		err = model.IncreaseTokenQuota(task.PrivateData.TokenId, tokenKey, -delta)
-	}
-	if err != nil {
-		logger.LogWarn(ctx, fmt.Sprintf("调整令牌额度失败 (delta=%d, task=%s): %s", delta, task.TaskID, err.Error()))
-	}
 }
 
 // taskBillingOther 从 task 的 BillingContext 构建日志 Other 字段。
@@ -259,6 +242,9 @@ func taskBillingOther(task *model.Task) map[string]interface{} {
 		other["model_price"] = bc.ModelPrice
 		if bc.ModelRatio > 0 {
 			other["model_ratio"] = bc.ModelRatio
+		}
+		if bc.CompletionRatio != nil {
+			other["completion_ratio"] = *bc.CompletionRatio
 		}
 		other["group_ratio"] = bc.GroupRatio
 		if priceData := taskBillingContextPriceData(bc); priceData != nil {
@@ -465,7 +451,7 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	}
 	tokenKey := ""
 	if task.TokenBillingEnabled() {
-		tokenKey = resolveTokenKey(ctx, tokenId, task.TaskID)
+		tokenKey = resolveTokenKey(ctx, tokenId, task.UserId, task.TaskID)
 		if tokenKey == "" {
 			markTaskBillingOperationManual(ctx, task, baseStage, quota, "refund_token_key_unavailable",
 				model.TaskBillingStageStateNotApplied, model.TaskBillingStageStateNotApplied)
@@ -490,7 +476,11 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 		if !errors.Is(err, model.ErrTaskBillingCommitUncertain) {
 			fundingMissingState = model.TaskBillingStageStateNotApplied
 		}
-		markTaskBillingOperationManual(ctx, task, baseStage, quota, "refund_funding_failed",
+		failure := "refund_funding_failed"
+		if errors.Is(err, model.ErrTaskSubscriptionPeriodChanged) {
+			failure = "subscription_period_changed"
+		}
+		markTaskBillingOperationManual(ctx, task, baseStage, quota, failure,
 			fundingMissingState, model.TaskBillingStageStateNotApplied)
 		logger.LogWarn(ctx, fmt.Sprintf("退还资金来源失败 task %s: %s", task.TaskID, err.Error()))
 		return false
@@ -546,15 +536,18 @@ func RefundTaskQuota(ctx context.Context, task *model.Task, reason string) bool 
 	other["task_id"] = task.TaskID
 	other["reason"] = reason
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   model.LogTypeRefund,
-		Content:   "",
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     quota,
-		TokenId:   tokenId,
-		Group:     task.Group,
-		Other:     other,
+		SiteId:            task.PrivateData.SiteId,
+		RequestId:         task.PrivateData.RequestId,
+		UpstreamRequestId: task.PrivateData.UpstreamRequestId,
+		UserId:            task.UserId,
+		LogType:           model.LogTypeRefund,
+		Content:           "",
+		ChannelId:         task.ChannelId,
+		ModelName:         taskModelName(task),
+		Quota:             quota,
+		TokenId:           tokenId,
+		Group:             task.Group,
+		Other:             other,
 	})
 
 	return true
@@ -582,8 +575,11 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		logger.LogError(ctx, fmt.Sprintf("cannot read task billing marker %s: %s", task.TaskID, err.Error()))
 		return
 	}
+	completing := task.BillingStatus == model.TaskBillingStatusCompleting &&
+		persisted.BillingStatus == model.TaskBillingStatusCompleting &&
+		persisted.Status == model.TaskStatusSuccess && persisted.PrivateData.BillingSource == BillingSourceSubscription
 	*task = persisted
-	if !task.BillingReady() {
+	if !task.BillingReady() && !completing {
 		logger.LogError(ctx, fmt.Sprintf("cannot automatically settle task %s while billing status is %s", task.TaskID, task.BillingStatus))
 		return
 	}
@@ -608,6 +604,13 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	}
 
 	operation := fmt.Sprintf("settle:%d", actualQuota)
+	// A completed adjustment has already changed the persisted baseline.
+	// Replaying it as a zero-delta operation would conflict with its journal.
+	if previous := task.PrivateData.BillingOperation; quotaDelta == 0 && previous != nil &&
+		previous.Operation == operation && previous.TargetQuota == actualQuota &&
+		previous.FinalizeStage == model.TaskBillingStageStateApplied {
+		return
+	}
 	tokenId := 0
 	if task.TokenBillingEnabled() {
 		tokenId = task.PrivateData.TokenId
@@ -632,7 +635,7 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 	}
 	tokenKey := ""
 	if task.TokenBillingEnabled() {
-		tokenKey = resolveTokenKey(ctx, tokenId, task.TaskID)
+		tokenKey = resolveTokenKey(ctx, tokenId, task.UserId, task.TaskID)
 		if tokenKey == "" {
 			markTaskBillingOperationManual(ctx, task, baseStage, preConsumedQuota, "settle_token_key_unavailable",
 				model.TaskBillingStageStateNotApplied, model.TaskBillingStageStateNotApplied)
@@ -661,7 +664,11 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		if !errors.Is(err, model.ErrTaskBillingCommitUncertain) {
 			fundingMissingState = model.TaskBillingStageStateNotApplied
 		}
-		markTaskBillingOperationManual(ctx, task, baseStage, preConsumedQuota, "settle_funding_failed",
+		failure := "settle_funding_failed"
+		if errors.Is(err, model.ErrTaskSubscriptionPeriodChanged) {
+			failure = "subscription_period_changed"
+		}
+		markTaskBillingOperationManual(ctx, task, baseStage, preConsumedQuota, failure,
 			fundingMissingState, model.TaskBillingStageStateNotApplied)
 		logger.LogError(ctx, fmt.Sprintf("差额结算资金调整失败 task %s: %s", task.TaskID, err.Error()))
 		return
@@ -730,16 +737,19 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 		attachQuotaSaturationToOther(other, clamp)
 	}
 	model.RecordTaskBillingLog(model.RecordTaskBillingLogParams{
-		UserId:    task.UserId,
-		LogType:   logType,
-		Content:   reason,
-		ChannelId: task.ChannelId,
-		ModelName: taskModelName(task),
-		Quota:     logQuota,
-		TokenId:   tokenId,
-		Group:     task.Group,
-		Other:     other,
-		NodeName:  task.PrivateData.NodeName,
+		SiteId:            task.PrivateData.SiteId,
+		RequestId:         task.PrivateData.RequestId,
+		UpstreamRequestId: task.PrivateData.UpstreamRequestId,
+		UserId:            task.UserId,
+		LogType:           logType,
+		Content:           reason,
+		ChannelId:         task.ChannelId,
+		ModelName:         taskModelName(task),
+		Quota:             logQuota,
+		TokenId:           tokenId,
+		Group:             task.Group,
+		Other:             other,
+		NodeName:          task.PrivateData.NodeName,
 	})
 }
 
@@ -747,10 +757,18 @@ func RecalculateTaskQuota(ctx context.Context, task *model.Task, actualQuota int
 // 当任务成功且返回了 totalTokens 时，根据模型倍率和分组倍率重新计算实际扣费额度，
 // 与预扣费的差额进行补扣或退还。支持钱包和订阅计费来源。
 func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTokens int) {
-	if totalTokens <= 0 {
-		return
+	recalculateTaskQuotaByUsage(ctx, task, totalTokens, 0)
+}
+
+// Returns false only when token pricing is inapplicable and the existing
+// reservation can stand. Failed calculations leave any completion hold intact.
+func recalculateTaskQuotaByUsage(ctx context.Context, task *model.Task, totalTokens, completionTokens int) bool {
+	if task == nil || totalTokens <= 0 {
+		return false
 	}
 
+	weightedTokens := float64(totalTokens)
+	var breakdown string
 	var modelRatio, finalGroupRatio float64
 	if billingContext := task.PrivateData.BillingContext; billingContext != nil {
 		// New tasks persist the exact submission-time pricing context. Reuse it so
@@ -758,8 +776,14 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		// selected group's special ratio survives multi-group failover.
 		modelRatio = billingContext.ModelRatio
 		finalGroupRatio = billingContext.GroupRatio
-		if modelRatio <= 0 {
-			return
+		if billingContext.PerCallBilling || modelRatio <= 0 {
+			return false
+		}
+		// Only apply an output price to a valid breakdown. Older snapshots and
+		// providers reporting just a total keep their original total-only price.
+		if ratio := billingContext.CompletionRatio; ratio != nil && *ratio >= 0 && completionTokens > 0 && completionTokens <= totalTokens {
+			weightedTokens = float64(totalTokens-completionTokens) + float64(completionTokens)*(*ratio)
+			breakdown = fmt.Sprintf(", completionTokens=%d, completionRatio=%g", completionTokens, *ratio)
 		}
 	} else {
 		// Legacy tasks have no billing snapshot and must fall back to current
@@ -769,7 +793,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		var hasRatioSetting bool
 		modelRatio, hasRatioSetting, _ = ratio_setting.GetModelRatio(modelName)
 		if !hasRatioSetting || modelRatio <= 0 {
-			return
+			return false
 		}
 
 		usingGroup := task.Group
@@ -781,7 +805,7 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 			usingGroup = userGroup
 		}
 		if usingGroup == "" {
-			return
+			return false
 		}
 
 		finalGroupRatio = ratio_setting.GetGroupRatio(usingGroup)
@@ -796,9 +820,14 @@ func RecalculateTaskQuotaByTokens(ctx context.Context, task *model.Task, totalTo
 		otherMultiplier = priceData.OtherRatioMultiplier()
 	}
 
-	// 计算实际应扣费额度: totalTokens * modelRatio * groupRatio * otherMultiplier（饱和转换，防止溢出成负数）
-	actualQuota, clamp := common.QuotaFromFloatChecked(float64(totalTokens) * modelRatio * finalGroupRatio * otherMultiplier)
+	// Never convert an out-of-range upstream report into a maximum debit or a refund.
+	actualQuota, err := common.QuotaFromFloatStrict(weightedTokens * modelRatio * finalGroupRatio * otherMultiplier)
+	if err != nil {
+		logger.LogError(ctx, fmt.Sprintf("cannot calculate task %s quota from reported usage: %v", task.TaskID, err))
+		return true
+	}
 
-	reason := fmt.Sprintf("token重算：tokens=%d, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, modelRatio, finalGroupRatio, otherMultiplier)
-	RecalculateTaskQuota(ctx, task, actualQuota, reason, clamp)
+	reason := fmt.Sprintf("token重算：tokens=%d%s, modelRatio=%.2f, groupRatio=%.2f, otherMultiplier=%.4f", totalTokens, breakdown, modelRatio, finalGroupRatio, otherMultiplier)
+	RecalculateTaskQuota(ctx, task, actualQuota, reason)
+	return true
 }

@@ -393,11 +393,24 @@ func (channel *Channel) GetAutoBan() bool {
 // abilities.group, including on non-strict MySQL which can truncate on write.
 const maxChannelGroupChars = 4096
 
-func validateChannelGroups(groups string) error {
-	if utf8.RuneCountInString(groups) > maxChannelGroupChars {
+// ValidateRoutes checks new channel writes before the database can truncate
+// the comma-separated list or its individual ability keys.
+func (channel *Channel) ValidateRoutes() error {
+	if utf8.RuneCountInString(channel.Group) > maxChannelGroupChars {
 		return fmt.Errorf("渠道分组列表不能超过 %d 个字符", maxChannelGroupChars)
 	}
-	for group := range strings.SplitSeq(groups, ",") {
+	return channel.validateAbilityKeys()
+}
+
+// Existing custom wide channel columns can hold a longer list. Rebuilding
+// their abilities only requires each key to fit the destination column.
+func (channel *Channel) validateAbilityKeys() error {
+	for name := range strings.SplitSeq(channel.Models, ",") {
+		if utf8.RuneCountInString(name) > 255 {
+			return errors.New("单个渠道模型名称不能超过 255 个字符")
+		}
+	}
+	for group := range strings.SplitSeq(channel.Group, ",") {
 		if utf8.RuneCountInString(group) > 64 {
 			return errors.New("单个渠道分组名称不能超过 64 个字符")
 		}
@@ -406,7 +419,7 @@ func validateChannelGroups(groups string) error {
 }
 
 func (channel *Channel) Save() error {
-	if err := validateChannelGroups(channel.Group); err != nil {
+	if err := channel.ValidateRoutes(); err != nil {
 		return err
 	}
 	return DB.Save(channel).Error
@@ -510,7 +523,7 @@ func BatchInsertChannels(channels []Channel) error {
 		return nil
 	}
 	for i := range channels {
-		if err := validateChannelGroups(channels[i].Group); err != nil {
+		if err := channels[i].ValidateRoutes(); err != nil {
 			return err
 		}
 	}
@@ -525,8 +538,22 @@ func BatchInsertChannels(channels []Channel) error {
 		}
 	}()
 
+	chunkSize := 50
+	// GORM infers consecutive IDs from the first MySQL insert ID. Multi-primary
+	// sessions may allocate sparse IDs, which would attach routes to other rows.
+	if len(channels) > 1 && common.UsingMainDatabase(common.DatabaseTypeMySQL) {
+		var increment int
+		if err := tx.Raw("SELECT @@SESSION.auto_increment_increment").Row().Scan(&increment); err != nil {
+			tx.Rollback()
+			return err
+		}
+		if increment != 1 {
+			chunkSize = 1
+		}
+	}
+
 	// Keep generated IDs in the caller's input slice across batch boundaries.
-	for chunk := range slices.Chunk(channels, 50) {
+	for chunk := range slices.Chunk(channels, chunkSize) {
 		if err := tx.Create(&chunk).Error; err != nil {
 			tx.Rollback()
 			return err
@@ -545,28 +572,33 @@ func BatchDeleteChannels(ids []int) (int64, error) {
 	if len(ids) == 0 {
 		return 0, nil
 	}
-	// 使用事务 分批删除channel表和abilities表
-	tx := DB.Begin()
-	if tx.Error != nil {
-		return 0, tx.Error
-	}
-	var deletedCount int64
-	for _, chunk := range lo.Chunk(ids, 200) {
-		result := tx.Where("id in (?)", chunk).Delete(&Channel{})
-		if result.Error != nil {
-			tx.Rollback()
-			return 0, result.Error
-		}
-		deletedCount += result.RowsAffected
-		if err := tx.Where("channel_id in (?)", chunk).Delete(&Ability{}).Error; err != nil {
-			tx.Rollback()
-			return 0, err
-		}
-	}
-	if err := tx.Commit().Error; err != nil {
+	var count int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var err error
+		count, err = deleteChannelRows(tx, ids)
+		return err
+	})
+	if err != nil {
 		return 0, err
 	}
-	return deletedCount, nil
+	return count, nil
+}
+
+// Only delete the live routing records. Historical consumption logs and
+// tasks keep their original channel IDs even after the channel is removed.
+func deleteChannelRows(tx *gorm.DB, ids []int) (int64, error) {
+	var count int64
+	for chunk := range slices.Chunk(ids, 200) {
+		result := tx.Where("id IN ?", chunk).Delete(&Channel{})
+		if result.Error != nil {
+			return 0, result.Error
+		}
+		if err := tx.Where("channel_id IN ?", chunk).Delete(&Ability{}).Error; err != nil {
+			return 0, err
+		}
+		count += result.RowsAffected
+	}
+	return count, nil
 }
 
 func (channel *Channel) GetPriority() int64 {
@@ -609,20 +641,19 @@ func (channel *Channel) GetStatusCodeMapping() string {
 }
 
 func (channel *Channel) Insert() error {
-	if err := validateChannelGroups(channel.Group); err != nil {
+	if err := channel.ValidateRoutes(); err != nil {
 		return err
 	}
-	var err error
-	err = DB.Create(channel).Error
-	if err != nil {
-		return err
-	}
-	err = channel.AddAbilities(nil)
-	return err
+	return DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(channel).Error; err != nil {
+			return err
+		}
+		return channel.AddAbilities(tx)
+	})
 }
 
 func (channel *Channel) Update() error {
-	if err := validateChannelGroups(channel.Group); err != nil {
+	if err := channel.ValidateRoutes(); err != nil {
 		return err
 	}
 	// If this is a multi-key channel, recalculate MultiKeySize based on the current key list to avoid inconsistency after editing keys
@@ -632,9 +663,11 @@ func (channel *Channel) Update() error {
 			keyStr = channel.Key
 		} else {
 			// If key is not provided, read the existing key from the database
-			if existing, err := GetChannelById(channel.Id, true); err == nil {
-				keyStr = existing.Key
+			existing, err := GetChannelById(channel.Id, true)
+			if err != nil {
+				return err
 			}
+			keyStr = existing.Key
 		}
 		// Parse the key list (supports newline separation or JSON array)
 		keys := []string{}
@@ -663,13 +696,70 @@ func (channel *Channel) Update() error {
 			}
 		}
 	}
-	var err error
-	err = DB.Model(channel).Updates(channel).Error
+	var stored Channel
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(channel).Updates(channel).Error; err != nil {
+			return err
+		}
+		if err := tx.First(&stored, channel.Id).Error; err != nil {
+			return err
+		}
+		return stored.UpdateAbilities(tx)
+	})
+	if err == nil {
+		*channel = stored
+	}
+	return err
+}
+
+// ApplyUpstreamModelSettings publishes detection results only if their source
+// configuration survived the network request. Keep the original snapshot on
+// failure so callers cannot mistake the attempted models for committed ones.
+func (channel *Channel) ApplyUpstreamModelSettings(settings dto.ChannelOtherSettings, models *string) error {
+	encoded, err := common.Marshal(settings)
 	if err != nil {
 		return err
 	}
-	DB.Model(channel).First(channel, "id = ?", channel.Id)
-	err = channel.UpdateAbilities(nil)
+	updates := map[string]any{"settings": string(encoded)}
+	if models != nil {
+		updates["models"] = *models
+	}
+	err = DB.Transaction(func(tx *gorm.DB) error {
+		var stored Channel
+		if err := lockForUpdate(tx).Select(
+			"id", "type", "key", "base_url", "setting", "settings", "other", "header_override",
+			"models", "model_mapping", "group", "priority", "weight", "tag", "status",
+		).First(&stored, channel.Id).Error; err != nil {
+			return err
+		}
+		if stored.Type != channel.Type || stored.Key != channel.Key || stored.Other != channel.Other ||
+			lo.FromPtr(stored.BaseURL) != lo.FromPtr(channel.BaseURL) ||
+			lo.FromPtr(stored.Setting) != lo.FromPtr(channel.Setting) ||
+			lo.FromPtr(stored.HeaderOverride) != lo.FromPtr(channel.HeaderOverride) ||
+			stored.Models != channel.Models || stored.OtherSettings != channel.OtherSettings ||
+			stored.GetModelMapping() != channel.GetModelMapping() {
+			return errors.New("渠道配置已更新，请重新检测上游模型")
+		}
+		if models != nil {
+			stored.Models = *models
+			if err := stored.validateAbilityKeys(); err != nil {
+				return err
+			}
+		}
+		if err := tx.Model(&stored).Updates(updates).Error; err != nil {
+			return err
+		}
+		if models != nil {
+			return stored.UpdateAbilities(tx)
+		}
+		return nil
+	})
+	if err == nil {
+		channel.OtherSettings = string(encoded)
+		if models != nil {
+			channel.Models = *models
+		}
+	}
 	return err
 }
 
@@ -694,12 +784,10 @@ func (channel *Channel) UpdateBalance(balance float64) {
 }
 
 func (channel *Channel) Delete() error {
-	var err error
-	err = DB.Delete(channel).Error
-	if err != nil {
-		return err
+	if channel.Id == 0 {
+		return gorm.ErrMissingWhereClause
 	}
-	err = channel.DeleteAbilities()
+	_, err := BatchDeleteChannels([]int{channel.Id})
 	return err
 }
 
@@ -1057,31 +1145,45 @@ func refreshChannelStatusCache(ctx context.Context, channelId int) {
 }
 
 func EnableChannelByTag(tag string) error {
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Update("status", common.ChannelStatusEnabled).Error
-	if err != nil {
-		return err
-	}
-	err = UpdateAbilityStatusByTag(tag, true)
-	return err
+	return setChannelStatusByTag(tag, common.ChannelStatusEnabled)
 }
 
 func DisableChannelByTag(tag string) error {
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Update("status", common.ChannelStatusManuallyDisabled).Error
-	if err != nil {
-		return err
-	}
-	err = UpdateAbilityStatusByTag(tag, false)
-	return err
+	return setChannelStatusByTag(tag, common.ChannelStatusManuallyDisabled)
+}
+
+// Lock the source of tag membership before updating either table. A second
+// lookup by abilities.tag can pick up stale rows or a concurrent tag change.
+func lockedChannelIDsByTag(tx *gorm.DB, tag string) ([]int, error) {
+	var ids []int
+	err := lockForUpdate(tx).Model(&Channel{}).Where("tag = ?", tag).Order("id").Pluck("id", &ids).Error
+	return ids, err
+}
+
+func setChannelStatusByTag(tag string, status int) error {
+	return DB.Transaction(func(tx *gorm.DB) error {
+		ids, err := lockedChannelIDsByTag(tx, tag)
+		if err != nil {
+			return err
+		}
+		for chunk := range slices.Chunk(ids, 200) {
+			if err := tx.Model(&Channel{}).Where("id IN ?", chunk).Update("status", status).Error; err != nil {
+				return err
+			}
+			if err := tx.Model(&Ability{}).Where("channel_id IN ?", chunk).Update("enabled", status == common.ChannelStatusEnabled).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *string, group *string, priority *int64, weight *uint, paramOverride *string, headerOverride *string) error {
 	updateData := Channel{}
 	shouldReCreateAbilities := false
-	updatedTag := tag
 	// 如果 newTag 不为空且不等于 tag，则更新 tag
 	if newTag != nil && *newTag != tag {
 		updateData.Tag = newTag
-		updatedTag = *newTag
 	}
 	if modelMapping != nil {
 		updateData.ModelMapping = modelMapping
@@ -1091,9 +1193,6 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.Models = *models
 	}
 	if group != nil && *group != "" {
-		if err := validateChannelGroups(*group); err != nil {
-			return err
-		}
 		shouldReCreateAbilities = true
 		updateData.Group = *group
 	}
@@ -1110,27 +1209,36 @@ func EditChannelByTag(tag string, newTag *string, modelMapping *string, models *
 		updateData.HeaderOverride = headerOverride
 	}
 
-	err := DB.Model(&Channel{}).Where("tag = ?", tag).Updates(updateData).Error
-	if err != nil {
+	if err := updateData.ValidateRoutes(); err != nil {
 		return err
 	}
-	if shouldReCreateAbilities {
-		channels, err := GetChannelsByTag(updatedTag, false, false)
-		if err == nil {
-			for _, channel := range channels {
-				err = channel.UpdateAbilities(nil)
-				if err != nil {
-					common.SysLog(fmt.Sprintf("failed to update abilities: channel_id=%d, tag=%s, error=%v", channel.Id, channel.GetTag(), err))
-				}
-			}
-		}
-	} else {
-		err := UpdateAbilityByTag(tag, newTag, priority, weight)
+	return DB.Transaction(func(tx *gorm.DB) error {
+		ids, err := lockedChannelIDsByTag(tx, tag)
 		if err != nil {
 			return err
 		}
-	}
-	return nil
+		for chunk := range slices.Chunk(ids, 200) {
+			if err := tx.Model(&Channel{}).Where("id IN ?", chunk).Updates(updateData).Error; err != nil {
+				return err
+			}
+			if !shouldReCreateAbilities {
+				if err := updateChannelAbilityFields(tx, chunk, newTag, priority, weight); err != nil {
+					return err
+				}
+				continue
+			}
+			var channels []Channel
+			if err := tx.Select("id", "models", "group", "priority", "weight", "tag", "status").Where("id IN ?", chunk).Find(&channels).Error; err != nil {
+				return err
+			}
+			for i := range channels {
+				if err := channels[i].UpdateAbilities(tx); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func UpdateChannelUsedQuota(id int, quota int) {
@@ -1151,13 +1259,28 @@ func updateChannelUsedQuota(db *gorm.DB, id int, quota int) error {
 }
 
 func DeleteChannelByStatus(status int64) (int64, error) {
-	result := DB.Where("status = ?", status).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+	return deleteChannelsByStatus(status)
 }
 
 func DeleteDisabledChannel() (int64, error) {
-	result := DB.Where("status = ? or status = ?", common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled).Delete(&Channel{})
-	return result.RowsAffected, result.Error
+	return deleteChannelsByStatus(common.ChannelStatusAutoDisabled, common.ChannelStatusManuallyDisabled)
+}
+
+func deleteChannelsByStatus(statuses ...int64) (int64, error) {
+	var count int64
+	err := DB.Transaction(func(tx *gorm.DB) error {
+		var ids []int
+		if err := lockForUpdate(tx).Model(&Channel{}).Where("status IN ?", statuses).Order("id").Pluck("id", &ids).Error; err != nil {
+			return err
+		}
+		var err error
+		count, err = deleteChannelRows(tx, ids)
+		return err
+	})
+	if err != nil {
+		return 0, err
+	}
+	return count, nil
 }
 
 func GetPaginatedTags(offset int, limit int) ([]*string, error) {

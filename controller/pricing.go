@@ -1,9 +1,12 @@
 package controller
 
 import (
+	"slices"
+
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/constant"
 	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/relay/helper"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
@@ -39,6 +42,14 @@ func GetPricing(c *gin.Context) {
 	userGroup := common.GetContextKeyString(c, constant.ContextKeyUserGroup)
 	usableGroup := service.GetUserUsableGroups(userGroup)
 	pricing := filterPricingByUsableGroups(model.GetPricing(), usableGroup)
+	// The public catalog uses the same pricing eligibility as ListModels.
+	// Management and synchronization still need the full set of model names.
+	// filterPricingByUsableGroups has already copied the non-empty slice.
+	if c.Query("available_only") == "true" && !acceptsUnsetModelRatio(c) {
+		pricing = slices.DeleteFunc(pricing, func(item model.Pricing) bool {
+			return !helper.HasModelBillingConfig(item.ModelName)
+		})
+	}
 	groupRatio := ratio_setting.GetGroupRatioCopy()
 	for group := range groupRatio {
 		if _, ok := usableGroup[group]; !ok {

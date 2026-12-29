@@ -134,3 +134,18 @@ test('keeps legacy undivided cache write counts without inventing a TTL split', 
   )
   expect(screen.queryByText('Cache Write (12h)')).not.toBeInTheDocument()
 })
+
+test('shows cache rates for standard OpenAI usage without Claude or a long TTL', () => {
+  renderBillingDetails({
+    model_ratio: 5,
+    completion_ratio: 4,
+    group_ratio: 1,
+    cache_tokens: 800,
+    cache_ratio: 0.1,
+    cache_creation_tokens: 100,
+    cache_creation_ratio: 1.25,
+  })
+
+  expect(screen.getByText('$1/M')).toBeInTheDocument()
+  expect(screen.getByText('$12.5/M')).toBeInTheDocument()
+})

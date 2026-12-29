@@ -669,3 +669,25 @@ func TestDetectAllChannelUpstreamModelUpdatesRejectsExistingActiveTask(t *testin
 	require.Contains(t, recorder.Body.String(), existing.TaskID)
 	require.Contains(t, recorder.Body.String(), "已有模型更新任务正在运行或等待中")
 }
+
+func TestUpstreamModelSyncRollsBackSettingsWithAbilities(t *testing.T) {
+	db := setupModelListControllerTestDB(t)
+	channel := &model.Channel{Key: "key", Name: "sync", Models: "original", Group: "default", Status: common.ChannelStatusEnabled}
+	settings := channel.GetOtherSettings()
+	settings.UpstreamModelUpdateLastDetectedModels = []string{"added"}
+	channel.SetOtherSettings(settings)
+	require.NoError(t, channel.Insert())
+	before := channel.OtherSettings
+	require.NoError(t, db.Exec("CREATE TRIGGER reject_ability BEFORE INSERT ON abilities BEGIN SELECT RAISE(ABORT, 'ability rejected'); END").Error)
+	_, _, _, _, changed, err := applyChannelUpstreamModelUpdates(channel, []string{"added"}, nil, nil)
+	require.ErrorContains(t, err, "ability rejected")
+	assert.False(t, changed)
+	var stored model.Channel
+	require.NoError(t, db.First(&stored, channel.Id).Error)
+	assert.Equal(t, "original", stored.Models)
+	assert.Equal(t, before, stored.OtherSettings)
+	var routes []model.Ability
+	require.NoError(t, db.Find(&routes).Error)
+	require.Len(t, routes, 1)
+	require.Equal(t, "original", routes[0].Model)
+}

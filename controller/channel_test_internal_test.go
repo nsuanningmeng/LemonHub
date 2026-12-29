@@ -243,7 +243,7 @@ func TestSettleTestQuotaUsesTieredBilling(t *testing.T) {
 		},
 	}
 
-	quota, result := settleTestQuota(info, types.PriceData{
+	quota, result := settleTestQuota(&gin.Context{}, info, types.PriceData{
 		ModelRatio:      1,
 		CompletionRatio: 2,
 	}, &dto.Usage{
@@ -265,7 +265,7 @@ func TestSettleTestQuotaSaturationIsAudited(t *testing.T) {
 		GroupRatioInfo: types.GroupRatioInfo{GroupRatio: 1},
 	}
 
-	quota, result := settleTestQuota(info, priceData, &dto.Usage{})
+	quota, result := settleTestQuota(&gin.Context{}, info, priceData, &dto.Usage{})
 	other := buildTestLogOther(ctx, info, priceData, &dto.Usage{}, result)
 
 	assert.Equal(t, common.MaxQuota, quota)

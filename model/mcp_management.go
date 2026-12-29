@@ -154,11 +154,17 @@ func (patch MCPChannelPatch) Apply(ctx context.Context, id int) (bool, error) {
 	if patch.Remark != nil {
 		updates["remark"] = *patch.Remark
 	}
+	var routes Channel
 	if patch.Models != nil {
-		updates["models"] = *patch.Models
+		routes.Models = *patch.Models
+		updates["models"] = routes.Models
 	}
 	if patch.Groups != nil {
-		updates["group"] = *patch.Groups
+		routes.Group = *patch.Groups
+		updates["group"] = routes.Group
+	}
+	if err := routes.ValidateRoutes(); err != nil {
+		return false, err
 	}
 	if patch.TestModel != nil {
 		updates["test_model"] = *patch.TestModel

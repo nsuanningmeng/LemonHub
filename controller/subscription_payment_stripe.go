@@ -78,7 +78,7 @@ func SubscriptionRequestStripePay(c *gin.Context) {
 	checkout, err := createStripeCheckoutSession(c, params, setting.StripeApiSecret, user.StripeCustomer, user.Email)
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Stripe 订阅支付链接创建失败 plan_id=%d reason=sdk_error", plan.Id))
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": stripeCheckoutErrorMessage(err)})
 		return
 	}
 	// Publish the URL only after the purchase limit and plan snapshot have

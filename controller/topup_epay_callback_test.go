@@ -681,7 +681,7 @@ func TestEpayNotifySubSiteSettlesWithOwnKeyAndDebitsWallet(t *testing.T) {
 	const tradeNo, siteId = "SUBOK1", 7001
 	u := createEpaySubSiteOrder(t, tradeNo, siteId, 200000, operation_setting.PayAddress) // wallet 200000 厘 > cost 100000
 	wantQuota := int(10 * int64(common.QuotaPerUnit))
-	wantCost := siteTopupCostMilli(100, model.DiscountRateBase) // 100000 厘
+	wantCost := model.SiteTopupCostMilli(100, model.DiscountRateBase) // 100000 厘
 
 	// Wrong key (global) → verification fails → "fail", nothing settled.
 	badKey := runEpayNotify(t, signedEpayValues(tradeNo, nil)) // signedEpayValues uses the GLOBAL key
@@ -797,7 +797,7 @@ func TestReconcileEpayPendingTopUps(t *testing.T) {
 func TestReconcileEpaySubSiteSettlesDebitsAndParks(t *testing.T) {
 	setupEpayCallbackTest(t)
 	wantQuota := int(10 * int64(common.QuotaPerUnit))
-	wantCost := siteTopupCostMilli(100, model.DiscountRateBase) // 100000 厘
+	wantCost := model.SiteTopupCostMilli(100, model.DiscountRateBase) // 100000 厘
 
 	gateway := newEpayQueryTLSServer(t, http.HandlerFunc(func(rw http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()

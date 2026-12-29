@@ -402,6 +402,27 @@ export function evalExprLocally(
     }
     variables.set('cc', cacheCreateTokens)
     const functions = new Map<string, PricingFunction>([
+      // Like RunExpr with an empty RequestInput. Never inspect browser state.
+      [
+        'header',
+        { parameters: ['string'], result: 'string', evaluate: () => '' },
+      ],
+      [
+        'param',
+        { parameters: ['string'], result: 'nil', evaluate: () => null },
+      ],
+      [
+        'has',
+        {
+          parameters: ['value', 'string'],
+          result: 'boolean',
+          evaluate: ([source, text]) =>
+            source !== null &&
+            typeof text === 'string' &&
+            text !== '' &&
+            String(source).includes(text),
+        },
+      ],
       [
         'tier',
         {

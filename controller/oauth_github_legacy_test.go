@@ -250,3 +250,28 @@ func TestGitHubLegacyCallbackDeclinesWithPrivateRelinkGuidance(t *testing.T) {
 		})
 	}
 }
+
+func TestOAuthFallbackUsernameDoesNotPredictNextID(t *testing.T) {
+	db := setupGitHubIdentityControllerTest(t)
+	common.RegisterEnabled = true
+	quota := common.QuotaForNewUser
+	common.QuotaForNewUser = 0
+	t.Cleanup(func() { common.QuotaForNewUser = quota })
+
+	owner := model.User{Id: 30000, Username: "github_30001", Password: "password", AffCode: "existing", SiteId: 7}
+	require.NoError(t, db.Create(&owner).Error)
+	ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request = httptest.NewRequest(http.MethodGet, "/api/oauth/github", nil)
+	common.SetContextKey(ctx, constant.ContextKeySiteId, owner.SiteId)
+	info := &oauth.OAuthUser{ProviderUserID: "987654", Username: owner.Username}
+	created, err := findOrCreateOAuthUser(ctx, &oauth.GitHubProvider{}, info, "")
+	require.NoError(t, err)
+	require.NotEqual(t, owner.Id, created.Id)
+	require.NotEqual(t, owner.Username, created.Username)
+	require.True(t, strings.HasPrefix(created.Username, "github_"))
+	require.LessOrEqual(t, len(created.Username), model.UserNameMaxLength)
+	reloaded, err := findOrCreateOAuthUser(ctx, &oauth.GitHubProvider{}, info, "")
+	require.NoError(t, err)
+	require.Equal(t, created.Id, reloaded.Id)
+	require.Equal(t, created.Username, reloaded.Username)
+}

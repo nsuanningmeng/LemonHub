@@ -502,3 +502,25 @@ func TestClaudeThinkingTokensReachChatResponse(t *testing.T) {
 	assert.Equal(t, 124, response.TotalTokens)
 	assert.NotContains(t, recorder.Body.String(), "billing_usage")
 }
+
+func TestClaudeStreamPreservesMappedModelWhenBedrockReportsProviderID(t *testing.T) {
+	for _, mapped := range []bool{true, false} {
+		info := mappedClaudeResponseInfo(types.RelayFormatClaude)
+		info.IsModelMapped = mapped
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		stream := NewStream(c, info)
+		frame := `{"type":"message_start","message":{"id":"msg_1","type":"message","role":"assistant","model":"provider-id","content":[],"usage":{"input_tokens":12,"output_tokens":1}}}`
+		require.Nil(t, stream.HandleData(c, info, frame, false))
+		assert.Equal(t, "provider-id", stream.parsed.Model)
+		assert.Equal(t, 12, stream.parsed.Usage.PromptTokens)
+		if mapped {
+			assert.Equal(t, "private-upstream-model", info.UpstreamModelName)
+			assert.Contains(t, rec.Body.String(), `"model":"client-model"`)
+			assert.NotContains(t, rec.Body.String(), "provider-id")
+		} else {
+			assert.Equal(t, "provider-id", info.UpstreamModelName)
+			assert.Contains(t, rec.Body.String(), `"model":"provider-id"`)
+		}
+	}
+}

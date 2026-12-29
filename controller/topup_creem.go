@@ -343,7 +343,12 @@ func handleCheckoutCompleted(c *gin.Context, event *CreemWebhookEvent) {
 	logger.LogInfo(c.Request.Context(), fmt.Sprintf("Creem 支付完成回调 trade_no=%q creem_order_id=%q amount_paid=%d currency=%q product_name=%q", referenceId, event.Object.Order.Id, event.Object.Order.AmountPaid, event.Object.Order.Currency, event.Object.Product.Name))
 
 	// 查询本地订单确认存在
-	topUp := model.GetTopUpByTradeNo(referenceId)
+	topUp, lookupErr := model.FindTopUpByTradeNo(referenceId)
+	if lookupErr != nil {
+		logger.LogError(c.Request.Context(), fmt.Sprintf("Creem 充值订单查询失败 trade_no=%q creem_order_id=%q", referenceId, event.Object.Order.Id))
+		c.AbortWithStatus(http.StatusServiceUnavailable)
+		return
+	}
 	if topUp == nil {
 		logger.LogWarn(c.Request.Context(), fmt.Sprintf("Creem 充值订单不存在 trade_no=%q creem_order_id=%q", referenceId, event.Object.Order.Id))
 		c.AbortWithStatus(http.StatusBadRequest)

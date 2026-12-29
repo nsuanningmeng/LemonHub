@@ -128,6 +128,9 @@ test.each(['http', 'response'])(
     expect(
       await screen.findByRole('article', { name: 'chat-model' })
     ).toBeVisible()
+    expect(api.get).toHaveBeenCalledWith('/api/pricing', {
+      params: { available_only: true },
+    })
     expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   }
 )

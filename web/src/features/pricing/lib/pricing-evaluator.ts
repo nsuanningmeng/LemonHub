@@ -18,13 +18,14 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import type { PricingNode } from './billing-expr'
 
-type PricingValue = number | string | boolean
-type PricingValueType = 'number' | 'string' | 'boolean'
+type PricingValue = number | string | boolean | null
+type PricingValueType = 'number' | 'string' | 'boolean' | 'nil'
 
 export type PricingFunction = {
-  parameters: ('number' | 'string')[]
+  parameters: ('number' | 'string' | 'value')[]
+  result?: PricingValueType
   variadic?: boolean
-  evaluate: (args: PricingValue[]) => number
+  evaluate: (args: PricingValue[]) => PricingValue
 }
 
 type PricingEnvironment = {
@@ -43,6 +44,7 @@ function validatePricingNode(
     case 'string':
       return node.kind
     case 'variable':
+      if (node.name === 'nil') return 'nil'
       if (node.name === 'true' || node.name === 'false') return 'boolean'
       if (env.variables.has(node.name)) return 'number'
       throw new Error(`${node.name} is not defined`)
@@ -58,11 +60,12 @@ function validatePricingNode(
       }
       node.args.forEach((arg, index) => {
         const expected = fn.variadic ? fn.parameters[0] : fn.parameters[index]
-        if (validatePricingNode(arg, env, depth + 1) !== expected) {
+        const actual = validatePricingNode(arg, env, depth + 1)
+        if (expected !== 'value' && actual !== expected) {
           throw new Error(`Invalid arguments for ${node.name}`)
         }
       })
-      return 'number'
+      return fn.result ?? 'number'
     }
     case 'unary': {
       const expected = node.op === '!' ? 'boolean' : 'number'
@@ -81,13 +84,23 @@ function validatePricingNode(
         return 'boolean'
       }
       if (node.op === '==' || node.op === '!=') {
-        if (left !== right) throw new Error(`Invalid operands for ${node.op}`)
+        if (left !== right && left !== 'nil' && right !== 'nil') {
+          throw new Error(`Invalid operands for ${node.op}`)
+        }
+        return 'boolean'
+      }
+      // The visual editor guards numeric param comparisons with != nil.
+      // Defer the missing-value error until the branch is actually taken.
+      if (
+        ['<', '<=', '>', '>='].includes(node.op) &&
+        (left === 'nil' || left === 'number') &&
+        (right === 'nil' || right === 'number')
+      ) {
         return 'boolean'
       }
       if (left !== 'number' || right !== 'number') {
         throw new Error(`Invalid operands for ${node.op}`)
       }
-      if (['<', '<=', '>', '>='].includes(node.op)) return 'boolean'
       return 'number'
     }
     case 'conditional': {
@@ -113,6 +126,7 @@ function evaluatePricingNode(
     case 'string':
       return node.value
     case 'variable':
+      if (node.name === 'nil') return null
       if (node.name === 'true') return true
       if (node.name === 'false') return false
       return env.variables.get(node.name) as number
@@ -139,8 +153,11 @@ function evaluatePricingNode(
       const right = evaluatePricingNode(node.right, env)
       if (node.op === '==') return left === right
       if (node.op === '!=') return left !== right
-      const a = left as number
-      const b = right as number
+      if (typeof left !== 'number' || typeof right !== 'number') {
+        throw new Error(`Invalid operands for ${node.op}`)
+      }
+      const a = left
+      const b = right
       switch (node.op) {
         case '+':
           return a + b

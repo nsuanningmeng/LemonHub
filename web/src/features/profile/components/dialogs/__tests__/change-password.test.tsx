@@ -56,3 +56,32 @@ test('password changes preserve the exact old and new values and block mismatche
     { acceptAuthRotation: true }
   )
 })
+
+test('first password submission leaves the current password empty and respects the server decision', async () => {
+  const user = userEvent.setup()
+  const put = vi
+    .spyOn(api, 'put')
+    .mockResolvedValueOnce({
+      data: { success: false, message: 'Incorrect password' },
+    })
+    .mockResolvedValueOnce({ data: { success: true } })
+  const close = vi.fn()
+  render(<ChangePasswordDialog open username='member' onOpenChange={close} />)
+  expect(screen.getByLabelText('Current Password')).toHaveAccessibleDescription(
+    'Leave this field blank only if you have never set a password.'
+  )
+  const value = ' first secret '
+  for (const label of ['New Password', 'Confirm New Password']) {
+    fireEvent.change(screen.getByLabelText(label), { target: { value } })
+  }
+  const save = screen.getByRole('button', { name: 'Change Password' })
+  await user.click(save)
+  expect(put).toHaveBeenCalledWith(
+    '/api/user/self',
+    { original_password: '', password: value },
+    { acceptAuthRotation: true }
+  )
+  expect(close).not.toHaveBeenCalled()
+  await user.click(save)
+  await waitFor(() => expect(close).toHaveBeenCalledWith(false))
+})

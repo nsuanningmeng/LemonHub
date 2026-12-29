@@ -126,7 +126,7 @@ func (*StripeAdaptor) RequestPay(c *gin.Context, req *StripePayRequest) {
 	checkout, err := createStripeTopUpSession(c, user.StripeCustomer, user.Email, quote, req.SuccessURL, req.CancelURL)
 	if err != nil {
 		logger.LogError(c.Request.Context(), fmt.Sprintf("Stripe 创建 Checkout Session 失败 user_id=%d amount=%d reason=sdk_error", id, req.Amount))
-		c.JSON(http.StatusOK, gin.H{"message": "error", "data": "拉起支付失败"})
+		c.JSON(http.StatusOK, gin.H{"message": "error", "data": stripeCheckoutErrorMessage(err)})
 		return
 	}
 	referenceId := stripeTradeNo(checkout.ID)
@@ -531,6 +531,16 @@ func createStripeTopUpSession(c *gin.Context, customerId string, email string, q
 	return createStripeCheckoutSession(c, params, quote.apiKey, customerId, email)
 }
 
+// A legacy customer ID carries no test/live provenance. Do not clear or
+// rebind it on a checkout error, and never expose the provider's raw message.
+func stripeCheckoutErrorMessage(err error) string {
+	var stripeErr *stripe.Error
+	if errors.As(err, &stripeErr) && stripeErr.Code == stripe.ErrorCodeResourceMissing && stripeErr.Param == "customer" {
+		return "当前支付环境未找到 Stripe 客户，请联系管理员核对支付环境和客户绑定"
+	}
+	return "拉起支付失败"
+}
+
 func createStripeCheckoutSession(c *gin.Context, params *stripe.CheckoutSessionParams, apiKey, customerId, email string) (*stripe.CheckoutSession, error) {
 	params.AddMetadata("lemonhub_order", "session_v1")
 	if "" == customerId {
@@ -575,6 +585,7 @@ func prepareStripeTopUp(amount int64, group string) (*stripeTopUpQuote, error) {
 	if amount <= 0 || amount > common.MaxWalletQuota {
 		return nil, errors.New("充值数量无效")
 	}
+	unitSettings := currentTopUpUnits()
 	ratio := common.GetTopupGroupRatio(group)
 	if ratio == 0 {
 		ratio = 1
@@ -588,18 +599,18 @@ func prepareStripeTopUp(amount int64, group string) (*stripeTopUpQuote, error) {
 			discount = configured
 		}
 	}
-	for _, value := range []float64{common.QuotaPerUnit, setting.StripeUnitPrice, ratio, discount} {
+	for _, value := range []float64{unitSettings.quotaPerUnit, setting.StripeUnitPrice, ratio, discount} {
 		if value <= 0 || math.IsNaN(value) || math.IsInf(value, 0) {
 			return nil, errors.New("Stripe 充值价格配置无效")
 		}
 	}
-	minimum := getStripeMinTopup()
+	minimum := unitSettings.getMinimumTopUpAmount(setting.StripeMinTopUp)
 	if amount < minimum {
 		return nil, fmt.Errorf("充值数量不能小于 %d", minimum)
 	}
 	units := decimal.NewFromInt(amount)
-	quotaPerUnit := decimal.NewFromFloat(common.QuotaPerUnit)
-	if operation_setting.GetQuotaDisplayType() == operation_setting.QuotaDisplayTypeTokens {
+	quotaPerUnit := decimal.NewFromFloat(unitSettings.quotaPerUnit)
+	if unitSettings.tokens {
 		if !units.Mod(quotaPerUnit).IsZero() {
 			return nil, errors.New("Stripe 充值数量必须为完整计费单位")
 		}
@@ -630,7 +641,7 @@ func prepareStripeTopUp(amount int64, group string) (*stripeTopUpQuote, error) {
 }
 
 func getStripeMinTopup() int64 {
-	return getMinimumTopUpAmount(setting.StripeMinTopUp)
+	return currentTopUpUnits().getMinimumTopUpAmount(setting.StripeMinTopUp)
 }
 
 func (quote *stripeTopUpQuote) verifyPrice(ctx context.Context) error {

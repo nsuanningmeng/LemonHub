@@ -3418,6 +3418,7 @@
     "Leave empty to use username": "Оставьте пустым, чтобы использовать имя пользователя",
     "Leave the final split empty as the fallback for models not matched above.": "Оставьте последний маршрут пустым как резервный для моделей, не совпавших выше.",
     "Leave this empty only for the final fallback split; it catches client models not matched above.": "Оставляйте пустым только последнюю резервную ветку; она принимает модели клиента, не совпавшие выше.",
+    "Leave this field blank only if you have never set a password.": "Оставьте это поле пустым, только если вы ещё не задавали пароль.",
     "Leave this field unchanged to preserve it, or replace or clear it explicitly.": "Оставьте это поле без изменений, чтобы сохранить конфигурацию, либо явно замените или очистите её.",
     "Leave warning and suspension messages blank for defaults. Each template accepts up to 1024 bytes.": "Leave warning and suspension messages blank for defaults. Each template accepts up to 1024 bytes.",
     "Ledger": "Журнал операций",
