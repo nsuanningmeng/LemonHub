@@ -37,26 +37,23 @@ export function BalancePanel(props: BalancePanelProps) {
   const amount = props.quota == null ? '—' : formatQuota(props.quota)
 
   return (
-    <div className='carbon-deck-surface @container/balance relative isolate flex min-w-0 flex-col justify-between gap-4 overflow-hidden rounded-xl border p-5 sm:p-5'>
-      <div
-        aria-hidden='true'
-        className='pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-(--carbon-signal)/60 to-transparent'
-      />
+    <div className='carbon-deck-surface @container/balance relative isolate flex min-w-0 flex-col justify-between gap-4 overflow-hidden rounded-lg border p-4 sm:p-6'>
       <dl
         aria-busy={Boolean(props.loading)}
         className='flex flex-1 flex-col justify-between gap-4'
       >
-        <div className='space-y-1.5'>
+        <div className='space-y-1'>
           {props.kicker && (
-            <div className='font-mono text-[11px] font-semibold tracking-wider text-(--carbon-deck-muted) uppercase'>
+            <div className='font-mono text-[11px] font-medium tracking-wider text-(--carbon-deck-muted) uppercase'>
               {props.kicker}
             </div>
           )}
           <dt className='flex flex-wrap items-center justify-between gap-2 text-sm font-medium text-(--carbon-deck-foreground)'>
             <span className='flex min-w-0 items-center gap-2'>
-              <span className='flex size-6 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/5 text-(--carbon-signal)'>
-                <WalletCards className='size-3.5' aria-hidden />
-              </span>
+              <WalletCards
+                className='size-4 shrink-0 text-(--carbon-signal)'
+                aria-hidden
+              />
               <span className='wrap-anywhere sm:truncate' title={props.label}>
                 {props.label}
               </span>
@@ -80,7 +77,7 @@ export function BalancePanel(props: BalancePanelProps) {
         </dd>
       </dl>
       {props.action && (
-        <div className='border-t border-white/10 pt-3.5'>{props.action}</div>
+        <div className='border-t border-white/10 pt-4'>{props.action}</div>
       )}
     </div>
   )

@@ -51,11 +51,11 @@ export function FilterTokenBar(props: FilterTokenBarProps) {
       role='region'
       aria-label={props.ariaLabel ?? t('Active filters')}
       className={cn(
-        'carbon-inset flex min-w-0 flex-wrap items-center gap-1.5 px-2.5 py-1.5',
+        'carbon-inset flex min-w-0 flex-wrap items-center gap-2 px-3 py-2',
         props.className
       )}
     >
-      <span className='text-muted-foreground inline-flex items-center gap-1 pe-1 text-xs font-medium'>
+      <span className='text-muted-foreground inline-flex items-center gap-1.5 pe-1 text-xs font-medium'>
         <Filter aria-hidden='true' className='size-3.5 shrink-0' />
         <span>{t('Active filters')}</span>
       </span>
@@ -69,17 +69,17 @@ export function FilterTokenBar(props: FilterTokenBarProps) {
           transition={{ type: 'spring', stiffness: 460, damping: 30 }}
           className='carbon-chip max-w-full min-w-0'
         >
-          <span className='text-muted-foreground shrink-0 font-medium'>
+          <span className='text-muted-foreground shrink-0 font-normal'>
             {token.category}:
           </span>
-          <span className='carbon-mono max-w-48 truncate font-semibold'>
+          <span className='carbon-mono max-w-48 truncate font-medium'>
             {token.value}
           </span>
           <button
             type='button'
             onClick={token.onRemove}
             aria-label={`${t('Remove')} ${token.category}: ${token.value}`}
-            className='text-muted-foreground hover:bg-foreground/12 hover:text-foreground focus-visible:ring-ring inline-flex size-5 shrink-0 items-center justify-center rounded-full transition-[background-color,color,scale] duration-150 outline-none focus-visible:ring-2 motion-safe:active:scale-90'
+            className='text-muted-foreground hover:bg-foreground/12 hover:text-foreground focus-visible:ring-ring inline-flex size-5 shrink-0 items-center justify-center rounded-sm transition-[background-color,color,scale] duration-150 outline-none focus-visible:ring-2 motion-safe:active:scale-90'
           >
             <X aria-hidden='true' className='size-3' />
           </button>

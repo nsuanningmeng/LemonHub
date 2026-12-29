@@ -739,11 +739,11 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
         const hasMore = segments.length > 1
         let primaryTextClass = 'text-foreground'
         if (primary?.muted) {
-          primaryTextClass = 'text-muted-foreground/60'
+          primaryTextClass = 'text-muted-foreground'
         } else if (primary?.danger) {
-          primaryTextClass = 'text-red-600 dark:text-red-400'
+          primaryTextClass = 'text-destructive'
         }
-        let detailPreview = <span className='text-muted-foreground/40'>—</span>
+        let detailPreview = <span className='text-muted-foreground'>—</span>
         if (primary) {
           detailPreview = (
             <span
@@ -754,7 +754,7 @@ export function useCommonLogsColumns(isAdmin: boolean): ColumnDef<UsageLog>[] {
             >
               {primary.text}
               {hasMore && (
-                <span className='text-muted-foreground/40 ml-0.5'>
+                <span className='text-muted-foreground ml-1'>
                   +{segments.length - 1}
                 </span>
               )}

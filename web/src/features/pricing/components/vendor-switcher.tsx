@@ -51,7 +51,7 @@ export function VendorSwitcher(props: VendorSwitcherProps) {
         onClick={() => props.onChange(FILTER_ALL)}
         aria-label={t('All Vendors')}
         aria-pressed={props.value === FILTER_ALL}
-        className='bg-card text-foreground hover:bg-muted aria-pressed:border-primary/35 aria-pressed:bg-accent aria-pressed:text-accent-foreground inline-flex min-h-10 items-center rounded-full border px-4 text-sm font-medium transition-colors motion-reduce:transition-none'
+        className='bg-card text-foreground hover:bg-muted aria-pressed:border-primary/40 aria-pressed:bg-accent aria-pressed:text-accent-foreground inline-flex min-h-9 items-center rounded-md border px-3 text-sm font-medium transition-colors motion-reduce:transition-none'
       >
         <span className='sm:hidden'>{t('All')}</span>
         <span className='hidden sm:inline'>{t('All Vendors')}</span>
@@ -64,11 +64,11 @@ export function VendorSwitcher(props: VendorSwitcherProps) {
           aria-label={vendor.name}
           title={vendor.name}
           aria-pressed={vendor.name === props.value}
-          className='bg-card hover:bg-muted aria-pressed:border-primary/35 aria-pressed:bg-accent aria-pressed:text-accent-foreground inline-flex min-h-10 max-w-full min-w-0 items-center gap-1.5 rounded-full border px-3 py-1 text-sm font-medium transition-colors motion-reduce:transition-none sm:gap-2 sm:px-4'
+          className='bg-card hover:bg-muted aria-pressed:border-primary/40 aria-pressed:bg-accent aria-pressed:text-accent-foreground inline-flex min-h-9 max-w-full min-w-0 items-center gap-2 rounded-md border px-3 py-1 text-sm font-medium transition-colors motion-reduce:transition-none'
         >
           {vendor.icon && (
             <span aria-hidden className='shrink-0'>
-              {getLobeIcon(vendor.icon, 17)}
+              {getLobeIcon(vendor.icon, 16)}
             </span>
           )}
           <span className='min-w-0 wrap-anywhere'>{vendor.name}</span>

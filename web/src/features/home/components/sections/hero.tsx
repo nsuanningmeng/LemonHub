@@ -28,7 +28,6 @@ import {
   saveOnboardingIntent,
   type OnboardingClientId,
 } from '@/components/carbon'
-import { CopyButton } from '@/components/copy-button'
 import { buttonVariants } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { getRegistrationOptions } from '@/features/auth/lib/registration-options'
@@ -87,11 +86,11 @@ export function Hero(props: { isAuthenticated: boolean }) {
   return (
     <section
       aria-labelledby='home-title'
-      className='mx-auto grid max-w-7xl items-center gap-8 px-4 pt-10 pb-8 sm:px-6 sm:pt-14 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] lg:gap-10 lg:px-8 lg:py-14'
+      className='mx-auto grid max-w-7xl items-center gap-8 px-4 pt-8 pb-8 sm:px-6 sm:pt-12 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,0.95fr)] lg:gap-12 lg:px-8 lg:py-12'
     >
       <div className='min-w-0 text-center lg:text-start'>
         {badge ? (
-          <p className='text-primary mb-3 inline-flex items-center rounded-full border px-3 py-1 font-mono text-xs font-semibold tracking-wide wrap-anywhere'>
+          <p className='text-primary mb-3 inline-flex items-center rounded-sm border px-2.5 py-1 font-mono text-xs font-medium tracking-wide wrap-anywhere'>
             {badge}
           </p>
         ) : (
@@ -108,7 +107,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
             {status?.home_title_line2?.trim() || t('Many AI models.')}
           </span>
         </h1>
-        <p className='text-muted-foreground mx-auto mt-5 max-w-[31rem] text-base leading-relaxed text-pretty lg:mx-0 lg:mt-6 lg:text-lg'>
+        <p className='text-muted-foreground mx-auto mt-4 max-w-[31rem] text-base leading-relaxed text-pretty lg:mx-0 lg:mt-6 lg:text-lg'>
           {t(
             'Compare model prices, connect with one API key, and track usage and costs in one place.'
           )}
@@ -122,7 +121,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
               }
               className={cn(
                 buttonVariants({ size: 'lg' }),
-                'group h-11 gap-2 px-4 text-sm font-semibold lg:px-5'
+                'group h-11 gap-2 px-4 text-sm font-semibold lg:px-6'
               )}
             >
               {t('Models & pricing')}
@@ -139,7 +138,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
                 size: 'lg',
                 variant: pricing ? 'outline' : 'default',
               }),
-              'h-11 gap-2 px-4 text-sm lg:px-5',
+              'h-11 gap-2 px-4 text-sm lg:px-6',
               pricing && 'bg-card'
             )}
           >
@@ -148,7 +147,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
           </Link>
         </div>
 
-        <div className='carbon-plate mx-auto mt-6 inline-flex max-w-full min-w-0 items-center gap-2 px-3 py-1.5 text-xs lg:mx-0'>
+        <div className='carbon-plate mx-auto mt-6 inline-flex max-w-full min-w-0 items-center gap-2 px-3 py-2 text-xs lg:mx-0'>
           <span className='carbon-kicker shrink-0'>{t('Base URL')}</span>
           <code
             className='carbon-mono min-w-0 truncate text-xs font-medium select-all'
@@ -156,21 +155,25 @@ export function Hero(props: { isAuthenticated: boolean }) {
           >
             {endpoint}
           </code>
-          <CopyButton
+          <CopyFeedbackButton
             value={endpoint}
-            aria-label={t('Copy API address')}
-            className='size-7 shrink-0'
+            label={t('Click to copy')}
+            copiedLabel={t('Copied')}
+            ariaLabel={t('Copy API address')}
+            size='xs'
+            variant='default'
           />
         </div>
       </div>
 
       {/* Live Interactive Client Onboarding Console */}
-      <div className='carbon-deck-surface min-w-0 overflow-hidden rounded-2xl border shadow-lg'>
-        <div className='flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3 sm:px-5'>
+      <div className='carbon-deck-surface min-w-0 overflow-hidden rounded-lg border shadow-sm'>
+        <div className='flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3 sm:px-6'>
           <div className='flex items-center gap-2'>
-            <span className='flex size-6 shrink-0 items-center justify-center rounded-md border border-white/15 bg-white/5 text-(--carbon-signal)'>
-              <PlugZap className='size-3.5' aria-hidden='true' />
-            </span>
+            <PlugZap
+              className='size-4 shrink-0 text-(--carbon-signal)'
+              aria-hidden='true'
+            />
             <span className='text-xs font-semibold text-(--carbon-deck-foreground)'>
               {t('Quick Client Setup')}
             </span>
@@ -184,8 +187,8 @@ export function Hero(props: { isAuthenticated: boolean }) {
           />
         </div>
 
-        <div className='space-y-3.5 p-4 sm:p-5'>
-          <div className='flex flex-wrap gap-1.5'>
+        <div className='space-y-4 p-4 sm:p-6'>
+          <div className='flex flex-wrap gap-2'>
             {HERO_CLIENTS.map((item) => {
               const active = selectedClient === item.id
               return (
@@ -195,7 +198,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
                   aria-pressed={active}
                   onClick={() => setSelectedClient(item.id)}
                   className={cn(
-                    'focus-visible:ring-ring relative min-h-7 rounded-md border px-2.5 py-1 text-xs font-medium transition-[color,border-color,background-color,scale] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-2 motion-safe:active:scale-[0.96] motion-reduce:transition-none',
+                    'focus-visible:ring-ring relative min-h-7 rounded-md border px-3 py-1 text-xs font-medium transition-[color,border-color,background-color,scale] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-2 motion-safe:active:scale-[0.96] motion-reduce:transition-none',
                     active
                       ? 'border-(--carbon-signal) font-semibold text-(--carbon-signal-ink)'
                       : 'border-white/12 bg-white/5 text-(--carbon-deck-muted) hover:border-white/25 hover:bg-white/10 hover:text-white'
@@ -245,7 +248,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
             initial={shouldReduce ? false : { opacity: 0.35, y: 5 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-            className='max-w-full overflow-x-auto rounded-xl border border-white/10 bg-black/40 p-3.5 font-mono text-xs leading-5 text-(--carbon-deck-foreground)'
+            className='max-w-full overflow-x-auto rounded-md bg-black/35 p-4 font-mono text-xs leading-5 text-(--carbon-deck-foreground)'
           >
             <code>{snippet.code}</code>
           </motion.pre>
@@ -264,7 +267,7 @@ export function Hero(props: { isAuthenticated: boolean }) {
               to={props.isAuthenticated ? '/keys' : '/sign-in'}
               search={props.isAuthenticated ? undefined : { redirect: '/keys' }}
               onClick={handleSaveOnboarding}
-              className='group inline-flex min-h-8 items-center gap-1.5 rounded-lg bg-(--carbon-signal) px-3 py-1.5 text-xs font-semibold text-(--carbon-signal-ink) transition-[background-color,color,translate,scale,box-shadow] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white motion-safe:hover:-translate-y-0.5 motion-safe:active:scale-[0.96] motion-reduce:transition-none'
+              className='group inline-flex min-h-8 items-center gap-2 rounded-md bg-(--carbon-signal) px-3 py-1.5 text-xs font-semibold text-(--carbon-signal-ink) transition-[background-color,color,translate,scale,box-shadow] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] hover:bg-white motion-safe:hover:-translate-y-0.5 motion-safe:active:scale-[0.96] motion-reduce:transition-none'
             >
               <span>{t('Configure with my API key')}</span>
               <ArrowRight

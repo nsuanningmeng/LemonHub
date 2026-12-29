@@ -159,7 +159,7 @@ function ChannelCardComponent({
         {/* Groups retain their compact, full-width footer. */}
         <div className='min-w-0'>
           {groups.length > 0 ? (
-            <div className='-ml-1.5 flex min-w-0 flex-wrap gap-1'>
+            <div className='flex min-w-0 flex-wrap gap-1.5'>
               {groups.map((g) => (
                 <GroupBadge
                   key={g}

@@ -173,19 +173,19 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
   return (
     <article
       aria-labelledby={modelLabel}
-      className='group bg-card hover:border-primary/50 relative flex min-w-0 flex-col rounded-xl border p-4 transition-colors motion-reduce:transition-none sm:p-5'
+      className='group bg-card hover:border-primary/50 relative flex min-w-0 flex-col rounded-lg border p-4 transition-colors motion-reduce:transition-none sm:p-6'
     >
       <div className='flex items-start gap-3'>
         <span
           aria-hidden
-          className='text-primary mt-1 flex size-8 shrink-0 items-center justify-center font-bold'
+          className='text-primary mt-0.5 flex size-8 shrink-0 items-center justify-center font-semibold'
         >
           {modelIcon || initial}
         </span>
         <div className='min-w-0 flex-1'>
           <h2
             id={modelLabel}
-            className='text-base leading-snug font-bold tracking-tight [overflow-wrap:anywhere] sm:text-lg'
+            className='text-base leading-snug font-semibold tracking-tight [overflow-wrap:anywhere] sm:text-lg'
           >
             <button
               type='button'
@@ -221,7 +221,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
         {hiddenCount > 0 && <span>+{hiddenCount}</span>}
       </div>
 
-      <div className='mt-4 flex flex-wrap items-end gap-x-3 gap-y-2 sm:gap-x-5'>
+      <div className='mt-4 flex flex-wrap items-end gap-x-4 gap-y-2 sm:gap-x-6'>
         {priceSummary}
         {showUnit && (
           <span className='text-muted-foreground ml-auto text-xs leading-6'>
@@ -236,7 +236,7 @@ export const ModelCard = memo(function ModelCard(props: ModelCardProps) {
           type='button'
           aria-describedby={modelLabel}
           onClick={props.onClick}
-          className='text-primary focus-visible:after:ring-ring ml-auto inline-flex min-h-9 items-center gap-1.5 text-sm font-medium after:absolute after:inset-0 after:rounded-xl focus-visible:outline-none focus-visible:after:ring-2'
+          className='text-primary focus-visible:after:ring-ring ml-auto inline-flex min-h-9 items-center gap-1.5 text-sm font-medium after:absolute after:inset-0 after:rounded-lg focus-visible:outline-none focus-visible:after:ring-2'
         >
           {t('Details')}
           <ArrowUpRight className='size-4 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5 motion-safe:group-hover:-translate-y-0.5' />

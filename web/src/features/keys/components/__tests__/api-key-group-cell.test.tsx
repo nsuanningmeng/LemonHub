@@ -97,7 +97,7 @@ describe('API key group table cell', () => {
       expect(frame).toHaveClass(
         'relative',
         'overflow-visible',
-        'rounded-4xl',
+        'rounded-sm',
         'p-px'
       )
     }

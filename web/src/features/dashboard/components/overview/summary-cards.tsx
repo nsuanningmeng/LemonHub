@@ -18,7 +18,15 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, ArrowUpRight, Maximize2 } from 'lucide-react'
+import {
+  AlertTriangle,
+  ArrowRight,
+  ArrowUpRight,
+  CheckCircle2,
+  Maximize2,
+  XCircle,
+  type LucideIcon,
+} from 'lucide-react'
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -71,21 +79,21 @@ function getHealthLevel(remainQuota: number, recentUsage: number): HealthLevel {
 
 const HEALTH_CONFIG: Record<
   HealthLevel,
-  { dotClass: string; pillClass: string; labelKey: string }
+  { icon: LucideIcon; pillClass: string; labelKey: string }
 > = {
   healthy: {
-    dotClass: 'bg-emerald-400',
-    pillClass: 'border-emerald-400/25 bg-emerald-400/10 text-emerald-200',
+    icon: CheckCircle2,
+    pillClass: 'border-emerald-400/30 bg-emerald-400/10 text-emerald-200',
     labelKey: 'Healthy',
   },
   caution: {
-    dotClass: 'bg-amber-400',
-    pillClass: 'border-amber-400/25 bg-amber-400/10 text-amber-200',
+    icon: AlertTriangle,
+    pillClass: 'border-amber-400/30 bg-amber-400/10 text-amber-200',
     labelKey: 'Low balance',
   },
   critical: {
-    dotClass: 'bg-rose-400',
-    pillClass: 'border-rose-400/25 bg-rose-400/10 text-rose-200',
+    icon: XCircle,
+    pillClass: 'border-rose-400/30 bg-rose-400/10 text-rose-200',
     labelKey: 'Balance depleted',
   },
 }
@@ -211,14 +219,11 @@ export function SummaryCards() {
               (trendReady || remainQuota <= 0) && (
                 <div
                   className={cn(
-                    'flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-medium',
+                    'flex items-center gap-1.5 rounded-sm border px-2 py-0.5 text-[11px] font-medium',
                     healthCfg.pillClass
                   )}
                 >
-                  <span
-                    className={cn('size-1.5 rounded-full', healthCfg.dotClass)}
-                    aria-hidden
-                  />
+                  <healthCfg.icon className='size-3 shrink-0' aria-hidden />
                   {t(healthCfg.labelKey)}
                 </div>
               )
@@ -226,7 +231,7 @@ export function SummaryCards() {
             meter={
               !loading &&
               user && (
-                <div aria-hidden='true' className='space-y-1.5'>
+                <div aria-hidden='true' className='space-y-1'>
                   <div className='flex h-1.5 w-full overflow-hidden rounded-full bg-white/10'>
                     <div
                       className='h-full rounded-full bg-(--carbon-signal) motion-safe:transition-[width] motion-safe:duration-300'
@@ -248,7 +253,7 @@ export function SummaryCards() {
               showWallet && (
                 <Button
                   variant='ghost'
-                  className='group h-auto min-h-9 w-full justify-between gap-3 rounded-lg bg-(--carbon-signal) px-3.5 py-2 text-xs font-semibold whitespace-normal text-(--carbon-signal-ink) hover:bg-white hover:text-(--carbon-signal-ink) dark:hover:bg-white'
+                  className='group h-auto min-h-9 w-full justify-between gap-3 rounded-md bg-(--carbon-signal) px-3 py-2 text-xs font-semibold whitespace-normal text-(--carbon-signal-ink) hover:bg-white hover:text-(--carbon-signal-ink) dark:hover:bg-white'
                   render={<Link to='/wallet' />}
                 >
                   <span>{t('Wallet')}</span>
@@ -262,10 +267,10 @@ export function SummaryCards() {
           />
           <section
             aria-label={t('Usage at a glance')}
-            className='carbon-plate @container/chart flex min-w-0 flex-col justify-between gap-4 p-4 sm:p-5'
+            className='carbon-plate @container/chart flex min-w-0 flex-col justify-between gap-4 p-4 sm:p-6'
           >
             <div className='flex flex-wrap items-start justify-between gap-2 border-b pb-3'>
-              <div className='space-y-0.5'>
+              <div className='space-y-1'>
                 <div className='carbon-kicker'>{t('Last 24 hours')}</div>
                 <h3 className='text-base font-semibold tracking-tight'>
                   {t('Usage at a glance')}
@@ -294,7 +299,7 @@ export function SummaryCards() {
               failed={trendFailed}
               onRetry={() => void usageTrendQuery.refetch()}
             />
-            <div className='grid grid-cols-1 gap-2.5 pt-1 @min-[24rem]/chart:grid-cols-2'>
+            <div className='grid grid-cols-1 divide-y border-t pt-3 @min-[24rem]/chart:grid-cols-2 @min-[24rem]/chart:divide-x @min-[24rem]/chart:divide-y-0'>
               {items.map((item) => {
                 const metric = item.key === 'requests' ? 'requests' : 'usage'
                 const trendLabel =
@@ -306,21 +311,21 @@ export function SummaryCards() {
                     key={item.key}
                     aria-label={item.title}
                     aria-busy={loading}
-                    className='carbon-inset flex min-w-0 items-center justify-between gap-2 px-3 py-2.5'
+                    className='flex min-w-0 items-center justify-between gap-2 py-2 first:pt-0 last:pb-0 @min-[24rem]/chart:py-0 @min-[24rem]/chart:first:pe-4 @min-[24rem]/chart:last:ps-4'
                   >
-                    <div className='flex min-w-0 flex-1 flex-col gap-0.5'>
+                    <div className='flex min-w-0 flex-1 flex-col gap-1'>
                       <h4
-                        className='text-muted-foreground flex items-center gap-1.5 text-[11px] font-medium wrap-anywhere'
+                        className='text-muted-foreground flex items-center gap-2 text-xs font-medium wrap-anywhere'
                         title={item.description}
                       >
                         <item.icon className='size-3.5 shrink-0' aria-hidden />
                         {item.title}
                       </h4>
                       {loading ? (
-                        <Skeleton className='mt-0.5 h-5 w-16 max-w-full' />
+                        <Skeleton className='h-6 w-20 max-w-full' />
                       ) : (
                         <span
-                          className='carbon-mono overflow-x-auto text-sm font-semibold whitespace-nowrap tabular-nums'
+                          className='carbon-mono text-foreground overflow-x-auto text-base font-semibold whitespace-nowrap tabular-nums'
                           title={item.value}
                         >
                           {item.value}
@@ -332,7 +337,7 @@ export function SummaryCards() {
                       aria-label={`${trendLabel} (${t('Last 24 hours')})`}
                       title={`${trendLabel} (${t('Last 24 hours')})`}
                       onClick={() => setChartMetric(metric)}
-                      className='text-muted-foreground hover:bg-background hover:text-foreground focus-visible:ring-ring inline-flex size-8 shrink-0 items-center justify-center rounded-md border border-transparent outline-none hover:border-(--border) focus-visible:ring-2 motion-safe:transition-colors'
+                      className='text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-ring inline-flex size-8 shrink-0 items-center justify-center rounded-md outline-none focus-visible:ring-2 motion-safe:transition-colors'
                     >
                       <Maximize2 className='size-3.5' aria-hidden />
                     </DialogTrigger>

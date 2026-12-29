@@ -73,7 +73,7 @@ export function GroupSelector(props: GroupSelectorProps) {
     <div role='group' aria-label={t('Filter by group')} className='min-w-0'>
       <div
         className={cn(
-          'bg-border flex flex-wrap gap-px overflow-hidden rounded-xl border',
+          'bg-border flex flex-wrap gap-px overflow-hidden rounded-lg border',
           props.compact && 'flex-col'
         )}
       >

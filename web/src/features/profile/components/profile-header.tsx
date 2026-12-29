@@ -77,19 +77,19 @@ export function ProfileHeader({ profile, loading }: ProfileHeaderProps) {
   const avatarFallbackStyle = getUserAvatarStyle(avatarName)
   const roleLabel = getRoleLabel(profile.role)
   return (
-    <div className='space-y-4'>
-      <div className='carbon-plate overflow-hidden p-4 sm:p-5'>
+    <div className='space-y-6'>
+      <div className='carbon-plate overflow-hidden p-4 sm:p-6'>
         <div className='flex items-start gap-3 text-left sm:items-center sm:gap-4'>
-          <Avatar className='size-12 rounded-lg border text-sm sm:size-14 sm:text-lg'>
+          <Avatar className='size-12 rounded-md border text-sm sm:size-14 sm:text-lg'>
             <AvatarFallback
-              className='rounded-lg font-semibold text-white'
+              className='rounded-md font-semibold text-white'
               style={avatarFallbackStyle}
             >
               {avatarFallback}
             </AvatarFallback>
           </Avatar>
 
-          <div className='min-w-0 flex-1 space-y-1.5 sm:space-y-2'>
+          <div className='min-w-0 flex-1 space-y-2'>
             <div className='flex min-w-0 flex-wrap items-center gap-2'>
               <h1
                 className='w-full max-w-full truncate text-xl font-semibold tracking-tight sm:w-auto sm:text-2xl'

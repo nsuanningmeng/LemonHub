@@ -121,7 +121,7 @@ function SegmentedControl(props: {
     <div
       role='group'
       aria-label={props.ariaLabel}
-      className='bg-muted inline-flex min-h-10 max-w-full flex-wrap items-center rounded-lg p-0.5'
+      className='bg-muted inline-flex min-h-10 max-w-full flex-wrap items-center rounded-md p-1'
     >
       {props.options.map((option) => {
         const Icon = option.icon
@@ -134,10 +134,10 @@ function SegmentedControl(props: {
             aria-pressed={isActive}
             aria-label={option.label ?? option.tooltip}
             className={cn(
-              'inline-flex min-h-9 items-center justify-center rounded-md text-[13px] font-medium transition-colors motion-reduce:transition-none',
-              Icon && !option.label ? 'w-10' : 'gap-1.5 px-2.5',
+              'inline-flex min-h-8 items-center justify-center rounded-sm text-[13px] font-medium transition-colors motion-reduce:transition-none',
+              Icon && !option.label ? 'w-9' : 'gap-1.5 px-3',
               isActive
-                ? 'bg-card text-foreground shadow-sm'
+                ? 'bg-card text-foreground shadow-2xs'
                 : 'text-muted-foreground hover:text-foreground'
             )}
           >
@@ -183,7 +183,7 @@ export function PricingToolbar(props: PricingToolbarProps) {
   )
 
   return (
-    <div className='mb-5 flex flex-col gap-4'>
+    <div className='mb-6 flex flex-col gap-4'>
       <GroupSelector
         groups={props.groups}
         models={props.models}
@@ -206,14 +206,14 @@ export function PricingToolbar(props: PricingToolbarProps) {
                 type='button'
                 variant='outline'
                 aria-label={t('Filter')}
-                className='bg-card ms-auto h-10 gap-2 rounded-full px-4'
+                className='bg-card ms-auto h-9 gap-2 rounded-md px-3'
               />
             }
           >
             <SlidersHorizontal className='size-4' />
             {t('Filter')}
             {props.activeFilterCount > 0 && (
-              <Badge className='size-5 justify-center rounded-full p-0 text-xs'>
+              <Badge className='size-5 justify-center rounded-sm p-0 text-xs'>
                 {props.activeFilterCount}
               </Badge>
             )}

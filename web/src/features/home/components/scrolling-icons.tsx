@@ -53,7 +53,7 @@ export function ProviderStrip(props: {
   const label = props.paused ? t('Resume animation') : t('Pause animation')
   return (
     <div className='border-border bg-card flex justify-center border-y'>
-      <div className='mx-auto flex w-full max-w-7xl items-center gap-3 px-4 py-6 sm:px-6 lg:px-8 lg:py-8'>
+      <div className='mx-auto flex w-full max-w-7xl items-center gap-3 px-4 py-6 sm:px-6 lg:px-8'>
         <div className='provider-strip min-w-0 flex-1 overflow-hidden'>
           <div className='provider-track flex w-max'>
             {(props.stationary ? [0] : [0, 1]).map((index) => (
@@ -65,14 +65,14 @@ export function ProviderStrip(props: {
                 {providers.map(({ icon: Icon, name, vendor }) => {
                   const label = (
                     <>
-                      <Icon aria-hidden size={28} />
+                      <Icon aria-hidden size={24} />
                       {name}
                     </>
                   )
                   return (
                     <li
                       key={name}
-                      className='text-foreground/75 px-6 text-lg font-semibold tracking-tight sm:px-9 sm:text-xl'
+                      className='text-foreground/75 px-6 text-base font-semibold tracking-tight sm:px-8 sm:text-lg'
                     >
                       {pricing ? (
                         <Link
@@ -112,14 +112,14 @@ export function ProviderStrip(props: {
         </div>
         {!props.stationary && (
           <Button
-            className='text-muted-foreground size-9 rounded-full motion-reduce:hidden'
+            className='text-muted-foreground size-9 rounded-md motion-reduce:hidden'
             variant='outline'
             size='icon'
             onClick={props.onToggle}
             aria-label={label}
             title={label}
           >
-            <Control aria-hidden strokeWidth={2.5} className='size-3.5' />
+            <Control aria-hidden strokeWidth={2} className='size-3.5' />
           </Button>
         )}
       </div>

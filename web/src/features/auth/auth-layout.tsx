@@ -92,20 +92,18 @@ export function AuthLayout(props: AuthLayoutProps) {
         aria-hidden='true'
         className='mt-auto hidden min-w-0 lg:col-start-2 lg:row-span-2 lg:row-start-1 lg:mt-0 lg:block lg:p-4 lg:ps-0 [@media(min-height:48rem)]:block'
       >
-        <div className='carbon-deck-surface relative flex h-auto flex-col justify-between gap-3 overflow-hidden rounded-2xl border p-4 lg:sticky lg:top-4 lg:h-[calc(100svh-2rem)] lg:gap-0 lg:rounded-3xl lg:p-8'>
-          <div className='pointer-events-none absolute inset-x-0 top-0 h-px bg-gradient-to-r from-transparent via-(--carbon-signal)/60 to-transparent' />
+        <div className='carbon-deck-surface relative flex h-auto flex-col justify-center gap-4 overflow-hidden rounded-xl border p-4 lg:sticky lg:top-4 lg:min-h-[calc(100svh-2rem)] lg:gap-8 lg:p-8'>
+          <div className='mx-auto flex w-full max-w-lg flex-col gap-4 lg:gap-6'>
+            <div className='flex items-center justify-between gap-2 border-b border-white/10 pb-3 lg:pb-4'>
+              <span className='text-xs font-medium text-(--carbon-deck-muted)'>
+                {t('API Platform')}
+              </span>
+              <span className='rounded-sm border border-white/15 bg-white/8 px-2 py-0.5 text-[11px] font-medium text-(--carbon-deck-foreground)'>
+                {t('Multi-model API')}
+              </span>
+            </div>
 
-          <div className='flex items-center justify-between gap-2 border-b border-white/10 pb-3 lg:pb-4'>
-            <span className='text-xs font-medium text-(--carbon-deck-muted)'>
-              {t('API Platform')}
-            </span>
-            <span className='rounded-full border border-white/15 bg-white/8 px-2.5 py-0.5 text-[11px] font-medium text-(--carbon-deck-foreground)'>
-              {t('Multi-model API')}
-            </span>
-          </div>
-
-          <div className='space-y-1.5 lg:my-auto lg:space-y-4'>
-            <div className='space-y-1 lg:space-y-2'>
+            <div className='space-y-2 lg:space-y-3'>
               <div className='truncate font-mono text-xs text-(--carbon-signal)'>
                 {window.location.origin}/v1
               </div>
@@ -119,7 +117,7 @@ export function AuthLayout(props: AuthLayoutProps) {
               </p>
             </div>
 
-            <div className='hidden grid-cols-1 gap-2.5 pt-2 lg:grid'>
+            <div className='hidden divide-y divide-white/10 border-y border-white/10 lg:block'>
               {[
                 {
                   icon: TerminalSquare,
@@ -141,46 +139,41 @@ export function AuthLayout(props: AuthLayoutProps) {
                   ),
                 },
               ].map((spec) => (
-                <div
-                  key={spec.tag}
-                  className='flex items-start gap-3 rounded-xl border border-white/10 bg-white/[0.04] p-3.5'
-                >
-                  <span className='mt-0.5 flex size-7 shrink-0 items-center justify-center rounded-md border border-white/10 bg-white/5 text-(--carbon-signal)'>
-                    <spec.icon className='size-3.5' />
-                  </span>
+                <div key={spec.tag} className='flex items-start gap-3 py-4'>
+                  <spec.icon className='mt-0.5 size-4 shrink-0 text-(--carbon-signal)' />
                   <div className='min-w-0'>
                     <div className='text-xs font-semibold text-(--carbon-deck-foreground)'>
                       {spec.tag}
                     </div>
-                    <div className='mt-0.5 text-xs leading-relaxed text-(--carbon-deck-muted)'>
+                    <div className='mt-1 text-xs leading-relaxed text-(--carbon-deck-muted)'>
                       {spec.text}
                     </div>
                   </div>
                 </div>
               ))}
             </div>
-          </div>
 
-          <div className='hidden items-center justify-between gap-2 border-t border-white/10 pt-3 font-mono text-[11px] text-(--carbon-deck-muted) lg:flex'>
-            <span>{window.location.host}</span>
-            <span className='text-(--carbon-signal)'>HTTPS</span>
+            <div className='hidden items-center justify-between gap-2 font-mono text-[11px] text-(--carbon-deck-muted) lg:flex'>
+              <span>{window.location.host}</span>
+              <span className='text-(--carbon-signal)'>HTTPS</span>
+            </div>
           </div>
         </div>
       </div>
 
-      <div className='my-auto min-w-0 lg:px-10 max-lg:[@media(min-height:48rem)]:mt-0'>
-        <main className='mx-auto flex w-full max-w-[26rem] min-w-0 flex-col gap-6 pt-6 pb-14 [overflow-wrap:anywhere] sm:pb-22'>
+      <div className='my-auto min-w-0 lg:px-8 max-lg:[@media(min-height:48rem)]:mt-0'>
+        <main className='mx-auto flex w-full max-w-[26rem] min-w-0 flex-col gap-6 pt-6 pb-12 [overflow-wrap:anywhere] sm:pb-16'>
           <section
             aria-label={t('Authentication')}
             className='flex w-full min-w-0 flex-col gap-6'
           >
             {props.title && (
-              <div className='space-y-2.5'>
+              <div className='space-y-2'>
                 <h1 className='text-3xl font-semibold tracking-tight text-balance sm:text-4xl'>
                   {props.title}
                 </h1>
                 {props.description && (
-                  <div className='text-muted-foreground [&_a]:text-primary space-y-2 text-sm leading-relaxed [&_a]:font-semibold [&_a]:underline-offset-4 hover:[&_a]:underline'>
+                  <div className='text-muted-foreground [&_a]:text-primary space-y-2 text-sm leading-relaxed [&_a]:font-medium [&_a]:underline-offset-4 hover:[&_a]:underline'>
                     {props.description}
                   </div>
                 )}
@@ -191,7 +184,7 @@ export function AuthLayout(props: AuthLayoutProps) {
           {supportLinks.length > 0 && (
             <nav
               aria-label={t('Resources')}
-              className='flex flex-wrap gap-x-5 gap-y-2 border-t pt-4'
+              className='flex flex-wrap gap-x-6 gap-y-2 border-t pt-4'
             >
               {supportLinks.map((link) => (
                 <NavLinkItem

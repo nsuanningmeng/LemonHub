@@ -67,17 +67,32 @@ export function TitledCard({
     >
       <CardHeader
         className={cn(
-          'border-b px-4 py-3 !pb-3 sm:px-5 sm:py-4 sm:!pb-4',
+          'border-b px-4 py-3 !pb-3 sm:px-6 sm:py-4 sm:!pb-4',
           headerClassName
         )}
       >
         <div className='flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between'>
-          <div className='flex min-w-0 items-center gap-3'>
-            {icon != null && (
-              <IconBadge size='title' tone={iconTone} className={iconClassName}>
-                {icon}
-              </IconBadge>
-            )}
+          <div className='flex min-w-0 items-center gap-2.5'>
+            {icon != null &&
+              (iconTone ? (
+                <IconBadge
+                  size='title'
+                  tone={iconTone}
+                  className={iconClassName}
+                >
+                  {icon}
+                </IconBadge>
+              ) : (
+                <span
+                  aria-hidden='true'
+                  className={cn(
+                    'text-muted-foreground flex size-5 shrink-0 items-center justify-center [&>svg]:size-4',
+                    iconClassName
+                  )}
+                >
+                  {icon}
+                </span>
+              ))}
             <div className='min-w-0'>
               <CardTitle
                 className={cn(
@@ -101,7 +116,7 @@ export function TitledCard({
           )}
         </div>
       </CardHeader>
-      <CardContent className={cn('p-3 sm:p-5', contentClassName)}>
+      <CardContent className={cn('p-4 sm:p-6', contentClassName)}>
         {children}
       </CardContent>
     </Card>

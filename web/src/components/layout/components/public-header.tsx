@@ -312,7 +312,7 @@ export function PublicHeader(props: PublicHeaderProps) {
                 showCloseButton={false}
                 className='w-[min(90vw,23rem)] max-w-full gap-0 overflow-y-auto'
               >
-                <div className='flex min-h-16 items-center justify-between gap-4 border-b px-5'>
+                <div className='flex min-h-16 items-center justify-between gap-4 border-b px-6'>
                   <SheetTitle className='min-w-0 truncate text-lg font-bold'>
                     {displaySiteName}
                   </SheetTitle>
@@ -338,19 +338,19 @@ export function PublicHeader(props: PublicHeaderProps) {
                       onNavigate={(event, link) =>
                         handleNavLinkClick(event, link, true)
                       }
-                      className='hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground flex min-h-12 shrink-0 items-center rounded-lg px-4 py-2 text-base font-medium wrap-anywhere'
+                      className='hover:bg-muted aria-[current=page]:bg-accent aria-[current=page]:text-accent-foreground flex min-h-11 shrink-0 items-center rounded-md px-4 py-2 text-base font-medium wrap-anywhere'
                     />
                   </nav>
                 )}
                 {compact && hasUtilityControls && (
-                  <div className='mt-auto flex flex-wrap items-center justify-evenly gap-2 border-t px-5 py-3'>
+                  <div className='mt-auto flex flex-wrap items-center justify-evenly gap-2 border-t px-6 py-3'>
                     {utilityControls}
                   </div>
                 )}
                 {showAuthButtons && (
                   <div
                     className={
-                      isHome ? 'px-5 pt-2 pb-5' : 'mt-auto border-t p-5'
+                      isHome ? 'px-6 pt-2 pb-6' : 'mt-auto border-t p-6'
                     }
                   >
                     <Button
@@ -397,7 +397,7 @@ export function PublicHeader(props: PublicHeaderProps) {
           </>
         }
       >
-        <div className='bg-muted/40 text-muted-foreground rounded-lg px-3 py-2 text-sm'>
+        <div className='bg-muted/40 text-muted-foreground rounded-md px-3 py-2 text-sm'>
           {t('Redirecting to sign in in {{seconds}} seconds.', {
             seconds: authPromptSecondsLeft,
           })}

@@ -245,9 +245,12 @@ export function OverviewDataTables() {
         aria-busy={usageTrendQuery.isPending}
         className='carbon-plate flex min-w-0 flex-col overflow-hidden'
       >
-        <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5'>
+        <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-6'>
           <div className='flex min-w-0 items-center gap-2'>
-            <Cpu className='text-primary size-4 shrink-0' aria-hidden='true' />
+            <Cpu
+              className='text-muted-foreground size-4 shrink-0'
+              aria-hidden='true'
+            />
             <h3 className='text-sm font-semibold tracking-tight sm:text-base'>
               {t('24h Model Usage')}
             </h3>
@@ -271,7 +274,7 @@ export function OverviewDataTables() {
           <table className='w-full min-w-[26rem] border-collapse text-left text-xs'>
             <thead>
               <tr className='bg-muted/20 text-muted-foreground border-b'>
-                <th scope='col' className='px-4 py-2.5 font-medium sm:px-5'>
+                <th scope='col' className='px-4 py-2.5 font-medium sm:px-6'>
                   {t('Model')}
                 </th>
                 <th
@@ -294,7 +297,7 @@ export function OverviewDataTables() {
                 </th>
                 <th
                   scope='col'
-                  className='px-4 py-2.5 text-right font-medium whitespace-nowrap sm:px-5'
+                  className='px-4 py-2.5 text-right font-medium whitespace-nowrap sm:px-6'
                 >
                   {t('Share')}
                 </th>
@@ -304,7 +307,7 @@ export function OverviewDataTables() {
               {usageTrendQuery.isPending &&
                 ['m-1', 'm-2', 'm-3'].map((key) => (
                   <tr key={key}>
-                    <td className='px-4 py-2.5 sm:px-5'>
+                    <td className='px-4 py-2.5 sm:px-6'>
                       <Skeleton className='h-4 w-32' />
                     </td>
                     <td className='px-3 py-2.5 text-right'>
@@ -316,7 +319,7 @@ export function OverviewDataTables() {
                     <td className='px-3 py-2.5 text-right'>
                       <Skeleton className='ms-auto h-4 w-14' />
                     </td>
-                    <td className='px-4 py-2.5 text-right sm:px-5'>
+                    <td className='px-4 py-2.5 text-right sm:px-6'>
                       <Skeleton className='ms-auto h-4 w-16' />
                     </td>
                   </tr>
@@ -326,7 +329,7 @@ export function OverviewDataTables() {
                 <tr>
                   <td
                     colSpan={5}
-                    className='text-muted-foreground px-4 py-8 text-center text-xs sm:px-5'
+                    className='text-muted-foreground px-4 py-8 text-center text-xs sm:px-6'
                   >
                     {t('Usage data unavailable')}
                   </td>
@@ -339,7 +342,7 @@ export function OverviewDataTables() {
                   <tr>
                     <td
                       colSpan={5}
-                      className='text-muted-foreground px-4 py-8 text-center text-xs sm:px-5'
+                      className='text-muted-foreground px-4 py-8 text-center text-xs sm:px-6'
                     >
                       {t('No model calls in the last 24 hours')}
                     </td>
@@ -353,7 +356,7 @@ export function OverviewDataTables() {
                     key={row.model}
                     className='hover:bg-muted/35 transition-colors'
                   >
-                    <td className='max-w-48 truncate px-4 py-2.5 font-mono font-medium sm:px-5'>
+                    <td className='max-w-48 truncate px-4 py-2.5 font-mono font-medium sm:px-6'>
                       <span title={row.model}>{row.model}</span>
                     </td>
                     <td className='carbon-mono px-3 py-2.5 text-right whitespace-nowrap tabular-nums'>
@@ -365,7 +368,7 @@ export function OverviewDataTables() {
                     <td className='carbon-mono px-3 py-2.5 text-right font-medium whitespace-nowrap tabular-nums'>
                       {formatQuota(row.quota)}
                     </td>
-                    <td className='px-4 py-2.5 text-right whitespace-nowrap sm:px-5'>
+                    <td className='px-4 py-2.5 text-right whitespace-nowrap sm:px-6'>
                       <div className='inline-flex items-center justify-end gap-2'>
                         <span
                           aria-hidden='true'
@@ -391,7 +394,7 @@ export function OverviewDataTables() {
               modelBreakdown.rows.length > 1 && (
                 <tfoot>
                   <tr className='bg-muted/25 border-t font-semibold'>
-                    <td className='px-4 py-2 sm:px-5'>{t('Total')}</td>
+                    <td className='px-4 py-2 sm:px-6'>{t('Total')}</td>
                     <td className='carbon-mono px-3 py-2 text-right tabular-nums'>
                       {formatNumber(modelBreakdown.totalRequests)}
                     </td>
@@ -401,7 +404,7 @@ export function OverviewDataTables() {
                     <td className='carbon-mono px-3 py-2 text-right tabular-nums'>
                       {formatQuota(modelBreakdown.totalQuota)}
                     </td>
-                    <td className='carbon-mono text-muted-foreground px-4 py-2 text-right tabular-nums sm:px-5'>
+                    <td className='carbon-mono text-muted-foreground px-4 py-2 text-right tabular-nums sm:px-6'>
                       100%
                     </td>
                   </tr>
@@ -418,10 +421,10 @@ export function OverviewDataTables() {
           aria-busy={recentLogsQuery.isPending}
           className='carbon-plate flex min-w-0 flex-col overflow-hidden'
         >
-          <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-5'>
+          <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-6'>
             <div className='flex min-w-0 items-center gap-2'>
               <History
-                className='text-primary size-4 shrink-0'
+                className='text-muted-foreground size-4 shrink-0'
                 aria-hidden='true'
               />
               <h3 className='text-sm font-semibold tracking-tight sm:text-base'>
@@ -450,7 +453,7 @@ export function OverviewDataTables() {
                 <tr className='bg-muted/20 text-muted-foreground border-b'>
                   <th
                     scope='col'
-                    className='px-4 py-2.5 font-medium whitespace-nowrap sm:px-5'
+                    className='px-4 py-2.5 font-medium whitespace-nowrap sm:px-6'
                   >
                     {t('Time')}
                   </th>
@@ -474,7 +477,7 @@ export function OverviewDataTables() {
                   </th>
                   <th
                     scope='col'
-                    className='px-4 py-2.5 text-right font-medium whitespace-nowrap sm:px-5'
+                    className='px-4 py-2.5 text-right font-medium whitespace-nowrap sm:px-6'
                   >
                     {t('Cost')}
                   </th>
@@ -484,7 +487,7 @@ export function OverviewDataTables() {
                 {recentLogsQuery.isPending &&
                   ['r-1', 'r-2', 'r-3'].map((key) => (
                     <tr key={key}>
-                      <td className='px-4 py-2.5 sm:px-5'>
+                      <td className='px-4 py-2.5 sm:px-6'>
                         <Skeleton className='h-4 w-24' />
                       </td>
                       <td className='px-3 py-2.5'>
@@ -499,7 +502,7 @@ export function OverviewDataTables() {
                       <td className='px-3 py-2.5 text-right'>
                         <Skeleton className='ms-auto h-4 w-10' />
                       </td>
-                      <td className='px-4 py-2.5 text-right sm:px-5'>
+                      <td className='px-4 py-2.5 text-right sm:px-6'>
                         <Skeleton className='ms-auto h-4 w-14' />
                       </td>
                     </tr>
@@ -509,7 +512,7 @@ export function OverviewDataTables() {
                   <tr>
                     <td
                       colSpan={6}
-                      className='text-muted-foreground px-4 py-8 text-center text-xs sm:px-5'
+                      className='text-muted-foreground px-4 py-8 text-center text-xs sm:px-6'
                     >
                       {t('No API requests recorded yet')}
                     </td>
@@ -517,13 +520,13 @@ export function OverviewDataTables() {
                 )}
 
                 {!recentLogsQuery.isPending &&
-                  recentLogs.map((item) => (
+                  recentLogs.map((item, index) => (
                     <tr
-                      key={item.id}
+                      key={item.id ?? `${item.created_at}-${index}`}
                       className='hover:bg-muted/35 transition-colors'
                     >
                       <td
-                        className='carbon-mono text-muted-foreground px-4 py-2.5 whitespace-nowrap tabular-nums sm:px-5'
+                        className='carbon-mono text-muted-foreground px-4 py-2.5 whitespace-nowrap tabular-nums sm:px-6'
                         title={formatTimestampToDate(item.created_at)}
                       >
                         {formatShortLogTime(item.created_at)}
@@ -545,7 +548,7 @@ export function OverviewDataTables() {
                       <td className='carbon-mono text-muted-foreground px-3 py-2.5 text-right whitespace-nowrap tabular-nums'>
                         {item.use_time > 0 ? formatUseTime(item.use_time) : '-'}
                       </td>
-                      <td className='carbon-mono px-4 py-2.5 text-right font-medium whitespace-nowrap tabular-nums sm:px-5'>
+                      <td className='carbon-mono px-4 py-2.5 text-right font-medium whitespace-nowrap tabular-nums sm:px-6'>
                         {formatLogQuota(item.quota || 0)}
                       </td>
                     </tr>

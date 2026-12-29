@@ -125,7 +125,7 @@ describe('API key group combobox Auto effect', () => {
     expect(triggerRatio).toHaveClass(
       'relative',
       'overflow-visible',
-      'rounded-4xl'
+      'rounded-sm'
     )
     expect(
       triggerRatio?.querySelector('[data-auto-group-flow-border]')

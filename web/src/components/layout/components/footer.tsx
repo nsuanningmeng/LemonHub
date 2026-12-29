@@ -230,7 +230,7 @@ export function Footer(props: FooterProps) {
           props.className
         )}
       >
-        <div className='mx-auto w-full max-w-7xl px-4 py-5 sm:px-6 lg:px-8'>
+        <div className='mx-auto w-full max-w-7xl px-4 py-6 sm:px-6 lg:px-8'>
           <div className='flex flex-col items-start justify-between gap-4 sm:flex-row sm:items-center'>
             <HtmlContent
               variant='embedded'
@@ -242,7 +242,7 @@ export function Footer(props: FooterProps) {
                 'text-muted-foreground flex w-full flex-wrap items-center text-xs sm:w-auto sm:justify-end',
                 isHome
                   ? 'gap-x-4 gap-y-2'
-                  : 'justify-center gap-x-3 gap-y-1 border-t pt-4 sm:border-t-0 sm:border-s sm:pt-0 sm:ps-5'
+                  : 'justify-center gap-x-3 gap-y-1 border-t pt-4 sm:border-t-0 sm:border-s sm:pt-0 sm:ps-4'
               )}
             >
               <LegalLinks />
@@ -262,18 +262,18 @@ export function Footer(props: FooterProps) {
         props.className
       )}
     >
-      <div className='mx-auto max-w-7xl px-4 py-8 sm:px-6 md:py-10 lg:px-8'>
-        <div className='flex flex-col justify-between gap-10 md:flex-row md:gap-16'>
+      <div className='mx-auto max-w-7xl px-4 py-8 sm:px-6 md:py-12 lg:px-8'>
+        <div className='flex flex-col justify-between gap-8 md:flex-row md:gap-12'>
           {/* Brand column */}
           <div className='min-w-0'>
             <Link
               to='/'
-              className='group inline-flex max-w-full min-w-0 items-center gap-2.5'
+              className='group inline-flex max-w-full min-w-0 items-center gap-2'
             >
               <img
                 src={displayLogo}
                 alt={displayName}
-                className='size-8 shrink-0 rounded-lg object-contain'
+                className='size-8 shrink-0 rounded-md object-contain'
               />
               <span className='min-w-0 text-lg font-bold tracking-tight [overflow-wrap:anywhere]'>
                 {displayName}
@@ -288,13 +288,13 @@ export function Footer(props: FooterProps) {
 
           {/* Links columns */}
           {isDemoSiteMode && (
-            <div className='grid grid-cols-2 gap-6 sm:grid-cols-3 md:gap-10'>
+            <div className='grid grid-cols-2 gap-6 sm:grid-cols-3 md:gap-8'>
               {displayColumns.map((column) => (
                 <div key={column.title}>
                   <p className='text-muted-foreground mb-3 text-xs font-medium tracking-wider uppercase'>
                     {t(column.title)}
                   </p>
-                  <ul className='space-y-2.5'>
+                  <ul className='space-y-2'>
                     {column.links.map((link) => (
                       <li key={link.href}>
                         <FooterLinkItem link={link} />
@@ -312,7 +312,7 @@ export function Footer(props: FooterProps) {
         <div
           className={cn(
             'flex flex-col items-start justify-between gap-x-3 gap-y-2 sm:flex-row sm:items-center',
-            isHome ? 'mt-4' : 'mt-5 border-t pt-4'
+            isHome ? 'mt-6' : 'mt-6 border-t pt-4'
           )}
         >
           <div className='text-muted-foreground flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:justify-start'>

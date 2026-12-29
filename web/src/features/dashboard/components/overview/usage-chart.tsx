@@ -72,21 +72,21 @@ export function UsageChart(props: UsageChartProps) {
           <span className='text-muted-foreground text-sm font-medium'>
             {t('24 Hours')}
           </span>
-          <span className='overflow-x-auto text-2xl font-semibold tracking-tight whitespace-nowrap tabular-nums'>
+          <span className='carbon-mono overflow-x-auto text-2xl font-semibold tracking-tight whitespace-nowrap tabular-nums'>
             {format(props.usage[metric])}
           </span>
         </div>
         <div
           role='group'
           aria-label={t('Usage at a glance')}
-          className='bg-muted flex flex-wrap gap-0.5 rounded-lg p-1'
+          className='bg-muted flex flex-wrap gap-1 rounded-md p-1'
         >
           {(['quota', 'requests'] as const).map((key) => (
             <button
               key={key}
               type='button'
               aria-pressed={metric === key}
-              className='text-muted-foreground hover:text-foreground focus-visible:ring-ring aria-pressed:bg-card aria-pressed:text-foreground min-h-8 rounded-md px-3 text-xs font-medium outline-none focus-visible:ring-2 motion-safe:transition-colors'
+              className='text-muted-foreground hover:text-foreground focus-visible:ring-ring aria-pressed:bg-card aria-pressed:text-foreground min-h-7 rounded-sm px-3 text-xs font-medium outline-none focus-visible:ring-2 aria-pressed:shadow-xs motion-safe:transition-colors'
               onClick={() => setMetric(key)}
             >
               {labels[key]}

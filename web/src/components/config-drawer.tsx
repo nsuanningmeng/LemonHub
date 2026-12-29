@@ -170,7 +170,7 @@ function RadioGroupItem(props: {
       <div
         className={cn(
           'ring-border relative rounded-md ring-[1px]',
-          'group-data-checked:ring-primary group-data-checked:shadow-2xl',
+          'group-data-checked:ring-primary group-data-checked:shadow-sm',
           'group-focus-visible:ring-2'
         )}
         role='img'

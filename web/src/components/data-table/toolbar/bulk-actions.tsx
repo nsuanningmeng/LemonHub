@@ -168,15 +168,15 @@ export function DataTableBulkActions<TData>({
         tabIndex={-1}
         onKeyDown={handleKeyDown}
         className={cn(
-          'fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-xl',
+          'fixed bottom-6 left-1/2 z-50 -translate-x-1/2 rounded-lg',
           'transition-colors duration-150',
           'focus-visible:ring-ring/50 focus-visible:ring-2 focus-visible:outline-none'
         )}
       >
         <div
           className={cn(
-            'p-2 shadow-xl',
-            'surface-blue rounded-xl border border-tone-blue-border',
+            'p-2 shadow-md',
+            'surface-blue rounded-lg border border-tone-blue-border',
             'flex items-center gap-x-2'
           )}
         >

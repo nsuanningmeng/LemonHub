@@ -21,7 +21,7 @@ import { getRouteApi } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
 import { Skeleton } from '@/components/ui/skeleton'
-import { formatLogQuota } from '@/lib/format'
+import { formatLogQuota, formatNumber } from '@/lib/format'
 
 import { getLogStats, getUserLogStats } from '../api'
 import { DEFAULT_LOG_STATS } from '../constants'
@@ -67,35 +67,39 @@ export function CommonLogsStats() {
     {
       label: t('Usage'),
       value: sensitiveVisible ? formatLogQuota(stats?.quota || 0) : '••••',
-      tone: 'text-tone-violet-strong',
+      primary: true,
     },
     {
       label: t('RPM'),
-      value: stats?.rpm || 0,
-      tone: 'text-tone-teal-strong',
+      value: formatNumber(stats?.rpm || 0),
+      primary: false,
     },
     {
       label: t('TPM'),
-      value: stats?.tpm || 0,
-      tone: 'text-tone-blue-strong',
+      value: formatNumber(stats?.tpm || 0),
+      primary: false,
     },
   ]
 
   return (
     <dl
-      className='flex min-w-0 flex-wrap items-center gap-2 sm:gap-2.5'
+      className='carbon-inset inline-grid max-w-full min-w-0 grid-cols-3 divide-x py-2'
       aria-busy={isLoading}
     >
       {metrics.map((metric) => (
         <div
           key={metric.label}
-          className='carbon-inset flex min-w-22 flex-1 items-baseline justify-between gap-2.5 px-2.5 py-1.5 sm:flex-initial'
+          className='flex min-w-0 flex-wrap items-baseline justify-between gap-2 px-3'
         >
           <dt className='text-muted-foreground font-mono text-[11px] font-medium uppercase'>
             {metric.label}
           </dt>
           <dd
-            className={`carbon-mono text-sm font-semibold tracking-tight wrap-anywhere tabular-nums sm:text-base ${metric.tone}`}
+            className={
+              metric.primary
+                ? 'text-primary carbon-mono text-sm font-semibold tracking-tight wrap-anywhere tabular-nums sm:text-base'
+                : 'text-foreground carbon-mono text-sm font-semibold tracking-tight wrap-anywhere tabular-nums sm:text-base'
+            }
           >
             {isLoading ? (
               <Skeleton className='h-5 w-14 max-w-full' />

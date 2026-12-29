@@ -55,7 +55,7 @@ export function SearchBar(props: SearchBarProps) {
 
   return (
     <div className={cn('relative', props.className)}>
-      <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-4 size-5 -translate-y-1/2' />
+      <Search className='text-muted-foreground pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2' />
       <input
         ref={inputRef}
         type='text'
@@ -68,11 +68,11 @@ export function SearchBar(props: SearchBarProps) {
           'border-input bg-card placeholder:text-muted-foreground',
           'hover:border-primary/40',
           'focus:border-primary/50 focus:ring-primary/20 focus:ring-2',
-          'h-12 w-full rounded-xl border pr-12 pl-12 text-base outline-none motion-safe:transition-[border-color,box-shadow] sm:h-14 sm:pr-20 sm:text-sm'
+          'h-11 w-full rounded-md border pr-12 pl-10 text-base outline-none motion-safe:transition-[border-color,box-shadow] sm:pr-20 sm:text-sm'
         )}
         aria-label={t('Search models')}
       />
-      <div className='absolute top-1/2 right-2.5 flex -translate-y-1/2 items-center gap-1'>
+      <div className='absolute top-1/2 right-3 flex -translate-y-1/2 items-center gap-1'>
         {props.value ? (
           <Button
             variant='ghost'
@@ -81,13 +81,13 @@ export function SearchBar(props: SearchBarProps) {
               props.onClear()
               inputRef.current?.focus()
             }}
-            className='text-muted-foreground hover:text-foreground size-9'
+            className='text-muted-foreground hover:text-foreground size-8'
             aria-label={t('Clear search')}
           >
             <X className='size-4' />
           </Button>
         ) : (
-          <kbd className='bg-muted text-muted-foreground pointer-events-none hidden rounded border px-1.5 py-0.5 text-xs sm:inline-block'>
+          <kbd className='bg-muted text-muted-foreground pointer-events-none hidden rounded-sm border px-1.5 py-0.5 text-xs sm:inline-block'>
             {/Mac|iPhone|iPad/.test(navigator.platform) ? '⌘ K' : 'Ctrl K'}
           </kbd>
         )}

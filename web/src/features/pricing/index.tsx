@@ -246,9 +246,9 @@ export function Pricing() {
     <PublicLayout showMainContainer={false}>
       <PageTransition className='mx-auto w-full max-w-7xl px-4 pt-24 pb-12 sm:px-6 sm:pt-28 lg:px-8'>
         <main id='main-content' className='min-w-0'>
-          <header className='carbon-plate mb-6 grid items-center gap-5 p-4 sm:p-6 md:mb-8 md:grid-cols-2 md:gap-10'>
+          <header className='carbon-plate mb-6 grid items-center gap-6 p-4 sm:p-6 md:mb-8 md:grid-cols-2 md:gap-8'>
             <div className='min-w-0'>
-              <div className='carbon-kicker mb-1.5'>{t('Model catalog')}</div>
+              <div className='carbon-kicker mb-2'>{t('Model catalog')}</div>
               <h1 className='text-[clamp(1.75rem,3.6vw,2.5rem)] leading-tight font-bold tracking-tight'>
                 {t('Model Square')}
               </h1>
@@ -258,19 +258,25 @@ export function Pricing() {
                 )}
               </p>
               {!isLoading && (models?.length ?? 0) > 0 && (
-                <div className='mt-3 flex flex-wrap items-center gap-2 text-xs'>
-                  <span className='carbon-inset carbon-mono px-2.5 py-1 font-medium'>
-                    {models?.length ?? 0} {t('Models')}
+                <div className='text-muted-foreground mt-4 flex flex-wrap items-center divide-x text-xs'>
+                  <span className='pe-3'>
+                    <strong className='carbon-mono text-foreground text-sm font-semibold tabular-nums'>
+                      {(models?.length ?? 0).toLocaleString()}
+                    </strong>{' '}
+                    {t('Models')}
                   </span>
-                  <span className='carbon-inset carbon-mono px-2.5 py-1 font-medium'>
-                    {vendors?.length ?? 0} {t('Providers')}
+                  <span className='ps-3'>
+                    <strong className='carbon-mono text-foreground text-sm font-semibold tabular-nums'>
+                      {(vendors?.length ?? 0).toLocaleString()}
+                    </strong>{' '}
+                    {t('Providers')}
                   </span>
                 </div>
               )}
             </div>
             <section
               aria-label={t('Browse models')}
-              className='min-w-0 space-y-2'
+              className='min-w-0 space-y-3'
             >
               <SearchBar
                 value={searchInput}

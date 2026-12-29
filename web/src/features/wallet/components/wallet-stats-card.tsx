@@ -57,14 +57,12 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
       value: props.user ? formatQuota(props.user.used_quota) : '—',
       description: t('Total consumed quota'),
       icon: ChartNoAxesCombined,
-      tone: 'text-tone-violet-strong',
     },
     {
       label: t('API Requests'),
       value: props.user ? formattedRequests : '—',
       description: t('Total requests made'),
       icon: Activity,
-      tone: 'text-tone-teal-strong',
     },
   ]
 
@@ -84,7 +82,7 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
             !props.loading &&
             props.user &&
             !props.error && (
-              <div aria-hidden='true' className='space-y-1.5'>
+              <div aria-hidden='true' className='space-y-1'>
                 <div className='flex h-1.5 w-full overflow-hidden rounded-full bg-white/10'>
                   <div
                     className='h-full rounded-full bg-(--carbon-signal) motion-safe:transition-[width] motion-safe:duration-300'
@@ -122,7 +120,7 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
             props.onAddFunds && (
               <Button
                 variant='ghost'
-                className='h-auto min-h-9 w-full justify-center gap-2 rounded-lg bg-(--carbon-signal) px-4 py-2 text-xs font-semibold whitespace-normal text-(--carbon-signal-ink) hover:bg-white hover:text-(--carbon-signal-ink) dark:hover:bg-white'
+                className='h-auto min-h-9 w-full justify-center gap-2 rounded-md bg-(--carbon-signal) px-4 py-2 text-xs font-semibold whitespace-normal text-(--carbon-signal-ink) hover:bg-white hover:text-(--carbon-signal-ink) dark:hover:bg-white'
                 onClick={props.onAddFunds}
               >
                 <Plus className='size-4' aria-hidden />
@@ -139,13 +137,10 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
             {stats.map((item) => (
               <div
                 key={item.label}
-                className='flex min-w-0 flex-col justify-center gap-2 p-4 @min-[44rem]/wallet-stats:p-5'
+                className='flex min-w-0 flex-col justify-center gap-2 p-4 @min-[44rem]/wallet-stats:p-6'
               >
-                <dt className='text-muted-foreground flex items-center gap-2 text-sm font-medium [overflow-wrap:anywhere]'>
-                  <item.icon
-                    className='text-primary size-4 shrink-0'
-                    aria-hidden
-                  />
+                <dt className='text-muted-foreground flex items-center gap-2 text-xs font-medium [overflow-wrap:anywhere]'>
+                  <item.icon className='size-4 shrink-0' aria-hidden />
                   {item.label}
                 </dt>
                 <dd>
@@ -153,10 +148,7 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
                     <Skeleton className='h-8 w-24 max-w-full' />
                   ) : (
                     <div
-                      className={cn(
-                        'carbon-mono overflow-x-auto text-xl font-semibold tracking-tight whitespace-nowrap tabular-nums @min-[60rem]/wallet-stats:text-2xl',
-                        props.user && item.tone
-                      )}
+                      className='carbon-mono text-foreground overflow-x-auto text-2xl font-semibold tracking-tight whitespace-nowrap tabular-nums'
                       title={item.value}
                     >
                       {item.value}
@@ -169,11 +161,8 @@ export function WalletStatsCard(props: WalletStatsCardProps) {
               </div>
             ))}
           </dl>
-          <div className='bg-muted/30 text-muted-foreground flex flex-wrap items-center gap-1.5 border-t px-4 py-2.5 text-xs'>
-            <ShieldCheck
-              className='text-primary size-3.5 shrink-0'
-              aria-hidden='true'
-            />
+          <div className='bg-muted/30 text-muted-foreground flex flex-wrap items-center gap-2 border-t px-4 py-3 text-xs @min-[44rem]/wallet-stats:px-6'>
+            <ShieldCheck className='size-4 shrink-0' aria-hidden='true' />
             <span className='font-medium text-(--foreground)'>
               {t('Deduction order')}:
             </span>

@@ -238,7 +238,7 @@ function SubRailEntryLink(props: {
       {props.entry.badge && (
         <span
           className={cn(
-            'carbon-mono relative z-10 inline-flex min-w-4 items-center justify-center rounded-full px-1 text-[10px] leading-4 font-bold',
+            'carbon-mono relative z-10 inline-flex min-w-4 items-center justify-center rounded-sm px-1 text-[10px] leading-4 font-semibold',
             props.isActive
               ? 'bg-[var(--carbon-signal)] text-[var(--carbon-signal-ink)]'
               : 'bg-primary/15 text-primary'
@@ -652,52 +652,54 @@ export function CarbonCommandDeck() {
               </SheetClose>
             </div>
 
-            <div className='min-h-0 flex-1 overflow-y-auto px-3 py-3'>
+            <div className='min-h-0 flex-1 overflow-y-auto p-3'>
               <nav
                 aria-label={t('Workspace navigation')}
                 className='flex flex-col gap-4'
               >
                 {domains.map((domain) => (
                   <div key={domain.id} className='flex flex-col gap-1'>
-                    <p className='carbon-kicker px-2 pb-0.5'>{domain.title}</p>
-                    {domain.entries.map((entry) => {
-                      const Icon = entry.icon
-                      const isEntryActive = activeEntry?.id === entry.id
-                      return (
-                        <Link
-                          key={entry.id}
-                          to={entry.url}
-                          aria-current={isEntryActive ? 'page' : undefined}
-                          onClick={() => setMobileMenuOpen(false)}
-                          className={cn(
-                            'focus-visible:ring-ring flex min-h-10 items-center gap-2.5 rounded-md px-2.5 py-2 text-sm font-medium outline-none focus-visible:ring-2',
-                            isEntryActive
-                              ? 'bg-primary text-primary-foreground font-semibold'
-                              : 'text-foreground hover:bg-muted'
-                          )}
-                        >
-                          <Icon
-                            aria-hidden='true'
-                            className='size-4 shrink-0'
-                          />
-                          <span className='min-w-0 flex-1 truncate'>
-                            {entry.title}
-                          </span>
-                          {entry.badge && (
-                            <span className='carbon-mono rounded-full bg-[var(--carbon-signal)] px-1.5 py-0.5 text-[11px] font-bold text-[var(--carbon-signal-ink)]'>
-                              {entry.badge}
+                    <p className='carbon-kicker px-2 py-1'>{domain.title}</p>
+                    <div className='border-border/70 ms-2 flex flex-col gap-1 border-s ps-2'>
+                      {domain.entries.map((entry) => {
+                        const Icon = entry.icon
+                        const isEntryActive = activeEntry?.id === entry.id
+                        return (
+                          <Link
+                            key={entry.id}
+                            to={entry.url}
+                            aria-current={isEntryActive ? 'page' : undefined}
+                            onClick={() => setMobileMenuOpen(false)}
+                            className={cn(
+                              'focus-visible:ring-ring flex min-h-10 items-center gap-2 rounded-md px-3 py-2 text-sm font-medium outline-none focus-visible:ring-2',
+                              isEntryActive
+                                ? 'bg-primary text-primary-foreground font-semibold'
+                                : 'text-foreground hover:bg-muted'
+                            )}
+                          >
+                            <Icon
+                              aria-hidden='true'
+                              className='size-4 shrink-0'
+                            />
+                            <span className='min-w-0 flex-1 truncate'>
+                              {entry.title}
                             </span>
-                          )}
-                        </Link>
-                      )
-                    })}
-                    {domain.includesChatPresets && (
-                      <div className='px-1 pt-0.5'>
-                        <SubRailChatMenu
-                          onNavigate={() => setMobileMenuOpen(false)}
-                        />
-                      </div>
-                    )}
+                            {entry.badge && (
+                              <span className='carbon-mono rounded-sm bg-[var(--carbon-signal)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--carbon-signal-ink)]'>
+                                {entry.badge}
+                              </span>
+                            )}
+                          </Link>
+                        )
+                      })}
+                      {domain.includesChatPresets && (
+                        <div className='pt-1'>
+                          <SubRailChatMenu
+                            onNavigate={() => setMobileMenuOpen(false)}
+                          />
+                        </div>
+                      )}
+                    </div>
                   </div>
                 ))}
               </nav>

@@ -20,7 +20,7 @@ import { Braces, Terminal } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
-import { CopyButton } from '@/components/copy-button'
+import { CopyFeedbackButton } from '@/components/carbon'
 import { Input } from '@/components/ui/input'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 
@@ -79,19 +79,19 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
   return (
     <section
       aria-label={t('API examples')}
-      className='carbon-deck-surface min-w-0 overflow-hidden rounded-2xl border shadow-sm'
+      className='carbon-deck-surface min-w-0 overflow-hidden rounded-lg border shadow-sm'
     >
       <Tabs defaultValue='Chat' className='min-w-0 gap-0'>
         <TabsList
           aria-label={t('API examples')}
           variant='line'
-          className='w-full max-w-full justify-start gap-0 overflow-x-auto border-b border-white/12 px-2 py-0 group-data-horizontal/tabs:h-12 sm:px-4'
+          className='w-full max-w-full justify-start gap-0 overflow-x-auto border-b border-white/12 px-2 py-0 group-data-horizontal/tabs:h-11 sm:px-4'
         >
           {EXAMPLES.map((item) => (
             <TabsTrigger
               key={item.name}
               value={item.name}
-              className='h-full flex-none rounded-none px-2.5 text-[13px] text-white/75 after:inset-x-2 after:bg-(--carbon-signal) group-data-[variant=line]/tabs-list:after:bottom-0 hover:text-white focus-visible:-outline-offset-4 data-active:text-(--carbon-signal) sm:px-4 sm:text-sm dark:text-white/75 dark:hover:text-white dark:data-active:text-(--carbon-signal)'
+              className='h-full flex-none rounded-none px-3 text-[13px] text-white/75 after:inset-x-2 after:bg-(--carbon-signal) group-data-[variant=line]/tabs-list:after:bottom-0 hover:text-white focus-visible:-outline-offset-4 data-active:text-(--carbon-signal) sm:px-4 sm:text-sm dark:text-white/75 dark:hover:text-white dark:data-active:text-(--carbon-signal)'
             >
               {item.name === 'Chat' ? t('Chat') : item.name}
             </TabsTrigger>
@@ -101,7 +101,7 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
           <label className='flex min-w-0 flex-1 basis-48 flex-wrap items-center gap-2 text-xs text-(--carbon-deck-muted)'>
             {t('Model name')}
             <Input
-              className='min-w-0 flex-1 basis-28 border-white/20 bg-black/30 font-mono text-xs text-white placeholder:text-white/55 focus-visible:border-(--carbon-signal) focus-visible:ring-(--carbon-signal)/50 dark:bg-black/30'
+              className='h-8 min-w-0 flex-1 basis-28 border-white/20 bg-black/30 font-mono text-xs text-white placeholder:text-white/55 focus-visible:border-(--carbon-signal) focus-visible:ring-(--carbon-signal)/50 dark:bg-black/30'
               value={model}
               onChange={(event) => setModel(event.target.value)}
               placeholder='your-model'
@@ -109,15 +109,15 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
               autoComplete='off'
             />
           </label>
-          <CopyButton
+          <CopyFeedbackButton
             value={baseUrl}
-            aria-label={t('Copy URL')}
-            tooltip={baseUrl}
-            size='sm'
-            className='h-9 gap-2 text-white/80 hover:bg-white/10 hover:text-white'
-          >
-            {t('Base URL')}
-          </CopyButton>
+            label={t('Base URL')}
+            copiedLabel={t('Copied')}
+            ariaLabel={t('Copy URL')}
+            size='xs'
+            variant='deck'
+            className='h-8'
+          />
         </div>
         {EXAMPLES.map((item) => {
           const path = item.path.replace(
@@ -141,38 +141,41 @@ export function HeroTerminalDemo(props: { serverUrl?: string }) {
             <TabsContent
               value={item.name}
               key={item.name}
-              className='min-w-0 px-4 pt-2 pb-6 sm:px-7'
+              className='min-w-0 px-4 pt-3 pb-6 sm:px-6'
             >
-              <div className='flex flex-wrap items-center justify-between gap-1'>
-                <div className='flex flex-wrap gap-1 text-sm text-white/75'>
+              <div className='flex flex-wrap items-center justify-between gap-2'>
+                <div className='flex flex-wrap gap-1 text-xs text-white/75'>
                   <button
                     type='button'
-                    className='flex min-h-9 items-center gap-1.5 rounded-md px-1.5 hover:text-white focus-visible:outline-2 aria-pressed:text-(--citrus)'
+                    className='flex min-h-8 items-center gap-1.5 rounded-md px-2.5 font-medium hover:text-white focus-visible:outline-2 aria-pressed:bg-white/10 aria-pressed:text-(--citrus)'
                     aria-pressed={!response}
                     onClick={() => setResponse(false)}
                   >
-                    <Terminal size={14} aria-hidden='true' />
+                    <Terminal className='size-3.5' aria-hidden='true' />
                     {t('Request')}
                   </button>
                   <button
                     type='button'
-                    className='flex min-h-9 items-center gap-1.5 rounded-md px-1.5 hover:text-white focus-visible:outline-2 aria-pressed:text-(--citrus)'
+                    className='flex min-h-8 items-center gap-1.5 rounded-md px-2.5 font-medium hover:text-white focus-visible:outline-2 aria-pressed:bg-white/10 aria-pressed:text-(--citrus)'
                     aria-pressed={response}
                     onClick={() => setResponse(true)}
                   >
-                    <Braces size={14} aria-hidden='true' />
+                    <Braces className='size-3.5' aria-hidden='true' />
                     {t('Response')}
                   </button>
                 </div>
-                <CopyButton
+                <CopyFeedbackButton
                   value={content}
-                  aria-label={t('Copy code')}
-                  className='size-9 hover:bg-white/10 hover:text-white'
+                  label={t('Click to copy')}
+                  copiedLabel={t('Copied')}
+                  ariaLabel={t('Copy code')}
+                  size='xs'
+                  variant='deck'
                 />
               </div>
               <pre
                 tabIndex={0}
-                className='mt-2 min-h-52 overflow-auto rounded-md font-mono text-[13px] leading-6 wrap-anywhere whitespace-pre-wrap focus-visible:outline-2 sm:text-sm'
+                className='mt-3 overflow-auto rounded-md bg-black/35 p-4 font-mono text-xs leading-6 wrap-anywhere whitespace-pre-wrap focus-visible:outline-2 sm:text-[13px]'
                 aria-label={response ? t('Response') : t('Request')}
               >
                 <code>

@@ -45,10 +45,10 @@ export function ApiKeysOverview(props: ApiKeysOverviewProps) {
   return (
     <VStack
       as='section'
-      gap={2}
+      gap={3}
       aria-label={t('Access overview')}
       aria-busy={props.isLoading}
-      className='carbon-plate min-w-0 shrink-0 p-3.5 sm:p-4'
+      className='carbon-plate min-w-0 shrink-0 p-4'
     >
       <div className='flex flex-wrap items-center justify-between gap-2'>
         <span className='carbon-kicker'>{t('Access overview')}</span>
@@ -58,24 +58,24 @@ export function ApiKeysOverview(props: ApiKeysOverviewProps) {
           )}
         </Text>
       </div>
-      <dl className='grid min-w-0 grid-cols-2 gap-2.5 sm:grid-cols-4'>
-        <div className='carbon-inset min-w-0 px-3 py-2'>
+      <dl className='grid min-w-0 grid-cols-2 gap-4 border-t pt-3 sm:grid-cols-4 sm:gap-0 sm:divide-x'>
+        <div className='min-w-0 sm:pe-4'>
           <dt className='text-muted-foreground text-xs leading-relaxed'>
             {props.filtered ? t('Matching keys') : t('Total keys')}
           </dt>
-          <dd className='text-tone-violet-strong carbon-mono mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums'>
+          <dd className='text-primary carbon-mono mt-1 text-2xl leading-none font-semibold tracking-tight wrap-anywhere tabular-nums'>
             {props.isLoading ? (
-              <Skeleton className='h-6 w-10' />
+              <Skeleton className='h-6 w-12' />
             ) : (
               props.total.toLocaleString()
             )}
           </dd>
         </div>
-        <div className='carbon-inset min-w-0 px-3 py-2'>
+        <div className='min-w-0 sm:px-4'>
           <dt className='text-muted-foreground text-xs leading-relaxed'>
             {t('Active on this page')}
           </dt>
-          <dd className='text-tone-teal-strong carbon-mono mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums'>
+          <dd className='text-foreground carbon-mono mt-1 text-xl leading-none font-semibold tracking-tight wrap-anywhere tabular-nums'>
             {props.isLoading ? (
               <Skeleton className='h-6 w-10' />
             ) : (
@@ -83,11 +83,11 @@ export function ApiKeysOverview(props: ApiKeysOverviewProps) {
             )}
           </dd>
         </div>
-        <div className='carbon-inset min-w-0 px-3 py-2'>
+        <div className='min-w-0 sm:px-4'>
           <dt className='text-muted-foreground text-xs leading-relaxed'>
             {t('Inactive on this page')}
           </dt>
-          <dd className='text-tone-peach-strong carbon-mono mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums'>
+          <dd className='text-foreground carbon-mono mt-1 text-xl leading-none font-semibold tracking-tight wrap-anywhere tabular-nums'>
             {props.isLoading ? (
               <Skeleton className='h-6 w-10' />
             ) : (
@@ -95,11 +95,11 @@ export function ApiKeysOverview(props: ApiKeysOverviewProps) {
             )}
           </dd>
         </div>
-        <div className='carbon-inset min-w-0 px-3 py-2'>
+        <div className='min-w-0 sm:ps-4'>
           <dt className='text-muted-foreground text-xs leading-relaxed'>
             {t('Auto-switch group keys')}
           </dt>
-          <dd className='text-tone-blue-strong carbon-mono mt-0.5 text-base font-semibold tracking-tight wrap-anywhere tabular-nums'>
+          <dd className='text-foreground carbon-mono mt-1 text-xl leading-none font-semibold tracking-tight wrap-anywhere tabular-nums'>
             {props.isLoading ? (
               <Skeleton className='h-6 w-10' />
             ) : (

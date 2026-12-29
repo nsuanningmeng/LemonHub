@@ -77,15 +77,15 @@ export function ApiKeyCard(props: { row: Row<ApiKey> }) {
       </div>
 
       {fields.has('key') && (
-        <div className='carbon-inset px-2.5 py-1'>
+        <div className='carbon-inset px-3 py-2'>
           <ApiKeyCell apiKey={key} />
         </div>
       )}
 
       {/* Surface Routing Topology directly on the card face */}
-      <div className='flex flex-wrap items-center gap-1.5 text-xs'>
+      <div className='flex flex-wrap items-center gap-2 text-xs'>
         {autoGroups.length > 0 ? (
-          <div className='bg-primary/[0.06] border-primary/20 flex max-w-full min-w-0 flex-wrap items-center gap-1 rounded-md border px-2 py-1'>
+          <div className='bg-primary/[0.06] border-primary/20 flex max-w-full min-w-0 flex-wrap items-center gap-1 rounded-sm border px-2 py-1'>
             <GitBranch
               className='text-primary size-3 shrink-0'
               aria-hidden='true'
@@ -113,7 +113,7 @@ export function ApiKeyCard(props: { row: Row<ApiKey> }) {
             )}
           </div>
         ) : (
-          <span className='bg-muted/60 text-muted-foreground inline-flex max-w-full items-center gap-1 rounded-md border px-2 py-0.5'>
+          <span className='bg-muted/60 text-muted-foreground inline-flex max-w-full items-center gap-1 rounded-sm border px-2 py-1'>
             <Layers className='size-3 shrink-0' aria-hidden='true' />
             <span className='carbon-mono truncate'>
               {key.group ? key.group : t('Account default')}
@@ -121,7 +121,7 @@ export function ApiKeyCard(props: { row: Row<ApiKey> }) {
           </span>
         )}
         {key.model_limits_enabled && scopedModelsCount > 0 && (
-          <span className='text-muted-foreground rounded-md border px-2 py-0.5 text-[11px] tabular-nums'>
+          <span className='text-muted-foreground rounded-sm border px-2 py-1 text-[11px] tabular-nums'>
             {t('{{count}} models scoped', { count: scopedModelsCount })}
           </span>
         )}
@@ -129,7 +129,7 @@ export function ApiKeyCard(props: { row: Row<ApiKey> }) {
 
       {fields.has('quota') && <ApiKeyQuota apiKey={key} layout='card' />}
 
-      <Collapsible className='mt-auto border-t pt-2'>
+      <Collapsible className='mt-auto border-t pt-3'>
         <div className='flex flex-wrap items-center justify-between gap-2'>
           {details.length > 0 && (
             <CollapsibleTrigger className='group/details text-muted-foreground hover:text-foreground focus-visible:ring-ring inline-flex min-h-8 items-center gap-1 rounded-md text-sm font-medium focus-visible:ring-2'>

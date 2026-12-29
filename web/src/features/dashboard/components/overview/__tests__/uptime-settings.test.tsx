@@ -159,3 +159,35 @@ test('an HTTP 500 remains in the uptime panel and retries without global navigat
   ).toBeVisible()
   expect(notify).not.toHaveBeenCalled()
 })
+
+test('monitor rows expose visible status text for online, error, pending, maintenance, and unknown states', async () => {
+  vi.spyOn(api, 'get').mockResolvedValueOnce({
+    data: {
+      success: true,
+      data: [
+        {
+          categoryName: 'Gateway Probes',
+          monitors: [
+            { name: 'OpenAI Probe', uptime: 0.9995, status: 1 },
+            { name: 'Claude Probe', uptime: 0.985, status: 0 },
+            { name: 'Gemini Probe', uptime: 0.991, status: 2 },
+            { name: 'DeepSeek Probe', uptime: 1, status: 3 },
+            { name: 'Custom Probe', uptime: 0.95, status: 99 },
+          ],
+        },
+      ],
+    },
+  })
+
+  render(
+    <QueryClientProvider client={client}>
+      <UptimePanel />
+    </QueryClientProvider>
+  )
+
+  expect(await screen.findByText('Online')).toBeVisible()
+  expect(screen.getByText('Error')).toBeVisible()
+  expect(screen.getByText('Pending')).toBeVisible()
+  expect(screen.getByText('Maintenance')).toBeVisible()
+  expect(screen.getByText('Unknown')).toBeVisible()
+})

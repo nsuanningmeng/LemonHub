@@ -57,20 +57,23 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
 
   if (props.loading) {
     return (
-      <div className='carbon-plate space-y-4 p-4 sm:p-5'>
-        <div className='grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6'>
+      <div className='carbon-plate overflow-hidden'>
+        <div className='grid grid-cols-2 gap-4 p-4 sm:grid-cols-3 sm:p-6 lg:grid-cols-6 lg:gap-0 lg:divide-x'>
           {['balance', 'paid', 'month', 'activated', 'invited', 'rate'].map(
             (metric) => (
-              <div key={metric} className='carbon-inset min-w-0 space-y-2 p-3'>
+              <div
+                key={metric}
+                className='min-w-0 space-y-2 lg:px-4 lg:first:ps-0 lg:last:pe-0'
+              >
                 <Skeleton className='h-3.5 w-20 max-w-full' />
                 <Skeleton className='h-6 w-24 max-w-full' />
               </div>
             )
           )}
         </div>
-        <div className='border-t pt-4'>
+        <div className='bg-muted/25 border-t px-4 py-4 sm:px-6'>
           <Skeleton className='h-3.5 w-28' />
-          <Skeleton className='mt-2 h-9 w-full rounded-lg' />
+          <Skeleton className='mt-2 h-9 w-full rounded-md' />
         </div>
       </div>
     )
@@ -146,16 +149,11 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
 
   return (
     <div className='carbon-plate overflow-hidden'>
-      <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2.5 sm:px-5'>
+      <div className='bg-muted/30 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3 sm:px-6'>
         <span className='carbon-kicker'>{t('Referral Dashboard')}</span>
         {isCashSettled && (
           <div className='flex flex-wrap items-center gap-x-2 gap-y-1'>
-            <Badge
-              variant='secondary'
-              className='bg-amber-500/15 text-amber-700 dark:text-amber-400'
-            >
-              {t('Cash settled')}
-            </Badge>
+            <Badge variant='warning'>{t('Cash settled')}</Badge>
             <span className='text-muted-foreground text-xs'>
               {t(
                 'Commission is settled off-platform in cash and is not credited to your balance.'
@@ -165,62 +163,62 @@ export function ReferralStatsCards(props: ReferralStatsCardsProps) {
         )}
       </div>
 
-      <div className='space-y-4 p-4 sm:p-5'>
-        <div className='grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6'>
-          {tiles.map((tile) => (
-            <div key={tile.label} className='carbon-inset min-w-0 p-3'>
-              <div className='text-muted-foreground flex items-center gap-1.5'>
-                <tile.icon
-                  className='text-primary size-3.5 shrink-0'
-                  aria-hidden='true'
-                />
-                <span className='min-w-0 text-[10px] font-medium tracking-wider wrap-anywhere uppercase'>
-                  {tile.label}
-                </span>
-              </div>
-              <div
-                title={tile.value}
-                className='carbon-mono text-foreground mt-1.5 text-base font-semibold wrap-anywhere tabular-nums sm:text-lg'
-              >
-                {tile.value}
-              </div>
-            </div>
-          ))}
-        </div>
-
-        <div className='carbon-deck-surface rounded-xl border p-3.5 sm:p-4'>
-          <Label
-            htmlFor='referral-link'
-            className='text-xs font-medium text-(--carbon-deck-muted)'
+      <dl className='grid grid-cols-2 gap-4 p-4 sm:grid-cols-3 sm:p-6 lg:grid-cols-6 lg:gap-0 lg:divide-x'>
+        {tiles.map((tile, index) => (
+          <div
+            key={tile.label}
+            className='min-w-0 lg:px-4 lg:first:ps-0 lg:last:pe-0'
           >
-            {t('Your Referral Link')}
-          </Label>
-          <div className='mt-2 flex flex-wrap items-center gap-2'>
-            <Input
-              id='referral-link'
-              value={props.affiliateLink}
-              readOnly
-              className='h-9 min-w-0 flex-1 border-white/15 bg-black/30 font-mono text-xs text-(--carbon-deck-foreground)'
-            />
-            <CopyFeedbackButton
-              value={props.affiliateLink}
-              label={t('Click to copy')}
-              copiedLabel={t('Copied')}
-              ariaLabel={t('Copy referral link')}
-              variant='deck'
-              size='sm'
-              className='h-9 px-3'
-            />
-            {hasPending && (
-              <Button
-                onClick={props.onTransfer}
-                className='h-9 shrink-0 bg-(--carbon-signal) px-3.5 text-(--carbon-signal-ink) hover:bg-white hover:text-(--carbon-signal-ink)'
-                size='sm'
-              >
-                {t('Transfer to Balance')}
-              </Button>
-            )}
+            <dt className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
+              <tile.icon className='size-3.5 shrink-0' aria-hidden='true' />
+              <span className='min-w-0 wrap-anywhere'>{tile.label}</span>
+            </dt>
+            <dd
+              title={tile.value}
+              className={
+                index === 0
+                  ? 'carbon-mono text-primary mt-2 text-xl leading-none font-semibold wrap-anywhere tabular-nums sm:text-2xl'
+                  : 'carbon-mono text-foreground mt-2 text-lg leading-none font-semibold wrap-anywhere tabular-nums'
+              }
+            >
+              {tile.value}
+            </dd>
           </div>
+        ))}
+      </dl>
+
+      <div className='bg-muted/25 border-t px-4 py-4 sm:px-6'>
+        <Label
+          htmlFor='referral-link'
+          className='text-muted-foreground text-xs font-medium'
+        >
+          {t('Your Referral Link')}
+        </Label>
+        <div className='mt-2 flex flex-wrap items-center gap-2'>
+          <Input
+            id='referral-link'
+            value={props.affiliateLink}
+            readOnly
+            className='bg-card h-9 min-w-0 flex-1 font-mono text-xs'
+          />
+          <CopyFeedbackButton
+            value={props.affiliateLink}
+            label={t('Click to copy')}
+            copiedLabel={t('Copied')}
+            ariaLabel={t('Copy referral link')}
+            variant='default'
+            size='sm'
+            className='h-9 px-3'
+          />
+          {hasPending && (
+            <Button
+              onClick={props.onTransfer}
+              className='h-9 shrink-0 px-4'
+              size='sm'
+            >
+              {t('Transfer to Balance')}
+            </Button>
+          )}
         </div>
       </div>
     </div>

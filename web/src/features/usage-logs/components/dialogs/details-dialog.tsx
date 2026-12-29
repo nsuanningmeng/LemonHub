@@ -756,7 +756,7 @@ export function DetailsDialog(props: DetailsDialogProps) {
               </div>
               <div className='flex flex-wrap items-center gap-1.5'>
                 {isConsume && (
-                  <span className='rounded-full border border-white/15 bg-white/10 px-2.5 py-0.5 text-[11px] font-medium text-(--carbon-deck-foreground)'>
+                  <span className='rounded-sm border border-white/15 bg-white/10 px-2 py-0.5 text-[11px] font-medium text-(--carbon-deck-foreground)'>
                     {fundingSourceText}
                   </span>
                 )}

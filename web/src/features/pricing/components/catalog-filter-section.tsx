@@ -55,7 +55,7 @@ function FilterChip(props: {
       onClick={props.onClick}
       aria-pressed={props.active}
       className={cn(
-        'group inline-flex min-h-9 max-w-full items-center gap-1.5 rounded-lg border px-2.5 py-1.5 text-sm font-medium transition-colors motion-reduce:transition-none',
+        'group inline-flex min-h-9 max-w-full items-center gap-2 rounded-md border px-3 py-1.5 text-sm font-medium transition-colors motion-reduce:transition-none',
         props.active
           ? 'border-primary/40 bg-accent text-accent-foreground'
           : 'border-border bg-card text-muted-foreground hover:bg-muted hover:text-foreground'
@@ -69,7 +69,7 @@ function FilterChip(props: {
       {(props.option.suffix || props.option.count != null) && (
         <span
           className={cn(
-            'rounded-sm px-1 font-mono tabular-nums',
+            'rounded-sm px-1.5 py-0.5 font-mono text-xs tabular-nums',
             props.active
               ? 'bg-card text-foreground'
               : 'bg-muted text-muted-foreground'
@@ -84,11 +84,7 @@ function FilterChip(props: {
 
 export function FilterOptions(props: FilterSectionProps) {
   return (
-    <div
-      role='group'
-      aria-label={props.title}
-      className='flex flex-wrap gap-1.5'
-    >
+    <div role='group' aria-label={props.title} className='flex flex-wrap gap-2'>
       {props.options.map((option) => (
         <FilterChip
           key={option.value}

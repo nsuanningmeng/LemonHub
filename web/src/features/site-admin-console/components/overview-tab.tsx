@@ -19,11 +19,11 @@ For commercial licensing, please contact support@quantumnous.com
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
-  ArrowRight,
   CheckCircle2,
   Globe,
   Store,
   Wallet,
+  XCircle,
 } from 'lucide-react'
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -118,21 +118,21 @@ export function OverviewTab() {
     data.wallet_balance <= data.wallet_warn_threshold
 
   let readinessBadge = (
-    <span className='inline-flex items-center gap-1.5 rounded-full border border-emerald-400/30 bg-emerald-400/10 px-2.5 py-0.5 text-xs font-medium text-emerald-200'>
+    <span className='inline-flex items-center gap-1.5 rounded-sm border border-emerald-400/30 bg-emerald-400/10 px-2 py-0.5 text-xs font-medium text-emerald-200'>
       <CheckCircle2 className='size-3.5' aria-hidden='true' />
       {t('Online top-up active')}
     </span>
   )
   if (isWalletDepleted || data.status !== 1) {
     readinessBadge = (
-      <span className='inline-flex items-center gap-1.5 rounded-full border border-rose-400/35 bg-rose-400/15 px-2.5 py-0.5 text-xs font-medium text-rose-200'>
-        <AlertTriangle className='size-3.5' aria-hidden='true' />
+      <span className='inline-flex items-center gap-1.5 rounded-sm border border-rose-400/35 bg-rose-400/15 px-2 py-0.5 text-xs font-medium text-rose-200'>
+        <XCircle className='size-3.5' aria-hidden='true' />
         {t('Online top-up paused')}
       </span>
     )
   } else if (isBelowThreshold) {
     readinessBadge = (
-      <span className='inline-flex items-center gap-1.5 rounded-full border border-amber-400/35 bg-amber-400/15 px-2.5 py-0.5 text-xs font-medium text-amber-200'>
+      <span className='inline-flex items-center gap-1.5 rounded-sm border border-amber-400/35 bg-amber-400/15 px-2 py-0.5 text-xs font-medium text-amber-200'>
         <AlertTriangle className='size-3.5' aria-hidden='true' />
         {t('Low site balance')}
       </span>
@@ -140,13 +140,13 @@ export function OverviewTab() {
   }
 
   return (
-    <div className='flex flex-col gap-4'>
+    <div className='flex flex-col gap-6'>
       <section
         aria-label={t('Top-up & Balance Rules')}
-        className='carbon-deck-surface overflow-hidden rounded-xl border p-4 sm:p-5'
+        className='carbon-deck-surface overflow-hidden rounded-lg border p-4 sm:p-6'
       >
-        <div className='flex flex-wrap items-start justify-between gap-2 border-b border-white/10 pb-3.5'>
-          <div className='space-y-0.5'>
+        <div className='flex flex-wrap items-start justify-between gap-2 border-b border-white/10 pb-4'>
+          <div className='space-y-1'>
             <div className='text-sm font-semibold text-(--carbon-deck-foreground)'>
               {t('Top-up & Balance Rules')}
             </div>
@@ -159,50 +159,40 @@ export function OverviewTab() {
           {readinessBadge}
         </div>
 
-        <div className='mt-3.5 grid grid-cols-1 gap-2.5 md:grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)_auto_minmax(0,1fr)] md:items-center'>
-          <div className='rounded-lg border border-white/10 bg-white/[0.04] p-3'>
+        <div className='grid grid-cols-1 divide-y divide-white/10 pt-4 md:grid-cols-3 md:divide-x md:divide-y-0'>
+          <div className='pb-3 md:pe-6 md:pb-0'>
             <div className='text-xs font-medium text-(--carbon-deck-muted)'>
               {t('1. User payment')}
             </div>
-            <div className='carbon-mono mt-1 text-base font-semibold text-(--carbon-deck-foreground)'>
+            <div className='carbon-mono mt-1 text-base font-semibold text-(--carbon-deck-foreground) tabular-nums'>
               100% → {t('Your EasyPay')}
             </div>
-            <p className='mt-0.5 text-xs text-(--carbon-deck-muted)'>
+            <p className='mt-1 text-xs text-(--carbon-deck-muted)'>
               {t('Paid directly into your configured payment account')}
             </p>
           </div>
 
-          <ArrowRight
-            className='mx-auto hidden size-4 text-(--carbon-deck-muted) md:block'
-            aria-hidden='true'
-          />
-
-          <div className='rounded-lg border border-white/10 bg-white/[0.04] p-3'>
+          <div className='py-3 md:px-6 md:py-0'>
             <div className='text-xs font-medium text-(--carbon-deck-muted)'>
               {t('2. Site balance deduction')}
             </div>
-            <div className='carbon-mono mt-1 text-base font-semibold text-(--carbon-signal)'>
+            <div className='carbon-mono mt-1 text-base font-semibold text-(--carbon-signal) tabular-nums'>
               {data.discount_rate === 10000 ? '100%' : `${wholesalePct}%`}{' '}
               {t('of top-up amount')}
             </div>
-            <p className='mt-0.5 text-xs text-(--carbon-deck-muted)'>
+            <p className='mt-1 text-xs text-(--carbon-deck-muted)'>
               {t('Deducted automatically according to your site discount')}
             </p>
           </div>
 
-          <ArrowRight
-            className='mx-auto hidden size-4 text-(--carbon-deck-muted) md:block'
-            aria-hidden='true'
-          />
-
-          <div className='rounded-lg border border-white/10 bg-white/[0.04] p-3'>
+          <div className='pt-3 md:ps-6 md:pt-0'>
             <div className='text-xs font-medium text-(--carbon-deck-muted)'>
               {t('3. Top-up price difference')}
             </div>
-            <div className='carbon-mono mt-1 text-base font-semibold text-emerald-300'>
+            <div className='carbon-mono mt-1 text-base font-semibold text-emerald-300 tabular-nums'>
               +{spreadPct}%
             </div>
-            <p className='mt-0.5 text-xs text-(--carbon-deck-muted)'>
+            <p className='mt-1 text-xs text-(--carbon-deck-muted)'>
               {t('Plus any model price adjustment set in Model Pricing')}
             </p>
           </div>
@@ -211,7 +201,7 @@ export function OverviewTab() {
         {(isWalletDepleted || isBelowThreshold) && (
           <div
             className={cn(
-              'mt-3 rounded-lg border px-3 py-2 text-xs',
+              'mt-4 rounded-md border px-3 py-2 text-xs',
               isWalletDepleted
                 ? 'border-rose-400/30 bg-rose-400/10 text-rose-100'
                 : 'border-amber-400/30 bg-amber-400/10 text-amber-100'
@@ -229,10 +219,10 @@ export function OverviewTab() {
       </section>
 
       <div className='grid gap-4 md:grid-cols-2'>
-        <section className='carbon-plate flex flex-col justify-between gap-4 p-4 sm:p-5'>
+        <section className='carbon-plate flex flex-col justify-between gap-4 p-4 sm:p-6'>
           <div className='space-y-1'>
-            <div className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
-              <Wallet className='text-primary size-3.5' aria-hidden='true' />
+            <div className='text-muted-foreground flex items-center gap-2 text-xs font-medium'>
+              <Wallet className='size-4 shrink-0' aria-hidden='true' />
               <span>{t('Current Balance')}</span>
             </div>
             <div className='carbon-mono pt-1 text-3xl font-semibold tracking-tight tabular-nums'>
@@ -240,7 +230,7 @@ export function OverviewTab() {
             </div>
           </div>
 
-          <div className='carbon-inset flex flex-col gap-2 p-3'>
+          <div className='flex flex-col gap-2 border-t pt-4'>
             <label
               htmlFor='site-wallet-threshold'
               className='text-muted-foreground text-xs font-medium'
@@ -260,7 +250,7 @@ export function OverviewTab() {
                   setDraftThreshold(e.target.value)
                   setSaveError('')
                 }}
-                className='carbon-mono bg-background max-w-44 min-w-0'
+                className='carbon-mono bg-card max-w-44 min-w-0'
               />
               <Button
                 size='sm'
@@ -282,12 +272,12 @@ export function OverviewTab() {
           </div>
         </section>
 
-        <section className='carbon-plate flex flex-col justify-between gap-4 p-4 sm:p-5'>
+        <section className='carbon-plate flex flex-col justify-between gap-4 p-4 sm:p-6'>
           <div className='space-y-1 border-b pb-3'>
             <div className='carbon-kicker'>{t('Site Information')}</div>
-            <div className='flex items-center gap-2 pt-0.5'>
+            <div className='flex items-center gap-2 pt-1'>
               <Store
-                className='text-primary size-4 shrink-0'
+                className='text-muted-foreground size-4 shrink-0'
                 aria-hidden='true'
               />
               <h3 className='text-base font-semibold wrap-anywhere'>
@@ -296,7 +286,7 @@ export function OverviewTab() {
             </div>
           </div>
 
-          <div className='flex flex-col gap-2.5 text-sm'>
+          <div className='flex flex-col gap-3 text-sm'>
             <div className='flex items-center justify-between gap-3'>
               <span className='text-muted-foreground text-xs'>
                 {t('Status')}
@@ -311,7 +301,7 @@ export function OverviewTab() {
               <span className='text-muted-foreground text-xs'>
                 {t('Discount Rate')}
               </span>
-              <span className='carbon-mono font-medium'>
+              <span className='carbon-mono font-medium tabular-nums'>
                 {data.discount_rate === 10000
                   ? t('No Discount')
                   : `${(data.discount_rate / 100).toFixed(0)}%`}
@@ -324,11 +314,11 @@ export function OverviewTab() {
               {data.domains.length === 0 ? (
                 <span className='text-muted-foreground'>-</span>
               ) : (
-                <div className='flex max-w-full flex-wrap justify-end gap-1'>
+                <div className='flex max-w-full flex-wrap justify-end gap-1.5'>
                   {data.domains.map((domain) => (
                     <span
                       key={domain}
-                      className='carbon-inset carbon-mono inline-flex max-w-64 items-center gap-1 truncate px-2 py-0.5 text-xs'
+                      className='bg-muted/50 carbon-mono inline-flex max-w-64 items-center gap-1.5 truncate rounded-sm border px-2 py-0.5 text-xs'
                       title={domain}
                     >
                       <Globe className='size-3 shrink-0' aria-hidden='true' />
@@ -343,12 +333,12 @@ export function OverviewTab() {
       </div>
 
       <section className='carbon-plate overflow-hidden'>
-        <div className='bg-muted/30 border-b px-4 py-3 sm:px-5'>
+        <div className='bg-muted/30 border-b px-4 py-3 sm:px-6'>
           <h3 className='text-base font-semibold tracking-tight'>
             {t('Wallet Logs')}
           </h3>
         </div>
-        <div className='p-4 sm:p-5'>
+        <div className='p-4 sm:p-6'>
           <WalletLogsTable
             queryKey='site-admin-wallet-logs'
             fetchLogs={async (params) => {

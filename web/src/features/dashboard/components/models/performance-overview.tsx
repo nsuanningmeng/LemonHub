@@ -214,7 +214,7 @@ function ModelBadge(props: { model: PerfModelSummary }) {
   const srConfig = useSuccessRateConfig()
 
   return (
-    <span className='bg-muted/50 inline-flex items-center gap-1.5 rounded-full px-2.5 py-1'>
+    <span className='bg-muted/50 inline-flex items-center gap-1.5 rounded-sm border px-2 py-0.5'>
       <span className='max-w-[10rem] truncate font-mono text-[11px]'>
         {model.model_name}
       </span>

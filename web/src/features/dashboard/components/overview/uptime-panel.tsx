@@ -17,7 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { useQuery } from '@tanstack/react-query'
-import { Activity, RotateCw } from 'lucide-react'
+import {
+  Activity,
+  AlertTriangle,
+  CheckCircle2,
+  HelpCircle,
+  RotateCw,
+  Wrench,
+  XCircle,
+  type LucideIcon,
+} from 'lucide-react'
 import { memo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -28,17 +37,38 @@ import { cn } from '@/lib/utils'
 
 import { PanelWrapper } from '../ui/panel-wrapper'
 
-const STATUS_COLOR_MAP: Record<number, string> = {
-  1: 'bg-emerald-500',
-  0: 'bg-red-500',
-  2: 'bg-amber-500',
-  3: 'bg-blue-500',
+const STATUS_META_MAP: Record<
+  number,
+  { icon: LucideIcon; className: string; labelKey: string }
+> = {
+  1: { icon: CheckCircle2, className: 'text-success', labelKey: 'Online' },
+  0: { icon: XCircle, className: 'text-destructive', labelKey: 'Error' },
+  2: { icon: AlertTriangle, className: 'text-warning', labelKey: 'Pending' },
+  3: { icon: Wrench, className: 'text-info', labelKey: 'Maintenance' },
 }
-const DEFAULT_STATUS_COLOR = 'bg-muted-foreground/40'
+const DEFAULT_STATUS_META = {
+  icon: HelpCircle,
+  className: 'text-muted-foreground',
+  labelKey: 'Unknown',
+}
 
-const StatusDot = memo(function StatusDot(props: { status: number }) {
-  const color = STATUS_COLOR_MAP[props.status] ?? DEFAULT_STATUS_COLOR
-  return <span className={cn('inline-block size-2 rounded-full', color)} />
+const MonitorStatusBadge = memo(function MonitorStatusBadge(props: {
+  status: number
+}) {
+  const { t } = useTranslation()
+  const meta = STATUS_META_MAP[props.status] ?? DEFAULT_STATUS_META
+  const Icon = meta.icon
+  return (
+    <span
+      className={cn(
+        'inline-flex shrink-0 items-center gap-1 rounded-sm border border-current/25 px-1.5 py-0.5 text-[11px] font-medium',
+        meta.className
+      )}
+    >
+      <Icon className='size-3 shrink-0' aria-hidden='true' />
+      <span>{t(meta.labelKey)}</span>
+    </span>
+  )
 })
 
 export function UptimePanel() {
@@ -62,7 +92,10 @@ export function UptimePanel() {
     <PanelWrapper
       title={
         <span className='flex items-center gap-2'>
-          <Activity className='text-primary size-4 shrink-0' aria-hidden />
+          <Activity
+            className='text-muted-foreground size-4 shrink-0'
+            aria-hidden
+          />
           {t('Uptime')}
         </span>
       }
@@ -96,9 +129,9 @@ export function UptimePanel() {
       <div>
         {groups.map((group, groupIdx) => (
           <div key={group.categoryName}>
-            <div className='bg-muted/30 border-border/60 border-b px-3 py-2 sm:px-5'>
+            <div className='bg-muted/30 border-border/60 border-b px-4 py-2 sm:px-6'>
               <div className='flex items-center gap-2'>
-                <h4 className='text-muted-foreground text-xs font-semibold wrap-anywhere'>
+                <h4 className='text-muted-foreground text-xs font-medium wrap-anywhere'>
                   {group.categoryName}
                 </h4>
                 <span className='text-muted-foreground font-mono text-xs tabular-nums'>
@@ -112,7 +145,7 @@ export function UptimePanel() {
                 <div
                   key={monitor.name}
                   className={cn(
-                    'hover:bg-muted/40 flex items-center justify-between gap-2 px-3 py-2 motion-safe:transition-colors sm:px-5 sm:py-2.5',
+                    'hover:bg-muted/40 flex items-center justify-between gap-3 px-4 py-3 motion-safe:transition-colors sm:px-6',
                     monitorIdx < (group.monitors?.length || 0) - 1 &&
                       'border-border/40 border-b',
                     groupIdx < groups.length - 1 &&
@@ -120,8 +153,8 @@ export function UptimePanel() {
                       'border-border/60 border-b'
                   )}
                 >
-                  <div className='flex min-w-0 flex-wrap items-center gap-2.5'>
-                    <StatusDot status={monitor.status} />
+                  <div className='flex min-w-0 flex-wrap items-center gap-2'>
+                    <MonitorStatusBadge status={monitor.status} />
                     <span className='text-sm wrap-anywhere'>
                       {monitor.name}
                     </span>

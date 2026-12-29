@@ -179,19 +179,20 @@ export function ClientIntegrationWorkbench(
       aria-label={t('Quick Client Setup')}
       className='carbon-plate min-w-0 overflow-hidden'
     >
-      <div className='bg-muted/35 flex flex-wrap items-center justify-between gap-2 border-b px-3.5 py-2.5 sm:px-4'>
+      <div className='bg-muted/35 flex flex-wrap items-center justify-between gap-2 border-b px-4 py-3'>
         <div className='flex min-w-0 flex-wrap items-center gap-2'>
-          <span className='bg-primary/10 text-primary flex size-6 shrink-0 items-center justify-center rounded-md'>
-            <PlugZap className='size-3.5' aria-hidden='true' />
-          </span>
+          <PlugZap
+            className='text-muted-foreground size-4 shrink-0'
+            aria-hidden='true'
+          />
           <span className='text-sm font-semibold wrap-anywhere'>
             {t('Quick Client Setup')}
           </span>
-          <span className='carbon-mono text-muted-foreground hidden rounded border px-1.5 py-0.5 text-[11px] sm:inline-block'>
+          <span className='carbon-mono text-muted-foreground hidden rounded-sm border px-2 py-0.5 text-[11px] sm:inline-block'>
             {gatewayOrigin}/v1
           </span>
           {intent && (
-            <span className='border-primary/30 bg-primary/10 text-primary inline-flex max-w-full items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium'>
+            <span className='border-primary/30 bg-primary/10 text-primary inline-flex max-w-full items-center gap-1.5 rounded-sm border px-2 py-0.5 text-xs font-medium'>
               <Sparkles className='size-3 shrink-0' aria-hidden='true' />
               <span className='truncate'>
                 {t('Continuing setup')}: {intent.model || intent.client}
@@ -200,7 +201,7 @@ export function ClientIntegrationWorkbench(
                 type='button'
                 onClick={handleDismissIntent}
                 aria-label={t('Dismiss saved setup')}
-                className='hover:bg-primary/15 rounded-full p-0.5 transition-colors motion-safe:active:scale-90'
+                className='hover:bg-primary/15 rounded-sm p-0.5 transition-colors motion-safe:active:scale-90'
               >
                 <X className='size-3' aria-hidden='true' />
               </button>
@@ -213,7 +214,7 @@ export function ClientIntegrationWorkbench(
           size='sm'
           aria-expanded={expanded}
           onClick={handleToggleExpanded}
-          className='h-7 gap-1 px-2.5 text-xs'
+          className='h-7 gap-1.5 px-2.5 text-xs'
         >
           <ChevronDown
             className={cn(
@@ -231,16 +232,16 @@ export function ClientIntegrationWorkbench(
           initial={shouldReduce ? false : { opacity: 0, y: -4 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-          className='grid min-w-0 grid-cols-1 gap-3.5 p-3.5 sm:p-4 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)]'
+          className='grid min-w-0 grid-cols-1 gap-4 p-4 lg:grid-cols-[minmax(0,0.95fr)_minmax(0,1.25fr)]'
         >
-          <div className='flex min-w-0 flex-col justify-between gap-3'>
-            <div className='space-y-3'>
+          <div className='flex min-w-0 flex-col justify-between gap-4'>
+            <div className='space-y-4'>
               <div>
-                <div className='carbon-kicker mb-1.5'>{t('Select client')}</div>
+                <div className='carbon-kicker mb-2'>{t('Select client')}</div>
                 <div
                   role='group'
                   aria-label={t('Select client')}
-                  className='flex flex-wrap gap-1.5'
+                  className='flex flex-wrap gap-2'
                 >
                   {CLIENT_OPTIONS.map((option) => {
                     const active = selectedClient === option.id
@@ -251,7 +252,7 @@ export function ClientIntegrationWorkbench(
                         aria-pressed={active}
                         onClick={() => setSelectedClient(option.id)}
                         className={cn(
-                          'focus-visible:ring-ring relative min-h-7 rounded-md border px-2.5 py-1 text-xs font-medium transition-[color,border-color,background-color,scale] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-2 motion-safe:active:scale-[0.96] motion-reduce:transition-none',
+                          'focus-visible:ring-ring relative min-h-7 rounded-md border px-3 py-1 text-xs font-medium transition-[color,border-color,background-color,scale] duration-180 ease-[cubic-bezier(0.22,1,0.36,1)] outline-none focus-visible:ring-2 motion-safe:active:scale-[0.96] motion-reduce:transition-none',
                           active
                             ? 'text-primary-foreground border-primary font-semibold'
                             : 'bg-background text-muted-foreground hover:border-primary/35 hover:text-foreground hover:bg-muted/60'
@@ -282,7 +283,7 @@ export function ClientIntegrationWorkbench(
                 </div>
               </div>
 
-              <div className='grid grid-cols-1 gap-2.5 sm:grid-cols-2'>
+              <div className='grid grid-cols-1 gap-3 sm:grid-cols-2'>
                 <div className='min-w-0 space-y-1'>
                   <label
                     htmlFor='carbon-workbench-key'
@@ -297,7 +298,7 @@ export function ClientIntegrationWorkbench(
                       onChange={(event) =>
                         setSelectedKeyId(Number(event.target.value))
                       }
-                      className='border-input bg-background focus-visible:ring-ring h-8 w-full min-w-0 rounded-md border px-2.5 text-xs font-medium transition-colors outline-none focus-visible:ring-2'
+                      className='border-input bg-background focus-visible:ring-ring h-8 w-full min-w-0 rounded-md border px-3 text-xs font-medium transition-colors outline-none focus-visible:ring-2'
                     >
                       {enabledKeys.map((item) => (
                         <option key={item.id} value={item.id}>
@@ -310,7 +311,7 @@ export function ClientIntegrationWorkbench(
                       type='button'
                       size='sm'
                       variant='outline'
-                      className='h-8 w-full justify-start gap-1.5 text-xs'
+                      className='h-8 w-full justify-start gap-2 text-xs'
                       disabled={props.isLoading}
                       onClick={() => setOpen('create')}
                     >
@@ -338,14 +339,14 @@ export function ClientIntegrationWorkbench(
               </div>
             </div>
 
-            <div className='flex flex-wrap items-center gap-2 border-t pt-2.5'>
+            <div className='flex flex-wrap items-center gap-2 border-t pt-3'>
               {activeKey && (
                 <>
                   <Button
                     type='button'
                     variant='outline'
                     size='sm'
-                    className='h-8 gap-1.5 text-xs'
+                    className='h-8 gap-2 text-xs'
                     onClick={() => void handleOpenConnectDialog('connect')}
                   >
                     <ExternalLink className='size-3.5' aria-hidden='true' />
@@ -355,7 +356,7 @@ export function ClientIntegrationWorkbench(
                     type='button'
                     variant='outline'
                     size='sm'
-                    className='h-8 gap-1.5 text-xs'
+                    className='h-8 gap-2 text-xs'
                     onClick={() => void handleOpenConnectDialog('cc-switch')}
                   >
                     <ArrowRightLeft className='size-3.5' aria-hidden='true' />
@@ -368,7 +369,7 @@ export function ClientIntegrationWorkbench(
                     className={buttonVariants({
                       variant: 'ghost',
                       size: 'sm',
-                      className: 'h-8 gap-1.5 text-xs',
+                      className: 'h-8 gap-2 text-xs',
                     })}
                   >
                     <FileText className='size-3.5' aria-hidden='true' />
@@ -379,8 +380,8 @@ export function ClientIntegrationWorkbench(
             </div>
           </div>
 
-          <div className='carbon-deck-surface flex min-w-0 flex-col justify-between overflow-hidden rounded-xl border'>
-            <div className='flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-3.5 py-2.5'>
+          <div className='carbon-deck-surface flex min-w-0 flex-col justify-between overflow-hidden rounded-md border'>
+            <div className='flex flex-wrap items-center justify-between gap-2 border-b border-white/10 px-4 py-3'>
               <motion.div
                 key={selectedClient}
                 initial={shouldReduce ? false : { opacity: 0.4, x: -3 }}
@@ -422,18 +423,16 @@ export function ClientIntegrationWorkbench(
                 />
               )}
             </div>
-            <div className='p-3'>
-              <motion.pre
-                key={selectedClient}
-                initial={shouldReduce ? false : { opacity: 0.35, y: 5 }}
-                animate={{ opacity: 1, y: 0 }}
-                transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
-                tabIndex={0}
-                className='focus-visible:ring-ring max-w-full overflow-x-auto rounded-lg border border-white/10 bg-black/35 p-3 font-mono text-xs leading-5 text-(--carbon-deck-foreground) outline-none focus-visible:ring-2'
-              >
-                <code>{preview.code}</code>
-              </motion.pre>
-            </div>
+            <motion.pre
+              key={selectedClient}
+              initial={shouldReduce ? false : { opacity: 0.35, y: 5 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+              tabIndex={0}
+              className='focus-visible:ring-ring max-w-full flex-1 overflow-x-auto bg-black/25 p-4 font-mono text-xs leading-5 text-(--carbon-deck-foreground) outline-none focus-visible:ring-2 focus-visible:ring-inset'
+            >
+              <code>{preview.code}</code>
+            </motion.pre>
           </div>
         </motion.div>
       )}

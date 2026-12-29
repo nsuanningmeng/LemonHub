@@ -67,7 +67,7 @@ function PanelHeader(props: {
   )
 
   return (
-    <div className='bg-muted/30 border-b px-4 py-3 sm:px-5'>
+    <div className='bg-muted/30 border-b px-4 py-3 sm:px-6'>
       {props.actions != null ? (
         <div className='flex flex-wrap items-start justify-between gap-2'>
           {heading}
@@ -95,7 +95,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
       <div
         role='status'
         aria-label={t('Loading')}
-        className='space-y-2 px-4 py-5 sm:px-5'
+        className='space-y-2 px-4 py-6 sm:px-6'
       >
         <Skeleton className='h-3 w-3/5' />
         <Skeleton className='h-3 w-2/5' />
@@ -105,7 +105,7 @@ export function PanelWrapper(props: PanelWrapperProps) {
     content = (
       <p
         role='status'
-        className='text-muted-foreground px-4 py-5 text-sm sm:px-5'
+        className='text-muted-foreground px-4 py-6 text-sm sm:px-6'
       >
         {resolvedEmptyMessage}
       </p>

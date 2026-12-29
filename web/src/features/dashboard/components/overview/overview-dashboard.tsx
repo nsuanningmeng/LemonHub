@@ -238,9 +238,12 @@ function CompactQuickAction(props: { action: QuickAction }) {
       aria-label={props.action.title}
       to={props.action.to}
       title={props.action.description}
-      className='group bg-background hover:bg-accent hover:border-primary/35 focus-visible:ring-ring inline-flex min-h-9 min-w-0 items-center gap-2 rounded-lg border px-3 py-1.5 text-xs font-medium wrap-anywhere outline-none focus-visible:ring-2 motion-safe:transition-colors'
+      className='group bg-background hover:bg-accent hover:border-primary/35 focus-visible:ring-ring inline-flex min-h-8 min-w-0 items-center gap-2 rounded-md border px-3 py-1 text-xs font-medium wrap-anywhere outline-none focus-visible:ring-2 motion-safe:transition-colors'
     >
-      <Icon className='text-primary size-3.5 shrink-0' aria-hidden />
+      <Icon
+        className='text-muted-foreground group-hover:text-primary size-3.5 shrink-0 transition-colors'
+        aria-hidden
+      />
       <span>{props.action.title}</span>
       <ArrowRight
         className='text-muted-foreground ms-0.5 size-3.5 shrink-0 motion-safe:transition-transform motion-safe:group-hover:translate-x-0.5'
@@ -522,11 +525,11 @@ export function OverviewDashboard() {
         )}
       </SectionPageLayout.Actions>
       <SectionPageLayout.Content>
-        <div className='@container/overview flex min-w-0 flex-col gap-4'>
-          <div className='carbon-plate flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-5'>
-            <div className='flex min-w-0 flex-wrap items-center gap-2.5'>
+        <div className='@container/overview flex min-w-0 flex-col gap-6'>
+          <div className='carbon-plate flex flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6'>
+            <div className='flex min-w-0 flex-wrap items-center gap-2'>
               <span className='carbon-kicker'>{t('API Base URL')}</span>
-              <code className='carbon-inset carbon-mono max-w-full truncate px-2.5 py-1 text-xs font-medium'>
+              <code className='carbon-inset carbon-mono max-w-full truncate px-3 py-1 text-xs font-medium'>
                 {gatewayBaseUrl}
               </code>
               <CopyFeedbackButton
@@ -543,7 +546,7 @@ export function OverviewDashboard() {
               visibleQuickActions.length > 0 && (
                 <section
                   aria-label={t('Workspace shortcuts')}
-                  className='flex flex-wrap items-center gap-1.5'
+                  className='flex flex-wrap items-center gap-2'
                 >
                   {visibleQuickActions.map((action) => (
                     <CompactQuickAction key={action.to} action={action} />
@@ -553,28 +556,26 @@ export function OverviewDashboard() {
           </div>
 
           {!setupGuideExpanded && !setupComplete && (
-            <div className='carbon-plate px-4 py-3 sm:px-5'>
+            <div className='carbon-plate px-4 py-3 sm:px-6'>
               <div className='relative flex flex-wrap items-center justify-between gap-3'>
                 <div className='flex min-w-0 items-center gap-3'>
-                  <span className='bg-muted flex size-9 shrink-0 items-center justify-center rounded-md border'>
-                    <TerminalSquare
-                      className='text-primary size-4'
-                      aria-hidden='true'
-                    />
-                  </span>
+                  <TerminalSquare
+                    className='text-muted-foreground size-4 shrink-0'
+                    aria-hidden='true'
+                  />
                   <div className='min-w-0'>
                     <div className='flex flex-wrap items-center gap-2'>
                       <h3 className='text-sm font-semibold wrap-anywhere'>
                         {t('Setup guide')}
                       </h3>
-                      <span className='carbon-mono text-muted-foreground rounded-full border px-2 py-0.5 text-xs tabular-nums'>
+                      <span className='carbon-mono text-muted-foreground rounded-sm border px-2 py-0.5 text-xs tabular-nums'>
                         {t('Setup progress: {{completed}}/{{total}}', {
                           completed: completedStepCount,
                           total: startSteps.length,
                         })}
                       </span>
                     </div>
-                    <p className='text-muted-foreground text-xs wrap-anywhere'>
+                    <p className='text-muted-foreground mt-0.5 text-xs wrap-anywhere'>
                       {t('Setup guide is collapsed. Expand it anytime.')}
                     </p>
                   </div>
@@ -605,11 +606,11 @@ export function OverviewDashboard() {
             </div>
           )}
 
-          <div id={setupGuideId} hidden={!setupGuideExpanded}>
-            {setupGuideExpanded && (
+          {setupGuideExpanded && (
+            <div id={setupGuideId}>
               <FadeIn className='carbon-plate overflow-hidden'>
-                <div className='bg-muted/30 flex flex-wrap items-start justify-between gap-3 border-b p-4 sm:px-5'>
-                  <div className='space-y-0.5'>
+                <div className='bg-muted/30 flex flex-wrap items-start justify-between gap-3 border-b p-4 sm:px-6'>
+                  <div className='space-y-1'>
                     <div className='carbon-kicker'>{t('Setup guide')}</div>
                     <h3 className='text-base font-semibold tracking-tight'>
                       {t('Build on your API gateway in minutes')}
@@ -637,14 +638,14 @@ export function OverviewDashboard() {
                 </div>
                 <div
                   className={cn(
-                    'grid min-w-0 grid-cols-1 items-start gap-4 p-3.5 sm:p-5',
+                    'grid min-w-0 grid-cols-1 items-start gap-4 p-4 sm:p-6',
                     showKeys &&
-                      '@min-[46rem]/overview:grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)] @min-[46rem]/overview:gap-5'
+                      '@min-[46rem]/overview:grid-cols-[minmax(0,0.9fr)_minmax(0,1.25fr)] @min-[46rem]/overview:gap-6'
                   )}
                 >
                   <div className='min-w-0'>
                     <h4 className='sr-only'>{t('Setup guide')}</h4>
-                    <ol className='space-y-2.5'>
+                    <ol className='space-y-2'>
                       {startSteps.map((step) => (
                         <StartStepItem key={step.to} step={step} />
                       ))}
@@ -666,7 +667,7 @@ export function OverviewDashboard() {
                 <div
                   role='region'
                   aria-label={t('Workspace shortcuts')}
-                  className='bg-muted/20 border-t px-3.5 py-3 sm:px-5'
+                  className='bg-muted/20 border-t px-4 py-3 sm:px-6'
                 >
                   <h4 className='carbon-kicker mb-2'>
                     {t('Recommended actions')}
@@ -678,8 +679,8 @@ export function OverviewDashboard() {
                   </div>
                 </div>
               </FadeIn>
-            )}
-          </div>
+            </div>
+          )}
 
           <SummaryCards />
 

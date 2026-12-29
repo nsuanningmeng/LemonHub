@@ -95,9 +95,12 @@ export function PerformanceHealthPanel() {
   const hasData = models.length > 0
 
   return (
-    <section className='bg-card @container/performance h-full min-w-0 overflow-hidden rounded-xl border'>
-      <div className='flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-3 @min-[26rem]/performance:px-5'>
-        <HeartPulse className='text-primary size-4 shrink-0' aria-hidden />
+    <section className='carbon-plate @container/performance h-full min-w-0 overflow-hidden'>
+      <div className='bg-muted/30 flex flex-wrap items-center gap-x-2 gap-y-1 border-b px-4 py-3 @min-[26rem]/performance:px-6'>
+        <HeartPulse
+          className='text-muted-foreground size-4 shrink-0'
+          aria-hidden
+        />
         <h3 className='text-base font-semibold tracking-tight'>
           {t('Performance health')}
         </h3>
@@ -106,7 +109,7 @@ export function PerformanceHealthPanel() {
         </span>
       </div>
 
-      <div className='space-y-3 p-4 @min-[26rem]/performance:p-5'>
+      <div className='space-y-4 p-4 @min-[26rem]/performance:p-6'>
         <div className='grid grid-cols-1 divide-y @min-[26rem]/performance:grid-cols-3 @min-[26rem]/performance:divide-x @min-[26rem]/performance:divide-y-0'>
           <MetricCell
             icon={HeartPulse}
@@ -130,30 +133,30 @@ export function PerformanceHealthPanel() {
         </div>
 
         {loading ? (
-          <div className='space-y-1'>
+          <div className='space-y-2'>
             {['success', 'latency', 'throughput'].map((key) => (
-              <Skeleton key={key} className='h-5 w-full rounded' />
+              <Skeleton key={key} className='h-5 w-full rounded-sm' />
             ))}
           </div>
         ) : (
           hasData && (
-            <div>
-              <span className='text-muted-foreground mb-1 block text-[11px] font-medium'>
+            <div className='border-t pt-3'>
+              <span className='text-muted-foreground mb-2 block text-xs font-medium'>
                 {t('Top models by traffic')}
               </span>
-              <div className='grid grid-cols-1 gap-x-4 @min-[34rem]/performance:grid-cols-2'>
+              <div className='grid grid-cols-1 gap-x-4 gap-y-1 @min-[34rem]/performance:grid-cols-2'>
                 {topModels.map((model) => (
                   <div
                     key={model.model_name}
-                    className='flex items-center justify-between gap-2 rounded px-1.5 py-1'
+                    className='flex items-center justify-between gap-2 rounded-sm px-2 py-1'
                   >
                     <span
                       title={model.model_name}
-                      className='min-w-0 flex-1 truncate font-mono text-[11px]'
+                      className='min-w-0 flex-1 truncate font-mono text-xs'
                     >
                       {model.model_name}
                     </span>
-                    <span className='inline-flex shrink-0 items-center gap-1'>
+                    <span className='inline-flex shrink-0 items-center gap-1.5'>
                       <span
                         className={cn(
                           'size-1.5 rounded-full',
@@ -163,7 +166,7 @@ export function PerformanceHealthPanel() {
                       />
                       <span
                         className={cn(
-                          'font-mono text-[11px] font-semibold tabular-nums',
+                          'font-mono text-xs font-semibold tabular-nums',
                           successRateTextClass(model.success_rate, srConfig)
                         )}
                       >
@@ -190,17 +193,17 @@ function MetricCell(props: {
 }) {
   const Icon = props.icon
   return (
-    <div className='flex min-w-0 flex-wrap items-center justify-between gap-x-2 py-2.5 @min-[26rem]/performance:block @min-[26rem]/performance:px-3 @min-[26rem]/performance:first:pl-0'>
-      <div className='text-muted-foreground flex items-center gap-1.5 text-xs font-medium'>
+    <div className='flex min-w-0 flex-wrap items-center justify-between gap-x-2 py-3 first:pt-0 last:pb-0 @min-[26rem]/performance:block @min-[26rem]/performance:px-4 @min-[26rem]/performance:py-0 @min-[26rem]/performance:first:pl-0 @min-[26rem]/performance:last:pr-0'>
+      <div className='text-muted-foreground flex items-center gap-2 text-xs font-medium'>
         <Icon className='size-3.5 shrink-0' />
         <span className='wrap-anywhere'>{props.label}</span>
       </div>
       {props.loading ? (
-        <Skeleton className='mt-1.5 h-5 w-16' />
+        <Skeleton className='mt-2 h-6 w-16' />
       ) : (
         <div
           className={cn(
-            'overflow-x-auto text-lg font-semibold tracking-tight whitespace-nowrap tabular-nums @min-[26rem]/performance:mt-1.5 @min-[26rem]/performance:text-xl',
+            'carbon-mono overflow-x-auto text-xl font-semibold tracking-tight whitespace-nowrap tabular-nums @min-[26rem]/performance:mt-2 @min-[26rem]/performance:text-2xl',
             props.valueClassName
           )}
         >

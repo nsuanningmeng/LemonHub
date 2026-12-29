@@ -40,7 +40,7 @@ export function HowItWorks() {
     </>
   )
   const docsClass =
-    'text-primary mt-6 inline-flex min-h-10 items-center gap-2 text-sm font-semibold underline-offset-4 hover:underline'
+    'text-primary mt-6 inline-flex min-h-10 items-center gap-2 text-sm font-medium underline-offset-4 hover:underline'
   const steps = [
     t('Choose a model and check its price.'),
     t('Create an API key in the console.'),
@@ -49,7 +49,7 @@ export function HowItWorks() {
   return (
     <section
       aria-labelledby='workflow-title'
-      className='mx-auto grid max-w-7xl items-center gap-8 px-4 py-12 sm:px-6 md:grid-cols-[.9fr_1.1fr] lg:gap-14 lg:px-8 lg:py-20'
+      className='mx-auto grid max-w-7xl items-center gap-8 px-4 py-12 sm:px-6 md:grid-cols-[.9fr_1.1fr] lg:gap-12 lg:px-8 lg:py-16'
     >
       <div className='min-w-0'>
         <div className='carbon-kicker mb-2'>{t('Quick start')}</div>
@@ -59,14 +59,14 @@ export function HowItWorks() {
         >
           {t('Your first API request')}
         </h2>
-        <ol className='mt-6 space-y-3'>
+        <ol className='mt-6 divide-y border-y'>
           {steps.map((step, index) => (
             <li
               key={step}
-              className='carbon-plate flex items-start gap-3 p-3.5 text-sm leading-relaxed'
+              className='flex items-baseline gap-4 py-4 text-sm leading-relaxed'
             >
-              <span className='bg-primary/10 text-primary carbon-mono grid size-6 shrink-0 place-content-center rounded-md text-xs font-semibold tabular-nums'>
-                {index + 1}
+              <span className='carbon-mono text-primary shrink-0 text-xs font-semibold tabular-nums'>
+                0{index + 1}
               </span>
               <span className='text-foreground/90'>{step}</span>
             </li>

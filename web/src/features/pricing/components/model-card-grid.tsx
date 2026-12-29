@@ -83,7 +83,7 @@ export function ModelCardGrid(props: ModelCardGridProps) {
   }
 
   return (
-    <div ref={gridRef} className='scroll-mt-20 space-y-4 sm:space-y-5'>
+    <div ref={gridRef} className='scroll-mt-20 space-y-6'>
       <div
         key={currentPage}
         className='motion-safe:animate-in motion-safe:fade-in grid grid-cols-1 gap-4 motion-safe:duration-200 md:grid-cols-2 xl:grid-cols-3'

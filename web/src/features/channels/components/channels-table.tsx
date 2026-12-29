@@ -603,13 +603,13 @@ export function ChannelsTable() {
         className='relative flex h-full min-h-0 flex-col gap-3 data-[priority-dragging=true]:select-none data-[priority-dragging=true]:[&_[data-sortable-id]]:pointer-events-none'
       >
         {/* Carbon Upstream Fleet Telemetry Strip */}
-        <div className='carbon-plate hidden shrink-0 p-3 sm:block sm:px-4'>
-          <dl className='grid grid-cols-4 gap-2.5'>
-            <div className='carbon-inset px-3 py-1.5'>
+        <div className='carbon-plate hidden shrink-0 px-4 py-3 sm:block'>
+          <dl className='grid grid-cols-4 divide-x'>
+            <div className='pe-4'>
               <dt className='text-muted-foreground text-xs'>
                 {t('Total channels')}
               </dt>
-              <dd className='text-tone-violet-strong carbon-mono mt-0.5 text-sm font-semibold tabular-nums sm:text-base'>
+              <dd className='text-primary carbon-mono mt-1 text-xl leading-none font-semibold tabular-nums'>
                 {isLoading ? (
                   <Skeleton className='h-5 w-10' />
                 ) : (
@@ -617,11 +617,11 @@ export function ChannelsTable() {
                 )}
               </dd>
             </div>
-            <div className='carbon-inset px-3 py-1.5'>
+            <div className='px-4'>
               <dt className='text-muted-foreground text-xs'>
                 {t('Enabled on page')}
               </dt>
-              <dd className='text-tone-teal-strong carbon-mono mt-0.5 text-sm font-semibold tabular-nums sm:text-base'>
+              <dd className='text-foreground carbon-mono mt-1 text-lg leading-none font-semibold tabular-nums'>
                 {isLoading ? (
                   <Skeleton className='h-5 w-10' />
                 ) : (
@@ -629,11 +629,11 @@ export function ChannelsTable() {
                 )}
               </dd>
             </div>
-            <div className='carbon-inset px-3 py-1.5'>
+            <div className='px-4'>
               <dt className='text-muted-foreground text-xs'>
                 {t('Paused / offline on page')}
               </dt>
-              <dd className='text-tone-peach-strong carbon-mono mt-0.5 text-sm font-semibold tabular-nums sm:text-base'>
+              <dd className='text-foreground carbon-mono mt-1 text-lg leading-none font-semibold tabular-nums'>
                 {isLoading ? (
                   <Skeleton className='h-5 w-10' />
                 ) : (
@@ -641,11 +641,11 @@ export function ChannelsTable() {
                 )}
               </dd>
             </div>
-            <div className='carbon-inset px-3 py-1.5'>
+            <div className='ps-4'>
               <dt className='text-muted-foreground text-xs'>
                 {t('Avg probe latency')}
               </dt>
-              <dd className='text-tone-blue-strong carbon-mono mt-0.5 text-sm font-semibold tabular-nums sm:text-base'>
+              <dd className='text-foreground carbon-mono mt-1 text-lg leading-none font-semibold tabular-nums'>
                 {isLoading ? (
                   <Skeleton className='h-5 w-12' />
                 ) : (

@@ -32,17 +32,17 @@ export function LoadingSkeleton(props: LoadingSkeletonProps) {
 
   return (
     <div
-      className='space-y-5'
+      className='space-y-6'
       role='status'
       aria-busy='true'
       aria-label={t('Loading models')}
     >
       <div className='flex flex-wrap gap-2'>
         {['a', 'b', 'c', 'd'].map((id) => (
-          <Skeleton key={id} className='h-10 w-24 rounded-full' />
+          <Skeleton key={id} className='h-9 w-24 rounded-md' />
         ))}
       </div>
-      <Skeleton className='h-10 w-full' />
+      <Skeleton className='h-10 w-full rounded-md' />
       {viewMode === VIEW_MODES.TABLE ? (
         <TableContentSkeleton />
       ) : (
@@ -58,10 +58,10 @@ function CardContentSkeleton() {
       {['first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map((id) => (
         <div
           key={id}
-          className='bg-card min-w-0 space-y-5 rounded-xl border p-5'
+          className='bg-card min-w-0 space-y-4 rounded-lg border p-6'
         >
           <div className='flex items-center gap-3'>
-            <Skeleton className='size-9 shrink-0 rounded-full' />
+            <Skeleton className='size-8 shrink-0 rounded-md' />
             <div className='min-w-0 flex-1 space-y-2'>
               <Skeleton className='h-5 w-2/3' />
               <Skeleton className='h-3 w-1/3' />
@@ -79,7 +79,7 @@ function CardContentSkeleton() {
 function TableContentSkeleton() {
   return (
     <div className='space-y-4'>
-      <div className='bg-card divide-y rounded-xl border'>
+      <div className='bg-card divide-y rounded-lg border'>
         {['header', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth'].map(
           (id) => (
             <div

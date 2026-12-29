@@ -162,7 +162,7 @@ export function UnlimitedQuotaBadge(props: UnlimitedQuotaBadgeProps) {
         render={
           <button
             type='button'
-            className='focus-visible:ring-ring/50 -ml-1.5 cursor-help rounded-4xl focus-visible:ring-[3px] focus-visible:outline-none'
+            className='focus-visible:ring-ring/50 -ml-1.5 cursor-help rounded-sm focus-visible:ring-[3px] focus-visible:outline-none'
             aria-label={`${t('Unlimited')}; ${t('Used:')} ${formattedUsed}`}
           />
         }

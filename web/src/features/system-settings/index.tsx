@@ -173,7 +173,7 @@ export function SystemSettings() {
               const GroupIcon = group.icon
               return (
                 <div key={group.title} className='space-y-1'>
-                  <div className='text-muted-foreground flex items-center gap-1.5 px-2 text-[11px] font-semibold tracking-wider uppercase'>
+                  <div className='text-muted-foreground flex items-center gap-2 px-2 py-1 text-[11px] font-medium tracking-wider uppercase'>
                     {GroupIcon && (
                       <GroupIcon
                         className='size-3.5 shrink-0'
@@ -182,7 +182,7 @@ export function SystemSettings() {
                     )}
                     <span className='truncate'>{group.title}</span>
                   </div>
-                  <ul className='space-y-0.5'>
+                  <ul className='border-border/70 ms-3.5 space-y-1 border-s ps-2'>
                     {group.sections.map((sec) => {
                       const isActive = currentPath === sec.url
                       return (
@@ -191,10 +191,10 @@ export function SystemSettings() {
                             to={sec.url}
                             aria-current={isActive ? 'page' : undefined}
                             className={cn(
-                              'focus-visible:ring-ring flex min-h-7 items-center rounded-md px-2.5 py-1 text-xs outline-none focus-visible:ring-2 motion-safe:transition-colors',
+                              'focus-visible:ring-ring flex min-h-7 items-center rounded-md px-2 py-1 text-xs outline-none focus-visible:ring-2 motion-safe:transition-colors',
                               isActive
                                 ? 'bg-primary text-primary-foreground font-semibold'
-                                : 'text-foreground/80 hover:bg-muted hover:text-foreground'
+                                : 'text-foreground/85 hover:bg-muted hover:text-foreground'
                             )}
                           >
                             <span className='truncate'>{sec.title}</span>
