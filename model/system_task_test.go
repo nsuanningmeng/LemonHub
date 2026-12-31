@@ -174,6 +174,81 @@ func TestExpireStaleSystemTaskLockFailsOldRunAndAllowsNewRun(t *testing.T) {
 	require.NotEqual(t, first.TaskID, second.TaskID)
 }
 
+func TestSystemTaskClaimRequiresLiveLease(t *testing.T) {
+	truncateTables(t)
+
+	task, err := CreateSystemTask(SystemTaskTypeLogCleanup, nil, nil)
+	require.NoError(t, err)
+	_, claimed, err := ClaimSystemTask(task.ID, task.Type, "slow-runner", common.GetTimestamp()-1)
+	require.NoError(t, err)
+	require.False(t, claimed)
+	require.NoError(t, ExpireStaleSystemTaskLocks(common.GetTimestamp()))
+	pending, err := GetActiveSystemTask(task.Type)
+	require.NoError(t, err)
+	require.NotNil(t, pending)
+	assert.Equal(t, SystemTaskStatusPending, pending.Status)
+	assert.Equal(t, task.TaskID, pending.TaskID)
+
+	_, claimed, err = ClaimSystemTask(task.ID, task.Type, "runner", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, claimed)
+}
+
+func TestSystemTaskCleanupProtectsRenewedLease(t *testing.T) {
+	truncateTables(t)
+
+	task, err := CreateSystemTask(SystemTaskTypeLogCleanup, nil, nil)
+	require.NoError(t, err)
+	deadline := common.GetTimestamp() + 60
+	_, claimed, err := ClaimSystemTask(task.ID, task.Type, "runner", deadline)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.NoError(t, RenewSystemTaskLock(task.TaskID, "runner", deadline+60))
+	require.NoError(t, ExpireStaleSystemTaskLocks(deadline+60))
+	// Even a stale cleanup decision must recheck ownership at write time.
+	require.NoError(t, MarkSystemTaskLeaseExpired(task.TaskID))
+	running, err := GetActiveSystemTask(task.Type)
+	require.NoError(t, err)
+	require.NotNil(t, running)
+	assert.Equal(t, SystemTaskStatusRunning, running.Status)
+	require.NotNil(t, running.ActiveKey)
+	assert.Equal(t, task.Type, *running.ActiveKey)
+	require.NoError(t, FinishSystemTask(task.TaskID, "runner", SystemTaskStatusSucceeded, nil, ""))
+}
+
+func TestSystemTaskCleanupOnlyFailsOrphanedRun(t *testing.T) {
+	truncateTables(t)
+
+	orphan, err := CreateSystemTask(SystemTaskTypeLogCleanup, nil, nil)
+	require.NoError(t, err)
+	_, claimed, err := ClaimSystemTask(orphan.ID, orphan.Type, "old", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	require.NoError(t, ReleaseSystemTaskLock(orphan.TaskID, "old"))
+
+	// A lock for a different task of the same type cannot keep the old run alive.
+	live := createLegacyPendingSystemTask(t, orphan.Type)
+	_, claimed, err = ClaimSystemTask(live.ID, live.Type, "new", common.GetTimestamp()+60)
+	require.NoError(t, err)
+	require.True(t, claimed)
+	pending, err := CreateSystemTask(SystemTaskTypeChannelTest, nil, nil)
+	require.NoError(t, err)
+	require.NoError(t, ExpireStaleSystemTaskLocks(common.GetTimestamp()))
+
+	failed, err := GetSystemTaskByTaskID(orphan.TaskID)
+	require.NoError(t, err)
+	require.NotNil(t, failed)
+	assert.Equal(t, SystemTaskStatusFailed, failed.Status)
+	assert.Nil(t, failed.ActiveKey)
+	require.ErrorIs(t, FinishSystemTask(orphan.TaskID, "old", SystemTaskStatusSucceeded, nil, ""), ErrSystemTaskLockLost)
+	require.NoError(t, FinishSystemTask(live.TaskID, "new", SystemTaskStatusSucceeded, nil, ""))
+	waiting, err := GetActiveSystemTask(pending.Type)
+	require.NoError(t, err)
+	require.NotNil(t, waiting)
+	assert.Equal(t, SystemTaskStatusPending, waiting.Status)
+	assert.Equal(t, pending.TaskID, waiting.TaskID)
+}
+
 func TestFindEarliestPendingSystemTasks(t *testing.T) {
 	truncateTables(t)
 

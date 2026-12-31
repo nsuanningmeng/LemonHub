@@ -252,6 +252,7 @@ func ClaimSystemTask(id int64, taskType string, runnerID string, lockUntil int64
 
 	result := DB.Model(&SystemTask{}).
 		Where("id = ? AND type = ? AND status = ?", id, taskType, SystemTaskStatusPending).
+		Where("EXISTS (SELECT 1 FROM system_task_locks WHERE type = ? AND task_id = ? AND locked_by = ? AND locked_until >= ?)", taskType, task.TaskID, runnerID, common.GetTimestamp()).
 		Updates(map[string]any{
 			"status":     SystemTaskStatusRunning,
 			"locked_by":  runnerID,
@@ -368,9 +369,19 @@ func RenewSystemTaskLock(taskID string, lockedBy string, lockUntil int64) error 
 	return nil
 }
 
+// A running row can survive loss of its lock, for example when a claim
+// commits but the client sees a write error and releases the lease. Checking
+// the exact owner also protects a replacement worker during stale cleanup.
+func unleasedSystemTasks() *gorm.DB {
+	return DB.Model(&SystemTask{}).Where("status = ?", SystemTaskStatusRunning).
+		Where(`NOT EXISTS (SELECT 1 FROM system_task_locks
+			WHERE system_task_locks.type = system_tasks.type
+			AND system_task_locks.task_id = system_tasks.task_id
+			AND system_task_locks.locked_by = system_tasks.locked_by)`)
+}
+
 func MarkSystemTaskLeaseExpired(taskID string) error {
-	result := DB.Model(&SystemTask{}).
-		Where("task_id = ? AND status = ?", taskID, SystemTaskStatusRunning).
+	result := unleasedSystemTasks().Where("task_id = ?", taskID).
 		Updates(map[string]any{
 			"status":     SystemTaskStatusFailed,
 			"active_key": nil,
@@ -386,13 +397,22 @@ func ExpireStaleSystemTaskLocks(now int64) error {
 		return err
 	}
 	for _, lock := range locks {
-		if err := MarkSystemTaskLeaseExpired(lock.TaskID); err != nil {
-			return err
-		}
 		result := DB.Where("type = ? AND task_id = ? AND locked_by = ? AND locked_until < ?", lock.Type, lock.TaskID, lock.LockedBy, now).
 			Delete(&SystemTaskLock{})
 		if result.Error != nil {
 			return result.Error
+		}
+	}
+	// Check even if no locks expired: the previous process may have stopped
+	// between deleting a lock and clearing active_key. Avoid writes on idle
+	// polls and recheck ownership in the UPDATE before failing a task.
+	var orphaned []string
+	if err := unleasedSystemTasks().Pluck("task_id", &orphaned).Error; err != nil {
+		return err
+	}
+	for _, taskID := range orphaned {
+		if err := MarkSystemTaskLeaseExpired(taskID); err != nil {
+			return err
 		}
 	}
 	return nil

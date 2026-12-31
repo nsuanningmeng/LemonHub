@@ -137,3 +137,40 @@ func TestRewardDistributionHandlerCancellationLeavesDurableWorkForNextTask(t *te
 	require.NoError(t, model.DB.Model(&model.UserReward{}).Count(&count).Error)
 	assert.EqualValues(t, 1, count)
 }
+
+func TestRewardDistributionRecoversRunningTaskWithoutLease(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		withSystemTaskRegistry(t, rewardDistributionHandler{})
+		campaign, oldTask, _ := setupRewardUsageBackfill(t, 1)
+		next := model.User{Username: "after-restart", Email: "after@example.org", AffCode: "after", Status: common.UserStatusEnabled}
+		require.NoError(t, model.DB.Create(&next).Error)
+		require.NoError(t, model.LOG_DB.Create(&model.Log{UserId: next.Id, Type: model.LogTypeConsume, CreatedAt: 160}).Error)
+		require.NoError(t, model.ProcessRewardCampaignBatch(t.Context(), campaign.Id, 1))
+		var first model.UserReward
+		require.NoError(t, model.DB.First(&first).Error)
+
+		// The previous process lost the lease without recording a terminal
+		// state. The running row must not block a new worker forever.
+		require.NoError(t, model.ReleaseSystemTaskLock(oldTask.TaskID, "worker"))
+		<-time.After(2 * time.Minute)
+		require.NoError(t, model.ExpireStaleSystemTaskLocks(common.GetTimestamp()))
+		<-time.After((rewardDistributionHandler{}).Interval())
+		runSystemTaskScheduler()
+		replacement, err := model.GetActiveSystemTask(rewardDistributionTaskType)
+		require.NoError(t, err)
+		require.NotNil(t, replacement)
+		require.NotEqual(t, oldTask.TaskID, replacement.TaskID)
+		claimed, acquired, err := model.ClaimSystemTask(replacement.ID, replacement.Type, "replacement", common.GetTimestamp()+60)
+		require.NoError(t, err)
+		require.True(t, acquired)
+		rewardDistributionHandler{}.Run(t.Context(), claimed, "replacement")
+
+		var rewards []model.UserReward
+		require.NoError(t, model.DB.Order("id").Find(&rewards).Error)
+		require.Len(t, rewards, 2)
+		assert.Equal(t, first, rewards[0])
+		assert.Equal(t, next.Id, rewards[1].UserID)
+		require.NoError(t, model.DB.First(campaign, campaign.Id).Error)
+		assert.Equal(t, 2, campaign.RecipientCount)
+	})
+}
