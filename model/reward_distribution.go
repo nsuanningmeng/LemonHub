@@ -142,80 +142,6 @@ func ProcessRewardActivityEvent(ctx context.Context, event RewardActivityEvent) 
 	return processRewardActivityEvents(ctx, []PendingRewardActivityEvent{{Event: event}})
 }
 
-func grantRewardDistributionCandidate(ctx context.Context, campaignID, userID int, now func() int64) error {
-	return DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var candidate RewardDistributionCandidate
-		if err := lockForUpdate(tx).Where("campaign_id = ? AND user_id = ?", campaignID, userID).First(&candidate).Error; err != nil {
-			return err
-		}
-		if candidate.GrantedAt != 0 {
-			return nil
-		}
-		var campaign RewardCampaign
-		if err := lockForUpdate(tx).Where("id = ?", campaignID).First(&campaign).Error; err != nil {
-			return err
-		}
-		if !campaign.Continuous || now() < campaign.StartTime || candidate.missingSecondSource(campaign.Audience) {
-			return nil
-		}
-		if err := requireMainRewardUser(lockForUpdate(tx), userID); err != nil {
-			if errors.Is(err, ErrRewardUserUnavailable) {
-				return nil
-			}
-			return err
-		}
-		checkedAt := now()
-		hasUsage := candidate.HasUsage && candidate.UsageOccurredAt <= checkedAt
-		eligible := hasUsage
-		if campaign.Audience == "topup" || campaign.Audience == "both" || campaign.Audience == "either" {
-			hasTopup := false
-			if candidate.HasTopup && candidate.TopupOccurredAt <= checkedAt {
-				// Refunds can invalidate an earlier source event. Recheck the
-				// authoritative order state immediately before awarding.
-				var id int
-				if err := tx.Model(&TopUp{}).Select("id").Where("user_id = ? AND site_id = ? AND status = ? AND clawed_back_quota = ? AND complete_time >= ? AND complete_time < ?", userID, 0, common.TopUpStatusSuccess, 0, campaign.StartTime, campaign.EndTime).Where("complete_time <= ?", checkedAt).
-					Limit(1).Scan(&id).Error; err != nil {
-					return err
-				}
-				hasTopup = id > 0
-			}
-			switch campaign.Audience {
-			case "topup":
-				eligible = hasTopup
-			case "both":
-				eligible = hasTopup && hasUsage
-			case "either":
-				eligible = hasTopup || hasUsage
-			}
-		}
-		if !eligible {
-			return nil
-		}
-		var existing UserReward
-		lookup := tx.Where("campaign_id = ? AND user_id = ?", campaignID, userID).First(&existing)
-		if lookup.Error == nil {
-			return tx.Model(&candidate).Update("granted_at", existing.CreatedAt).Error
-		}
-		if !errors.Is(lookup.Error, gorm.ErrRecordNotFound) {
-			return lookup.Error
-		}
-		grantedAt := now()
-		reward := UserReward{
-			CampaignID: campaignID, UserID: userID, Title: campaign.Title, Description: campaign.Description,
-			Type: campaign.Type, MinQuota: campaign.MinQuota, MaxQuota: campaign.MaxQuota,
-			Status: RewardStatusPending, CreatedAt: grantedAt,
-			ExpiresAt: grantedAt + int64(campaign.ExpiresInDays)*86400,
-		}
-		if err := tx.Create(&reward).Error; err != nil {
-			return err
-		}
-		if err := tx.Model(&campaign).UpdateColumn("recipient_count", gorm.Expr("recipient_count + 1")).Error; err != nil {
-			return err
-		}
-		return tx.Model(&candidate).Update("granted_at", grantedAt).Error
-	})
-}
-
 // Due work excludes scheduled campaigns. Merely polling for work must
 // not keep rewriting their state before the start time.
 func dueRewardDistributions(ctx context.Context) *gorm.DB {
@@ -234,9 +160,12 @@ func dueRewardDistributions(ctx context.Context) *gorm.DB {
 func RunRewardDistributionPass(ctx context.Context, batchSize int) (*RewardDistributionResult, error) {
 	batchSize = rewardDistributionLimit(batchSize)
 	result := &RewardDistributionResult{}
+	// Preserve the previous 20 x 100 row budget per history source even
+	// with larger pages. UpdatedAt rotates campaigns between passes.
+	campaignLimit := min(20, 2000/batchSize)
 	var states []RewardDistributionState
 	if err := dueRewardDistributions(ctx).Select("reward_distribution_states.campaign_id").
-		Order("reward_distribution_states.updated_at, reward_distribution_states.campaign_id").Limit(20).Find(&states).Error; err != nil {
+		Order("reward_distribution_states.updated_at, reward_distribution_states.campaign_id").Limit(campaignLimit).Find(&states).Error; err != nil {
 		return nil, err
 	}
 	for _, state := range states {
@@ -245,7 +174,9 @@ func RunRewardDistributionPass(ctx context.Context, batchSize int) (*RewardDistr
 		}
 		result.CampaignsProcessed++
 	}
-	events, err := ListPendingRewardActivityEvents(ctx, batchSize)
+	// Keep live delivery and individual ClickHouse intent lookups bounded
+	// independently of the larger historical scan page.
+	events, err := ListPendingRewardActivityEvents(ctx, min(batchSize, rewardDistributionBatchSize))
 	if err != nil {
 		return nil, err
 	}
@@ -260,14 +191,13 @@ func RunRewardDistributionPass(ctx context.Context, batchSize int) (*RewardDistr
 	result.EventsProcessed = len(events)
 	result.More = len(events) > 0
 	if !result.More && len(states) > 0 {
-		var pending struct{ CampaignID int }
-		err := DB.WithContext(ctx).Model(&RewardDistributionState{}).Select("reward_distribution_states.campaign_id").
-			Joins("JOIN reward_campaigns ON reward_campaigns.id = reward_distribution_states.campaign_id").
-			Where("reward_campaigns.continuous = ? AND reward_campaigns.start_time <= ? AND (topup_done = ? OR usage_done = ? OR (next_candidate_check_at <= ? AND candidate_cursor_id > 0 AND EXISTS (SELECT 1 FROM reward_distribution_candidates WHERE reward_distribution_candidates.campaign_id = reward_distribution_states.campaign_id AND reward_distribution_candidates.granted_at = 0 AND reward_distribution_candidates.id > reward_distribution_states.candidate_cursor_id)))", true, common.GetTimestamp(), false, false, common.GetTimestamp()).Limit(1).Scan(&pending).Error
-		if err != nil {
-			return nil, err
+		// Include campaigns that have not yet had their first retry page.
+		var pending RewardDistributionState
+		check := dueRewardDistributions(ctx).Select("reward_distribution_states.campaign_id").Limit(1).Find(&pending)
+		if check.Error != nil {
+			return nil, check.Error
 		}
-		result.More = pending.CampaignID > 0
+		result.More = check.RowsAffected > 0
 	}
 	return result, nil
 }

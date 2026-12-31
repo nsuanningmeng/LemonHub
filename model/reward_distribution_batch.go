@@ -137,11 +137,8 @@ func (evidence rewardEvidence) distribute(ctx context.Context, campaign RewardCa
 			}
 			pending = ready
 		}
-		for _, id := range pending {
-			// Only the transaction below can authorize a grant.
-			if err := grantRewardDistributionCandidate(ctx, campaignID, id, common.GetTimestamp); err != nil {
-				return err
-			}
+		if err := grantRewardDistributionCandidates(ctx, campaignID, pending, common.GetTimestamp); err != nil {
+			return err
 		}
 	}
 	return nil

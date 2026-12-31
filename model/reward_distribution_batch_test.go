@@ -87,7 +87,7 @@ func TestContinuousRewardBatchDefersAcknowledgementUntilAllCampaignsSucceed(t *t
 
 	const callback = "test:fail_second_campaign"
 	require.NoError(t, DB.Callback().Create().Before("gorm:create").Register(callback, func(tx *gorm.DB) {
-		if reward, ok := tx.Statement.Dest.(*UserReward); ok && reward.CampaignID == second.Id {
+		if rewards, ok := tx.Statement.Dest.(*[]UserReward); ok && len(*rewards) > 0 && (*rewards)[0].CampaignID == second.Id {
 			tx.AddError(assert.AnError)
 		}
 	}))
@@ -119,4 +119,111 @@ func TestContinuousRewardBatchDefersAcknowledgementUntilAllCampaignsSucceed(t *t
 	var totals []int
 	require.NoError(t, DB.Model(&RewardCampaign{}).Order("id").Pluck("recipient_count", &totals).Error)
 	assert.Equal(t, []int{1, 1}, totals)
+}
+
+func TestContinuousRewardReplaysPartiallyCommittedEventPage(t *testing.T) {
+	setupContinuousRewardTestDB(t)
+	admin := createReserveTestUser(t, 0)
+	input := rewardTestCampaignInput("partial-event-page")
+	input.Continuous = true
+	campaign, err := CreateRewardCampaign(input, admin.Id)
+	require.NoError(t, err)
+	drainRewardDistributionForTest(t, 2)
+
+	events := make([]RewardActivityEvent, rewardGrantBatchSize+2)
+	want := make([]int, len(events))
+	for i := range events {
+		user := createReserveTestUser(t, 0)
+		want[i] = user.Id
+		events[i] = RewardActivityEvent{Kind: "usage", UserID: user.Id, OccurredAt: 150, Confirmed: true}
+	}
+	require.NoError(t, LOG_DB.Create(&events).Error)
+
+	// Fail after inserting rewards in the second transaction. Its ledger
+	// changes and count must roll back together; the source page must remain.
+	const callback = "test:interrupt_reward_page"
+	updates := 0
+	require.NoError(t, DB.Callback().Update().After("gorm:update").Register(callback, func(tx *gorm.DB) {
+		if tx.Statement.Table == "reward_campaigns" {
+			updates++
+			if updates == 2 {
+				tx.AddError(assert.AnError)
+			}
+		}
+	}))
+	_, err = RunRewardDistributionPass(context.Background(), len(events))
+	require.NoError(t, DB.Callback().Update().Remove(callback))
+	require.ErrorIs(t, err, assert.AnError)
+	var before []UserReward
+	require.NoError(t, DB.Order("id").Find(&before).Error)
+	require.NotEmpty(t, before)
+	require.Less(t, len(before), len(events))
+	require.NoError(t, DB.First(campaign, campaign.Id).Error)
+	assert.Equal(t, len(before), campaign.RecipientCount)
+	var queued int64
+	require.NoError(t, LOG_DB.Model(&RewardActivityEvent{}).Count(&queued).Error)
+	assert.EqualValues(t, len(events), queued)
+
+	drainRewardDistributionForTest(t, len(events))
+	var after []UserReward
+	require.NoError(t, DB.Order("id").Find(&after).Error)
+	require.Len(t, after, len(events))
+	assert.Equal(t, before, after[:len(before)])
+	var recipients []int
+	for _, reward := range after {
+		recipients = append(recipients, reward.UserID)
+	}
+	assert.ElementsMatch(t, want, recipients)
+	require.NoError(t, DB.First(campaign, campaign.Id).Error)
+	assert.Equal(t, len(events), campaign.RecipientCount)
+	require.NoError(t, LOG_DB.Model(&RewardActivityEvent{}).Count(&queued).Error)
+	assert.Zero(t, queued)
+}
+
+func TestContinuousRewardBatchOnlyGrantsActiveMainSiteUsers(t *testing.T) {
+	setupContinuousRewardTestDB(t)
+	active := createReserveTestUser(t, 0)
+	disabled := createReserveTestUser(t, 0)
+	deleted := createReserveTestUser(t, 0)
+	otherSite := createReserveTestUser(t, 0)
+	unknownSite := createReserveTestUser(t, 0)
+	require.NoError(t, DB.Model(&disabled).Update("status", common.UserStatusDisabled).Error)
+	require.NoError(t, DB.Delete(&deleted).Error)
+	require.NoError(t, DB.Model(&otherSite).Update("site_id", 7).Error)
+	require.NoError(t, DB.Model(&unknownSite).Update("site_id", nil).Error)
+	input := rewardTestCampaignInput("mixed-status")
+	input.Continuous = true
+	campaign, err := CreateRewardCampaign(input, active.Id)
+	require.NoError(t, err)
+	for _, id := range []int{disabled.Id, deleted.Id, active.Id, otherSite.Id, unknownSite.Id} {
+		require.NoError(t, LOG_DB.Create(&Log{UserId: id, Type: LogTypeConsume, CreatedAt: 150}).Error)
+	}
+	drainRewardDistributionForTest(t, 10)
+	var recipients []int
+	require.NoError(t, DB.Model(&UserReward{}).Pluck("user_id", &recipients).Error)
+	assert.Equal(t, []int{active.Id}, recipients)
+	require.NoError(t, DB.First(campaign, campaign.Id).Error)
+	assert.Equal(t, 1, campaign.RecipientCount)
+}
+
+func TestContinuousRewardRotatesDueRetriesAcrossCampaigns(t *testing.T) {
+	setupContinuousRewardTestDB(t)
+	user := createReserveTestUser(t, 0)
+	// Only retry work is left. The worker must keep draining even when
+	// the next campaign has not yet advanced its first candidate cursor.
+	for _, request := range []string{"one", "two", "three", "four", "five"} {
+		input := rewardTestCampaignInput(request)
+		input.Continuous = true
+		campaign, err := CreateRewardCampaign(input, user.Id)
+		require.NoError(t, err)
+		require.NoError(t, DB.Model(&RewardDistributionState{}).Where("campaign_id = ?", campaign.Id).
+			Updates(map[string]any{"initialized": true, "usage_done": true, "topup_done": true}).Error)
+		require.NoError(t, DB.Create(&RewardDistributionCandidate{
+			CampaignID: campaign.Id, UserID: user.Id, HasUsage: true, UsageOccurredAt: 150,
+		}).Error)
+	}
+	drainRewardDistributionForTest(t, 500)
+	var campaigns []int
+	require.NoError(t, DB.Model(&UserReward{}).Where("user_id = ?", user.Id).Distinct("campaign_id").Pluck("campaign_id", &campaigns).Error)
+	assert.Len(t, campaigns, 5)
 }

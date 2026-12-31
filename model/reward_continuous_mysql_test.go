@@ -380,7 +380,7 @@ func TestMySQLRewardContinuousPersonalDeadlineAndFutureCreation(t *testing.T) {
 		user := createReserveTestUser(t, 0)
 		candidate := RewardDistributionCandidate{CampaignID: campaign.Id, UserID: user.Id, HasUsage: true, UsageOccurredAt: now - 1}
 		require.NoError(t, db.Create(&candidate).Error)
-		require.NoError(t, grantRewardDistributionCandidate(context.Background(), campaign.Id, user.Id, func() int64 { return grantedAt }))
+		require.NoError(t, grantRewardDistributionCandidates(context.Background(), campaign.Id, []int{user.Id}, func() int64 { return grantedAt }))
 		var reward UserReward
 		require.NoError(t, db.First(&reward, "campaign_id = ? AND user_id = ?", campaign.Id, user.Id).Error)
 		assert.Equal(t, grantedAt, reward.CreatedAt)
@@ -407,8 +407,11 @@ func TestMySQLRewardContinuousConcurrentGrantAndReplayCreditOnce(t *testing.T) {
 	user := createReserveTestUser(t, 100)
 	campaign, err := CreateRewardCampaign(continuousMySQLInput("concurrent-grant", "usage", now-60, now+3600), user.Id)
 	require.NoError(t, err)
-	candidate := RewardDistributionCandidate{CampaignID: campaign.Id, UserID: user.Id, HasUsage: true, UsageOccurredAt: now}
-	require.NoError(t, db.Create(&candidate).Error)
+	left, right := createReserveTestUser(t, 0), createReserveTestUser(t, 0)
+	for _, id := range []int{user.Id, left.Id, right.Id} {
+		candidate := RewardDistributionCandidate{CampaignID: campaign.Id, UserID: id, HasUsage: true, UsageOccurredAt: now}
+		require.NoError(t, db.Create(&candidate).Error)
+	}
 	locked, released := make(chan struct{}), make(chan struct{})
 	connections := make(chan uint64, 2)
 	var lockOnce, releaseOnce sync.Once
@@ -456,16 +459,16 @@ func TestMySQLRewardContinuousConcurrentGrantAndReplayCreditOnce(t *testing.T) {
 	var workers sync.WaitGroup
 	t.Cleanup(func() { release(); workers.Wait() })
 	results := make(chan error, 2)
-	grant := func() {
+	grant := func(ids []int) {
 		defer workers.Done()
-		results <- grantRewardDistributionCandidate(context.Background(), campaign.Id, user.Id, common.GetTimestamp)
+		results <- grantRewardDistributionCandidates(context.Background(), campaign.Id, ids, common.GetTimestamp)
 	}
 	workers.Add(1)
-	go grant()
+	go grant([]int{left.Id, user.Id})
 	waitRewardMySQLBarrier(t, locked)
 	first := <-connections
 	workers.Add(1)
-	go grant()
+	go grant([]int{user.Id, right.Id})
 	select {
 	case second := <-connections:
 		assert.NotEqual(t, first, second, "real competing MySQL transactions need separate connections")
@@ -483,8 +486,9 @@ func TestMySQLRewardContinuousConcurrentGrantAndReplayCreditOnce(t *testing.T) {
 	}
 	drainRewardContinuousMySQL(t, db, 2)
 	var rewards []UserReward
-	require.NoError(t, db.Where("campaign_id = ?", campaign.Id).Find(&rewards).Error)
-	require.Len(t, rewards, 1)
+	require.NoError(t, db.Where("campaign_id = ?", campaign.Id).Order("user_id").Find(&rewards).Error)
+	require.Len(t, rewards, 3)
+	assert.Equal(t, []int{user.Id, left.Id, right.Id}, []int{rewards[0].UserID, rewards[1].UserID, rewards[2].UserID})
 	assert.Equal(t, 100, getUserQuotaFromDB(t, user.Id))
 	_, fresh, err := ClaimUserReward(user.Id, rewards[0].Id)
 	require.NoError(t, err)
@@ -497,7 +501,7 @@ func TestMySQLRewardContinuousConcurrentGrantAndReplayCreditOnce(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, total)
 	require.Len(t, listed, 1)
-	assert.Equal(t, 1, listed[0].RecipientCount)
+	assert.Equal(t, 3, listed[0].RecipientCount)
 	assert.EqualValues(t, 1, listed[0].ClaimedCount)
 	assert.EqualValues(t, 25, listed[0].ClaimedQuota)
 }

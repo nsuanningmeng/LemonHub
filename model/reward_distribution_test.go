@@ -169,14 +169,14 @@ func TestContinuousRewardFutureEvidenceWaitsAndUsesPersonalGrantTime(t *testing.
 	require.NoError(t, DB.Model(&UserReward{}).Count(&count).Error)
 	assert.Zero(t, count, "an anomalous future source timestamp cannot award before it occurs")
 	grantTime := now + 3600
-	require.NoError(t, grantRewardDistributionCandidate(context.Background(), campaign.Id, user.Id, func() int64 { return grantTime }))
+	require.NoError(t, grantRewardDistributionCandidates(context.Background(), campaign.Id, []int{user.Id}, func() int64 { return grantTime }))
 	var reward UserReward
 	require.NoError(t, DB.First(&reward).Error)
 	assert.Equal(t, grantTime, reward.CreatedAt)
 	assert.Equal(t, grantTime+3*86400, reward.ExpiresAt)
 	assert.NotEqual(t, campaign.CreatedAt+3*86400, reward.ExpiresAt)
 	grantTime += 86400
-	require.NoError(t, grantRewardDistributionCandidate(context.Background(), campaign.Id, user.Id, func() int64 { return grantTime }))
+	require.NoError(t, grantRewardDistributionCandidates(context.Background(), campaign.Id, []int{user.Id}, func() int64 { return grantTime }))
 	var retried UserReward
 	require.NoError(t, DB.First(&retried, reward.Id).Error)
 	assert.Equal(t, reward, retried, "replaying delivery cannot extend a personal deadline")

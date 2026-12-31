@@ -60,13 +60,13 @@ func setupRewardUsageBackfill(t *testing.T, logCount int) (*model.RewardCampaign
 }
 
 func TestRewardDistributionHandlerDrainsSeveralBatchesUnderOneTask(t *testing.T) {
-	campaign, task, _ := setupRewardUsageBackfill(t, 101)
+	campaign, task, _ := setupRewardUsageBackfill(t, rewardBackfillPageSize+1)
 	rewardDistributionHandler{}.Run(context.Background(), task, "worker")
 	require.NoError(t, model.DB.First(task, task.ID).Error)
 	assert.Equal(t, model.SystemTaskStatusSucceeded, task.Status)
 	var result model.RewardDistributionResult
 	require.NoError(t, common.UnmarshalJsonStr(task.Result, &result))
-	assert.GreaterOrEqual(t, result.CampaignsProcessed, 2, "the scheduler must drain beyond one 100-row batch")
+	assert.GreaterOrEqual(t, result.CampaignsProcessed, 2, "the scheduler must drain beyond one page")
 	assert.JSONEq(t, task.Result, task.State)
 	var state model.RewardDistributionState
 	require.NoError(t, model.DB.First(&state, "campaign_id = ?", campaign.Id).Error)
@@ -78,7 +78,7 @@ func TestRewardDistributionHandlerDrainsSeveralBatchesUnderOneTask(t *testing.T)
 
 func TestRewardDistributionCancellationFlushesProgressBetweenBatches(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		campaign, task, logs := setupRewardUsageBackfill(t, 201)
+		campaign, task, logs := setupRewardUsageBackfill(t, 2*rewardBackfillPageSize+1)
 		ctx, cancel := context.WithCancel(context.Background())
 		defer cancel()
 		go rewardDistributionHandler{}.Run(ctx, task, "worker")
@@ -90,7 +90,7 @@ func TestRewardDistributionCancellationFlushesProgressBetweenBatches(t *testing.
 		var state model.RewardDistributionState
 		require.NoError(t, model.DB.First(&state, "campaign_id = ?", campaign.Id).Error)
 		require.False(t, state.UsageDone)
-		assert.EqualValues(t, logs[199].Id, state.UsageCursorID)
+		assert.EqualValues(t, logs[len(logs)-2].Id, state.UsageCursorID)
 		require.NoError(t, model.DB.First(task, task.ID).Error)
 		require.Equal(t, model.SystemTaskStatusRunning, task.Status)
 		var progress model.RewardDistributionResult

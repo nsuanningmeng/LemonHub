@@ -37,7 +37,7 @@ func backfillRewardUsage(ctx context.Context, campaign RewardCampaign, state Rew
 	var rows []Log
 	query := LOG_DB.WithContext(ctx).Model(&Log{}).
 		Select("id, user_id, site_id, type, created_at, request_id").
-		Where("created_at >= ? AND created_at < ?", campaign.StartTime, state.BackfillEnd)
+		Where("created_at >= ? AND created_at < ?", max(campaign.StartTime, state.UsageCursorAt), state.BackfillEnd)
 	clickHouse := common.UsingLogDatabase(common.DatabaseTypeClickHouse)
 	if clickHouse {
 		// ClickHouse stores logs in (created_at, request_id) order, without a
@@ -87,6 +87,7 @@ func retryRewardDistributionCandidates(ctx context.Context, state RewardDistribu
 		return err
 	}
 	cursor := int64(0)
+	pending := make([]int, 0, len(candidates))
 	for _, candidate := range candidates[:min(len(candidates), limit)] {
 		cursor = candidate.Id
 		// A second source always attempts delivery when saved, even if this
@@ -94,9 +95,10 @@ func retryRewardDistributionCandidates(ctx context.Context, state RewardDistribu
 		if candidate.missingSecondSource(audience) {
 			continue
 		}
-		if err := grantRewardDistributionCandidate(ctx, state.CampaignID, candidate.UserID, common.GetTimestamp); err != nil {
-			return err
-		}
+		pending = append(pending, candidate.UserID)
+	}
+	if err := grantRewardDistributionCandidates(ctx, state.CampaignID, pending, common.GetTimestamp); err != nil {
+		return err
 	}
 	nextCheck := int64(0)
 	if len(candidates) <= limit {

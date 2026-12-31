@@ -10,6 +10,7 @@ import (
 
 const (
 	rewardDistributionTaskType = "reward_distribution"
+	rewardBackfillPageSize     = 500
 	rewardDistributionPause    = 25 * time.Millisecond
 	rewardProgressInterval     = 2 * time.Second
 )
@@ -38,7 +39,7 @@ func (rewardDistributionHandler) Run(ctx context.Context, task *model.SystemTask
 	var lastReport time.Time
 	var runErr error
 	for runErr == nil {
-		result, err := model.RunRewardDistributionPass(ctx, 100)
+		result, err := model.RunRewardDistributionPass(ctx, rewardBackfillPageSize)
 		if err != nil {
 			runErr = err
 			break
