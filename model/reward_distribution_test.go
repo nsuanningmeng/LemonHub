@@ -206,9 +206,11 @@ func TestContinuousRewardBackfillScansOldTopupIDsBeforeApplyingActivityFilter(t 
 	setupContinuousRewardTestDB(t)
 	admin := createReserveTestUser(t, 0)
 	user := createReserveTestUser(t, 0)
-	for i := 0; i < 5; i++ {
-		require.NoError(t, DB.Create(&TopUp{UserId: user.Id, TradeNo: fmt.Sprint("old-", i), Status: common.TopUpStatusPending, CompleteTime: 0}).Error)
+	orders := make([]TopUp, 5)
+	for i := range orders {
+		orders[i] = TopUp{UserId: user.Id, TradeNo: fmt.Sprint("old-", i), Status: common.TopUpStatusPending}
 	}
+	require.NoError(t, DB.Create(&orders).Error)
 	input := rewardTestCampaignInput("topup-backfill")
 	input.Continuous, input.Audience = true, "topup"
 	campaign, err := CreateRewardCampaign(input, admin.Id)
@@ -216,12 +218,17 @@ func TestContinuousRewardBackfillScansOldTopupIDsBeforeApplyingActivityFilter(t 
 	require.NoError(t, ProcessRewardCampaignBatch(context.Background(), campaign.Id, 2))
 	var state RewardDistributionState
 	require.NoError(t, DB.First(&state, "campaign_id = ?", campaign.Id).Error)
-	assert.EqualValues(t, 2, state.TopupCursorID)
+	assert.EqualValues(t, orders[2].Id, state.TopupUpperID, "pending orders must count towards the page limit")
 	assert.False(t, state.TopupDone)
-	// An already-passed primary key can complete later: the durable event, not
-	// a maximum-ID cursor or an arbitrary lookback window, delivers that user.
-	require.NoError(t, DB.Model(&TopUp{}).Where("id = ?", 1).Updates(map[string]interface{}{"status": common.TopUpStatusSuccess, "complete_time": 150}).Error)
-	require.NoError(t, DB.Create(&RewardActivityEvent{Kind: "topup", UserID: user.Id, OccurredAt: 150, SourceID: 1, Confirmed: true}).Error)
+	// The newest order completes after its page was scanned. Simulate a
+	// delayed event delivery while the worker finishes the older pages.
+	late := orders[4]
+	require.NoError(t, DB.Model(&late).Updates(map[string]interface{}{"status": common.TopUpStatusSuccess, "complete_time": 150}).Error)
+	drainRewardDistributionForTest(t, 2)
+	var count int64
+	require.NoError(t, DB.Model(&UserReward{}).Count(&count).Error)
+	assert.Zero(t, count, "backfill must not revisit the completed page")
+	require.NoError(t, DB.Create(&RewardActivityEvent{Kind: "topup", UserID: user.Id, OccurredAt: 150, SourceID: int64(late.Id), Confirmed: true}).Error)
 	drainRewardDistributionForTest(t, 2)
 	var reward UserReward
 	require.NoError(t, DB.First(&reward).Error)

@@ -29,6 +29,9 @@ type RewardDistributionState struct {
 	CandidateCursorID    int64  `gorm:"type:bigint;not null;default:0"`
 	NextCandidateCheckAt int64  `gorm:"type:bigint;not null;default:0"`
 	UpdatedAt            int64  `gorm:"type:bigint;not null;default:0;index"`
+	// Separate from the authoritative time cursor. -1 means the optional
+	// pass over user IDs has finished. Existing campaigns start at zero.
+	UsageProbeCursorID int64 `gorm:"type:bigint;not null;default:0"`
 }
 
 // Candidates preserve evidence from the two sources independently, including
@@ -63,7 +66,9 @@ func createContinuousRewardCampaign(input RewardCampaignInput, createdBy int) (*
 		if err := tx.Create(campaign).Error; err != nil {
 			return err
 		}
-		return tx.Create(&RewardDistributionState{CampaignID: campaign.Id}).Error
+		// Let the DB supply the optional probe cursor default. A writer can
+		// still register campaigns while the master upgrades the state table.
+		return tx.Omit("UsageProbeCursorID").Create(&RewardDistributionState{CampaignID: campaign.Id}).Error
 	})
 	if err != nil {
 		var existing RewardCampaign

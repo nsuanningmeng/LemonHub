@@ -54,7 +54,8 @@ var rewardActivityStores = struct {
 type rewardActivityStore struct {
 	// Never cache absence. Once a campaign is seen or the check is
 	// inconclusive, capture all events, including delayed deliveries.
-	checkIdle atomic.Bool
+	checkIdle  atomic.Bool
+	logIndexes atomic.Pointer[rewardLogIndexes]
 }
 
 var rewardActivitySingleRowTurn atomic.Uint32

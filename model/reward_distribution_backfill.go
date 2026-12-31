@@ -6,34 +6,7 @@ import (
 	"github.com/QuantumNous/new-api/common"
 )
 
-// Top-ups have no complete_time index in old installations. Traverse the
-// existing primary key once with a persisted upper bound, selecting narrow rows
-// before filtering in Go. This bounds every batch without an automatic large
-// table index build. Subsequent completion of an old order is a durable event.
-func backfillRewardTopups(ctx context.Context, campaign RewardCampaign, state RewardDistributionState, limit int) error {
-	var rows []TopUp
-	if err := DB.WithContext(ctx).Select("id, user_id, site_id, status, clawed_back_quota, complete_time").
-		Where("id > ? AND id <= ?", state.TopupCursorID, state.TopupUpperID).
-		Order("id").Limit(limit).Find(&rows).Error; err != nil {
-		return err
-	}
-	cursor := state.TopupCursorID
-	evidence := make(rewardEvidence, len(rows))
-	for _, row := range rows {
-		if row.SiteId == 0 && row.UserId > 0 && row.Status == common.TopUpStatusSuccess && row.ClawedBackQuota == 0 && row.CompleteTime >= campaign.StartTime && row.CompleteTime < state.BackfillEnd {
-			evidence.add(row.UserId, "topup", row.CompleteTime)
-		}
-		cursor = int64(row.Id)
-	}
-	if err := evidence.distribute(ctx, campaign); err != nil {
-		return err
-	}
-	return DB.WithContext(ctx).Model(&RewardDistributionState{}).
-		Where("campaign_id = ? AND topup_cursor_id = ? AND topup_done = ?", campaign.Id, state.TopupCursorID, false).
-		Updates(map[string]interface{}{"topup_cursor_id": cursor, "topup_done": len(rows) < limit || cursor >= state.TopupUpperID}).Error
-}
-
-func backfillRewardUsage(ctx context.Context, campaign RewardCampaign, state RewardDistributionState, limit int) error {
+func rewardUsagePage(ctx context.Context, campaign RewardCampaign, state RewardDistributionState, limit int) ([]Log, error) {
 	var rows []Log
 	query := LOG_DB.WithContext(ctx).Model(&Log{}).
 		Select("id, user_id, site_id, type, created_at, request_id").
@@ -55,22 +28,65 @@ func backfillRewardUsage(ctx context.Context, campaign RewardCampaign, state Rew
 			Order("created_at, id")
 	}
 	if err := query.Limit(limit).Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+func backfillRewardUsage(ctx context.Context, campaign RewardCampaign, state RewardDistributionState, limit int) error {
+	indexes := rewardUsageIndexes(ctx)
+	probeCursor := state.UsageProbeCursorID
+	var extra []Log
+	// Skip small campaigns. Reserve room within the existing page budget
+	// for the extra reads, without introducing more concurrent workers.
+	if indexes.allowProbe(campaign, state, limit) {
+		var err error
+		extra, probeCursor, err = probeRewardUsage(ctx, state, indexes)
+		if err != nil {
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			forgetMissingRewardIndex(indexes, err)
+			common.SysError("reward usage probe failed, continuing time scan: " + err.Error())
+		}
+		limit -= rewardProbeBudget
+	}
+	var rows []Log
+	var done bool
+	var err error
+	at, id, key, userID := state.UsageCursorAt, state.UsageCursorID, state.UsageCursorKey, state.UsageCursorUserID
+	legacy := indexes != nil && !indexes.timeID && indexes.timeType
+	if legacy {
+		rows, at, id, done, err = legacyMySQLRewardUsagePage(ctx, state, limit)
+		key, userID = "", 0
+	}
+	if !legacy || (err != nil && forgetMissingRewardIndex(indexes, err)) {
+		rows, err = rewardUsagePage(ctx, campaign, state, limit)
+		done = len(rows) < limit
+		if len(rows) > 0 {
+			last := rows[len(rows)-1]
+			at, id, key, userID = last.CreatedAt, int64(last.Id), last.RequestId, last.UserId
+		}
+	}
+	if err != nil {
 		return err
 	}
-	evidence := make(rewardEvidence, len(rows))
-	at, id, key, userID := state.UsageCursorAt, state.UsageCursorID, state.UsageCursorKey, state.UsageCursorUserID
-	for _, row := range rows {
-		if row.SiteId == 0 && row.Type == LogTypeConsume && row.UserId > 0 {
+	evidence := make(rewardEvidence, len(rows)+len(extra))
+	for _, row := range append(rows, extra...) {
+		if row.SiteId == 0 && row.Type == LogTypeConsume && row.UserId > 0 && row.CreatedAt >= campaign.StartTime && row.CreatedAt < state.BackfillEnd {
 			evidence.add(row.UserId, "usage", row.CreatedAt)
 		}
-		at, id, key, userID = row.CreatedAt, int64(row.Id), row.RequestId, row.UserId
 	}
 	if err := evidence.distribute(ctx, campaign); err != nil {
 		return err
 	}
 	return DB.WithContext(ctx).Model(&RewardDistributionState{}).
 		Where("campaign_id = ? AND usage_cursor_at = ? AND usage_cursor_id = ? AND usage_cursor_key = ? AND usage_cursor_user_id = ? AND usage_done = ?", campaign.Id, state.UsageCursorAt, state.UsageCursorID, state.UsageCursorKey, state.UsageCursorUserID, false).
-		Updates(map[string]interface{}{"usage_cursor_at": at, "usage_cursor_id": id, "usage_cursor_key": key, "usage_cursor_user_id": userID, "usage_done": len(rows) < limit}).Error
+		Where("usage_probe_cursor_id = ?", state.UsageProbeCursorID).
+		Updates(map[string]any{
+			"usage_cursor_at": at, "usage_cursor_id": id, "usage_cursor_key": key,
+			"usage_cursor_user_id": userID, "usage_done": done, "usage_probe_cursor_id": probeCursor,
+		}).Error
 }
 
 func (candidate RewardDistributionCandidate) missingSecondSource(audience string) bool {
